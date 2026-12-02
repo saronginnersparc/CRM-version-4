@@ -467,6 +467,193 @@ async function getBuyerPortalCaseDataForCRM(userEmail, userRole, clientRef) {
   };
 }
 
+async function getLeadReportData(token) {
+  const session = verifySession(token);
+  const admin = session.role === 'admin';
+  const selectCols = 'select=id,name,agent,temperature,stage,source,location,createdAt,lastContact,db_created_at';
+  const [allLeads, agentAccounts] = await Promise.all([
+    sbSelectAll('GMerged_Leads', `${selectCols}&order=db_created_at.asc,id.asc`),
+    admin ? sbSelectAll('Agent_Accounts', 'select=name') : Promise.resolve([])
+  ]);
+
+  let filtered = allLeads;
+  if (!admin) {
+    const agentName = await getAgentNameByEmail(session.email);
+    filtered = agentName
+      ? allLeads.filter(l => String(l.agent || '').trim().toLowerCase() === agentName)
+      : [];
+  }
+
+  const agents = admin
+    ? agentAccounts.map(a => ({ name: String(a.name || '').trim() })).filter(a => !!a.name)
+    : [];
+
+  return {
+    ok: true,
+    admin,
+    agents,
+    data: filtered.map(l => ({
+      id: l.id,
+      name: l.name,
+      agent: l.agent,
+      temperature: l.temperature,
+      stage: l.stage,
+      source: l.source,
+      location: l.location,
+      createdAt: l.createdAt,
+      lastContact: l.lastContact
+    }))
+  };
+}
+
+function ecAudienceLabel(mode, value) {
+  if (mode === 'role') return 'Role: ' + (value || '');
+  if (mode === 'landing') return 'Landing-page leads';
+  if (mode === 'manual' || mode === 'buyers') {
+    const count = String(value || '').split(/[\s,;]+/).filter(x => x.includes('@')).length;
+    return count + ' buyer email' + (count === 1 ? '' : 's');
+  }
+  if (mode === 'specific') {
+    const n = String(value || '').split(';').filter(x => x.trim()).length;
+    return n + ' specific recipient' + (n === 1 ? '' : 's');
+  }
+  return 'Everyone (all CRM users)';
+}
+
+function ecMapCampaignRow(r, withBody) {
+  const bodyHtml = String(r['Body HTML'] || '');
+  const mode = String(r['Recipient Mode'] || 'all');
+  let recVal = String(r['Recipient Value'] || '');
+  if (mode === 'buyers' || mode === 'landing') {
+    recVal = recVal.replace(/^(admin|agent);/, '');
+  }
+  const obj = {
+    campaignId: String(r['Campaign ID'] || ''),
+    createdAt: String(r['Created At'] || ''),
+    createdBy: String(r['Created By'] || ''),
+    subject: String(r['Subject'] || ''),
+    recipientMode: mode,
+    recipientValue: recVal,
+    headline: String(r['Headline'] || ''),
+    greeting: String(r['Greeting'] || ''),
+    signoff: String(r['Signoff'] || ''),
+    status: String(r['Status'] || 'Draft'),
+    scheduledFor: String(r['Scheduled For'] || ''),
+    scheduledForLabel: String(r['Scheduled For'] || ''),
+    sentAt: String(r['Sent At'] || ''),
+    recipientCount: Number(r['Recipient Count']) || 0,
+    successCount: Number(r['Success Count']) || 0,
+    failureCount: Number(r['Failure Count']) || 0,
+    audienceLabel: ecAudienceLabel(mode, recVal),
+    snippet: bodyHtml.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120)
+  };
+  if (withBody) obj.bodyHtml = bodyHtml;
+  return obj;
+}
+
+async function ec_listCampaigns(userEmail) {
+  const emailLower = String(userEmail || '').trim().toLowerCase();
+  const [campaigns, logs] = await Promise.all([
+    sbSelectAll('Email Campaigns', 'select=*'),
+    sbSelectAll('Email Send Log', 'select=*')
+  ]);
+
+  const stats = {};
+  logs.forEach(l => {
+    const id = String(l['Campaign ID'] || '').trim();
+    if (!id) return;
+    const s = stats[id] || (stats[id] = { sent: 0, opened: 0 });
+    if (String(l['Status'] || '') === 'Sent') {
+      s.sent++;
+      if (Number(l['Open Count']) > 0) s.opened++;
+    }
+  });
+
+  const list = campaigns
+    .filter(c => {
+      const id = String(c['Campaign ID'] || '').trim();
+      const owner = String(c['Created By'] || '').trim().toLowerCase();
+      return id && (!emailLower || !owner || owner === emailLower);
+    })
+    .map(c => {
+      const o = ecMapCampaignRow(c, false);
+      const s = stats[o.campaignId] || { sent: 0, opened: 0 };
+      o.openSent = s.sent;
+      o.openedCount = s.opened;
+      return o;
+    })
+    .sort((a, b) => String(b.campaignId).localeCompare(String(a.campaignId)));
+
+  return { ok: true, campaigns: list, testMode: false, trackingOn: false };
+}
+
+async function ec_getCampaign(userEmail, campaignId) {
+  const emailLower = String(userEmail || '').trim().toLowerCase();
+  const rows = await sbSelectAll('Email Campaigns', `select=*&Campaign ID=eq.${encodeURIComponent(String(campaignId || ''))}`);
+  const row = rows[0];
+  if (!row) return { ok: false, error: 'That email could not be found.' };
+  const owner = String(row['Created By'] || '').trim().toLowerCase();
+  if (emailLower && owner && owner !== emailLower) {
+    return { ok: false, error: 'That email could not be found.' };
+  }
+  return { ok: true, campaign: ecMapCampaignRow(row, true) };
+}
+
+async function getPostWorkspace(token) {
+  const session = verifySession(token);
+  const admin = session.role === 'admin';
+  const [postRows, admins, agents] = await Promise.all([
+    sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.desc'),
+    sbSelectAll('Admin_Accounts', 'select=email,name'),
+    sbSelectAll('Agent_Accounts', 'select=email,name')
+  ]);
+
+  const nameByEmail = {};
+  agents.forEach(a => { nameByEmail[String(a.email || '').trim().toLowerCase()] = String(a.name || '').trim(); });
+  admins.forEach(a => { nameByEmail[String(a.email || '').trim().toLowerCase()] = String(a.name || '').trim(); });
+
+  const history = [];
+  postRows.forEach(r => {
+    try {
+      const job = JSON.parse(r.submission || '{}');
+      if (!job || job.archivedAt) return;
+      const jobEmail = String(job.email || '').trim().toLowerCase();
+      if (admin || jobEmail === session.email) {
+        job.publisherName = job.publisherName || nameByEmail[jobEmail] || job.email || 'Unknown account';
+        history.push(job);
+      }
+    } catch (ignore) {}
+  });
+
+  let pages = [];
+  try {
+    const rawPages = JSON.parse(process.env.FACEBOOK_PAGES_JSON || '[]');
+    if (Array.isArray(rawPages)) {
+      pages = rawPages
+        .filter(p => p && p.id && p.name && (admin || (p.agentEmails || []).map(e => String(e).toLowerCase()).includes(session.email)))
+        .map(p => {
+          const out = { id: String(p.id), name: String(p.name) };
+          if (admin) {
+            out.agentEmails = p.agentEmails || [];
+            out.version = p.version || '';
+            out.verifiedAt = p.verifiedAt || '';
+            out.connectedAt = p.connectedAt || p.verifiedAt || '';
+          }
+          return out;
+        });
+    }
+  } catch (ignore) {}
+
+  return {
+    ok: true,
+    admin,
+    version: String(process.env.FACEBOOK_API_VERSION || ''),
+    pages,
+    agents: admin ? agents.map(a => ({ name: String(a.name || '').trim(), email: String(a.email || '').trim() })).filter(a => a.email) : [],
+    history
+  };
+}
+
 const HANDLERS = {
   loginWithPin,
   getAgents,
@@ -486,7 +673,11 @@ const HANDLERS = {
   updateLead,
   createLead,
   getMyAftersalesCases,
-  getBuyerPortalCaseDataForCRM
+  getBuyerPortalCaseDataForCRM,
+  getLeadReportData,
+  ec_listCampaigns,
+  ec_getCampaign,
+  getPostWorkspace
 };
 
 module.exports = async function handler(req, res) {
