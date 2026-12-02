@@ -724,3 +724,13 @@ CREATE INDEX "idx_nurture_automation_client_email" ON public."Nurture Automation
 
 CREATE INDEX "idx_support_reports_status" ON public."Support Reports" ("Status");
 CREATE INDEX "idx_support_reports_email" ON public."Support Reports" ("Email");
+
+-- ----------------------------------------------------------------------------
+-- STEP D: GRANTS FOR SUPABASE API ROLES (service_role & authenticated)
+-- ----------------------------------------------------------------------------
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO service_role;
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO authenticated;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated;
+
