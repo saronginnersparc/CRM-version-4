@@ -52,17 +52,17 @@ var MIRROR_TABS_ = [
   { name: 'Facebook_Reply_Log', conflictCol: '_sheet_row' }
 ];
 
-var MIRROR_FK_COLS_ = {
-  'Lead_Activities': ['leadId'],
-  'Lead_Assignment_History': ['leadId'],
-  'Lead_Transfer_Requests': ['leadId'],
-  'Aftersales_Tracker': ['leadId'],
-  'Aftersales-DST': ['leadId'],
-  'Client Email Threads': ['Lead ID'],
-  'Client Email Messages': ['Thread ID'],
-  'Email Send Log': ['Campaign ID'],
-  'Email Open Log': ['Campaign ID'],
-  'Nurture Automation': ['Lead ID']
+var MIRROR_FK_PARENT_MAP_ = {
+  'Lead_Activities': { 'leadId': 'GMerged_Leads' },
+  'Lead_Assignment_History': { 'leadId': 'GMerged_Leads' },
+  'Lead_Transfer_Requests': { 'leadId': 'GMerged_Leads' },
+  'Aftersales_Tracker': { 'leadId': 'GMerged_Leads' },
+  'Aftersales-DST': { 'leadId': 'GMerged_Leads' },
+  'Client Email Threads': { 'Lead ID': 'GMerged_Leads' },
+  'Client Email Messages': { 'Thread ID': 'Client Email Threads' },
+  'Email Send Log': { 'Campaign ID': 'Email Campaigns' },
+  'Email Open Log': { 'Campaign ID': 'Email Campaigns' },
+  'Nurture Automation': { 'Lead ID': 'GMerged_Leads' }
 };
 
 /**
@@ -80,6 +80,11 @@ function runExactMirrorBatchLoad() {
   var ssId = props.getProperty('AY_SOURCE_SPREADSHEET_ID') || MIRROR_DEFAULT_SPREADSHEET_ID_;
   var ss = SpreadsheetApp.openById(ssId);
   var summary = [];
+  var loadedParentIds = {
+    'GMerged_Leads': {},
+    'Email Campaigns': {},
+    'Client Email Threads': {}
+  };
 
   MIRROR_TABS_.forEach(function (spec) {
     var sheet = ss.getSheetByName(spec.name);
@@ -90,8 +95,9 @@ function runExactMirrorBatchLoad() {
 
     var values = sheet.getDataRange().getValues();
     var headers = values[0].map(function (h) { return String(h == null ? '' : h).trim(); });
-    var fkCols = MIRROR_FK_COLS_[spec.name] || [];
+    var fkMap = MIRROR_FK_PARENT_MAP_[spec.name] || {};
     var rows = [];
+    var seenConflictKeys = {};
 
     for (var r = 1; r < values.length; r++) {
       var raw = values[r];
@@ -110,8 +116,16 @@ function runExactMirrorBatchLoad() {
         } else {
           val = String(val);
         }
-        if (fkCols.indexOf(col) !== -1 && val.trim() === '') {
-          val = null;
+
+        if (Object.prototype.hasOwnProperty.call(fkMap, col)) {
+          var trimmed = val.trim();
+          var parentTab = fkMap[col];
+          var parentSet = loadedParentIds[parentTab] || {};
+          if (trimmed === '' || !parentSet[trimmed]) {
+            val = null;
+          } else {
+            val = trimmed;
+          }
         }
         rec[col] = val;
       }
@@ -121,8 +135,16 @@ function runExactMirrorBatchLoad() {
         if (created && created.indexOf('2026') === -1) continue;
       }
 
-      if (spec.conflictCol !== '_sheet_row' && (!rec[spec.conflictCol] || String(rec[spec.conflictCol]).trim() === '')) {
-        continue;
+      if (spec.conflictCol !== '_sheet_row') {
+        var pkVal = rec[spec.conflictCol] == null ? '' : String(rec[spec.conflictCol]).trim();
+        if (!pkVal) continue;
+        rec[spec.conflictCol] = pkVal;
+        if (seenConflictKeys[pkVal]) continue;
+        seenConflictKeys[pkVal] = true;
+      }
+
+      if (loadedParentIds[spec.name] && rec[spec.conflictCol]) {
+        loadedParentIds[spec.name][String(rec[spec.conflictCol])] = true;
       }
 
       rows.push(rec);
