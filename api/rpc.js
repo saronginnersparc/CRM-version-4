@@ -292,6 +292,163 @@ async function getMyAftersalesCases(userEmail, userRole) {
   return { ok: true, data: cases };
 }
 
+const BUYER_PORTAL_SHEET_ID = String(
+  process.env.BUYER_PORTAL_SPREADSHEET_ID || '1IAVKGT3ZG2mi5dHTyneWPD6iAMerZjJKdGb21qn8Zho'
+).trim();
+
+const BP_MILESTONE_DEFS = [
+  { id: 'requirements-submission', index: 1, label: 'Requirements Submission' },
+  { id: 'downpayment', index: 2, label: 'Downpayment Stage' },
+  { id: 'housing-loan-application', index: 3, label: 'Housing Loan Application' },
+  { id: 'loan-take-out', index: 4, label: 'Loan Take Out' },
+  { id: 'house-inspection', index: 5, label: 'House Inspection' },
+  { id: 'house-turnover', index: 6, label: 'House Turn Over' }
+];
+
+function bpFormatReqLabel(id) {
+  return String(id || '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b\w/g, c => c.toUpperCase()) || 'Document';
+}
+
+async function readBuyerPortalTab(tabName) {
+  const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(BUYER_PORTAL_SHEET_ID)}/gviz/tq?tqx=out:json&headers=1&sheet=${encodeURIComponent(tabName)}`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Buyer Portal sheet read failed (${res.status})`);
+  const text = await res.text();
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end < 0) throw new Error('Unexpected Buyer Portal sheet response.');
+  const json = JSON.parse(text.slice(start, end + 1));
+  if (json.status !== 'ok' || !json.table) throw new Error('Buyer Portal sheet query failed.');
+
+  const cols = (json.table.cols || []).map(c => String(c.label || c.id || '').trim());
+  const rows = (json.table.rows || []).map(r => {
+    const obj = {};
+    cols.forEach((col, i) => {
+      if (!col) return;
+      const cell = r.c && r.c[i];
+      obj[col] = cell && cell.v !== undefined && cell.v !== null ? String(cell.v) : '';
+    });
+    return obj;
+  });
+  return rows;
+}
+
+async function getBuyerPortalCaseDataForCRM(userEmail, userRole, clientRef) {
+  const role = String(userRole || '').trim().toLowerCase();
+  if (role !== 'admin' && role !== 'agent') {
+    return { ok: false, error: 'Not authorized.' };
+  }
+  const ref = String(clientRef || '').trim().toUpperCase();
+  if (!ref) {
+    return { ok: false, error: 'This Aftersales case is not linked to a Buyer Portal account.' };
+  }
+
+  const [buyers, milestoneRows, fileRows, dpRows, dpMonthRows] = await Promise.all([
+    readBuyerPortalTab('Buyers'),
+    readBuyerPortalTab('MilestoneStatus'),
+    readBuyerPortalTab('Files'),
+    readBuyerPortalTab('Downpayment'),
+    readBuyerPortalTab('DownpaymentMonths')
+  ]);
+
+  const rawBuyer = buyers.find(b => String(b.ClientReferenceCode || '').trim().toUpperCase() === ref);
+  if (!rawBuyer) {
+    return { ok: false, error: `Buyer Portal account not found for ${ref}.` };
+  }
+
+  if (role === 'agent') {
+    const agentName = await getAgentNameByEmail(userEmail);
+    const assigned = String(rawBuyer.AgentInCharge || '').trim().toLowerCase();
+    if (agentName && assigned && assigned !== agentName) {
+      return { ok: false, error: 'Not authorized to access this buyer.' };
+    }
+  }
+
+  const buyer = Object.assign({}, rawBuyer);
+  delete buyer.Password;
+
+  const statusById = {};
+  milestoneRows
+    .filter(m => String(m.ClientReferenceCode || '').trim().toUpperCase() === ref)
+    .forEach(m => { statusById[String(m.MilestoneId || '').trim()] = m; });
+
+  const filesForRef = fileRows.filter(f => String(f.ClientReferenceCode || '').trim().toUpperCase() === ref);
+  const dpRec = dpRows.find(d => String(d.ClientReferenceCode || '').trim().toUpperCase() === ref);
+  const dpTerm = Number((dpRec && dpRec.TermMonths) || 3) || 3;
+
+  const dpMonthsForRef = dpMonthRows
+    .filter(m => String(m.ClientReferenceCode || '').trim().toUpperCase() === ref)
+    .map(m => {
+      const idx = Number(m.MonthIndex || 0);
+      const mFiles = filesForRef
+        .filter(f => String(f.MilestoneId || '').trim() === 'downpayment' && Number(f.MonthIndex || 0) === idx)
+        .map(f => ({
+          fileId: f.FileId || f.DriveFileId || '',
+          fileName: f.FileName || f.DocumentTitle || 'Receipt',
+          fileUrl: f.FileUrl || '',
+          uploadedAt: f.UploadedAt || ''
+        }));
+      return {
+        monthIndex: idx,
+        status: m.Status || 'PENDING',
+        markedCompleteAt: m.MarkedCompleteAt || '',
+        files: mFiles
+      };
+    })
+    .sort((a, b) => a.monthIndex - b.monthIndex);
+
+  const knownMilestoneIds = new Set(BP_MILESTONE_DEFS.map(d => d.id));
+  Object.keys(statusById).forEach(id => {
+    if (id && !knownMilestoneIds.has(id)) {
+      knownMilestoneIds.add(id);
+      BP_MILESTONE_DEFS.push({ id, index: BP_MILESTONE_DEFS.length + 1, label: bpFormatReqLabel(id) });
+    }
+  });
+
+  const milestones = BP_MILESTONE_DEFS.map(def => {
+    const st = statusById[def.id] || {};
+    const mFiles = filesForRef.filter(f => String(f.MilestoneId || '').trim() === def.id);
+    const reqMap = {};
+    mFiles.forEach(f => {
+      const reqId = String(f.DocRequirementId || 'document').trim();
+      if (!reqMap[reqId]) {
+        reqMap[reqId] = { id: reqId, label: f.DocumentTitle || bpFormatReqLabel(reqId), optional: false, files: [] };
+      }
+      reqMap[reqId].files.push({
+        fileId: f.FileId || f.DriveFileId || '',
+        fileName: f.FileName || f.DocumentTitle || 'File',
+        fileUrl: f.FileUrl || '',
+        uploadedAt: f.UploadedAt || ''
+      });
+    });
+
+    const item = {
+      id: def.id,
+      index: def.index,
+      label: def.label,
+      status: st.Status || (def.index === 1 ? 'AVAILABLE' : 'LOCKED'),
+      submittedAt: st.SubmittedAt || '',
+      approvedAt: st.ApprovedAt || '',
+      requirements: Object.values(reqMap)
+    };
+    if (def.id === 'downpayment') {
+      item.downpaymentTerm = dpTerm;
+      item.downpaymentMonths = dpMonthsForRef;
+    }
+    return item;
+  });
+
+  return {
+    ok: true,
+    data: {
+      buyer,
+      milestones
+    }
+  };
+}
+
 const HANDLERS = {
   loginWithPin,
   getAgents,
@@ -310,7 +467,8 @@ const HANDLERS = {
   addLeadActivity,
   updateLead,
   createLead,
-  getMyAftersalesCases
+  getMyAftersalesCases,
+  getBuyerPortalCaseDataForCRM
 };
 
 module.exports = async function handler(req, res) {
