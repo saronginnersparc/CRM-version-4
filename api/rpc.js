@@ -654,6 +654,235 @@ async function getPostWorkspace(token) {
   };
 }
 
+function sbNorm(text) {
+  return String(text || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function sbNeedsLiveData(message) {
+  const m = String(message || '').toLowerCase();
+  if (/how\s+(do|to|can)\s+i|where\s+(do|can)\s+i|saan\s+(makikita|mahahanap)|paano\s+(mag|gawin)/i.test(m) &&
+      !/how\s+many|ilan|count|total|my\s+leads|my\s+sales|projected|pipeline|balance|commission/i.test(m)) {
+    return false;
+  }
+  return /how\s+many|ilan|count|total|list|show\s+me|what\s+is\s+my|my\s+(leads|sales|aftersales|calendar|notes|tasks|emails|campaigns|transfers|cases|pipeline|commission|budget)|hot|warm|cold|projected|sales|pipeline|unassigned|aftersales|calendar|schedule|appointment|transfer|campaign|email/i.test(m);
+}
+
+async function sbResolveUserContext(userEmailOrPayload) {
+  let email = '';
+  let role = 'Agent';
+  let displayName = '';
+
+  if (userEmailOrPayload && typeof userEmailOrPayload === 'object') {
+    email = String(userEmailOrPayload.email || '').trim().toLowerCase();
+    role = String(userEmailOrPayload.role || '').trim() || 'Agent';
+    displayName = String(userEmailOrPayload.name || '').trim();
+  } else {
+    email = String(userEmailOrPayload || '').trim().toLowerCase();
+  }
+
+  const [admins, agents] = await Promise.all([
+    sbSelectAll('Admin_Accounts', 'select=email,name,status'),
+    sbSelectAll('Agent_Accounts', 'select=email,name,status')
+  ]);
+
+  const adminRow = admins.find(a => String(a.email || '').trim().toLowerCase() === email);
+  const agentRow = agents.find(a => String(a.email || '').trim().toLowerCase() === email);
+
+  if (adminRow && (!userEmailOrPayload || typeof userEmailOrPayload !== 'object' || !userEmailOrPayload.role)) {
+    role = 'Admin';
+  } else if (agentRow && (!userEmailOrPayload || typeof userEmailOrPayload !== 'object' || !userEmailOrPayload.role)) {
+    role = 'Agent';
+  }
+  role = role.toLowerCase() === 'admin' ? 'Admin' : 'Agent';
+
+  if (!displayName) {
+    displayName = String((role === 'Admin' ? adminRow && adminRow.name : agentRow && agentRow.name) || (agentRow && agentRow.name) || (adminRow && adminRow.name) || (email ? email.split('@')[0] : 'there')).trim();
+  }
+
+  return { email, role, displayName, isAdmin: role === 'Admin' };
+}
+
+async function sbBuildLiveSnapshot(user, message) {
+  const m = String(message || '').toLowerCase();
+  const lines = [`User: ${user.displayName} | Role: ${user.role} | Email: ${user.email}`];
+
+  const needAftersales = /aftersales|buyer|milestone|turnover|inspection|dp/i.test(m);
+  const needCalendar = /calendar|schedule|appointment|note|reminder|today|bukas/i.test(m);
+  const needTransfers = /transfer|reassign/i.test(m);
+  const needLeads = !needAftersales && !needCalendar && !needTransfers || /lead|hot|warm|cold|sales|budget|commission|pipeline|unassigned|ilan|how many|total/i.test(m);
+
+  const tasks = [];
+  if (needLeads) {
+    tasks.push(sbSelectAll('GMerged_Leads', 'select=id,name,agent,temperature,stage,budget').then(rows => {
+      const nameLower = user.displayName.toLowerCase();
+      let sysTotal = 0, sysHot = 0, sysWarm = 0, sysCold = 0, sysBudget = 0, unassigned = 0;
+      let pTotal = 0, pHot = 0, pWarm = 0, pCold = 0, pBudget = 0;
+      const pStages = {}, sysStages = {}, sample = [];
+
+      rows.forEach(r => {
+        if (!r.id) return;
+        sysTotal++;
+        const ag = String(r.agent || '').trim().toLowerCase();
+        const t = String(r.temperature || 'Cold').trim().toLowerCase();
+        const st = String(r.stage || 'Inquiry').trim() || 'Inquiry';
+        const b = parseFloat(String(r.budget || '').replace(/[^0-9.]/g, '')) || 0;
+
+        if (!ag || ag === 'unassigned') unassigned++;
+        if (t === 'hot') sysHot++; else if (t === 'warm') sysWarm++; else sysCold++;
+        sysStages[st] = (sysStages[st] || 0) + 1;
+        sysBudget += b;
+
+        const isMine = nameLower && (ag === nameLower || ag.includes(nameLower) || nameLower.includes(ag));
+        if (isMine && ag && ag !== 'unassigned') {
+          pTotal++;
+          if (t === 'hot') pHot++; else if (t === 'warm') pWarm++; else pCold++;
+          pStages[st] = (pStages[st] || 0) + 1;
+          pBudget += b;
+          if (sample.length < 5) sample.push(`${r.name || r.id} (${r.temperature || 'Cold'}, ${st})`);
+        }
+      });
+
+      lines.push(`Personal Assigned Leads: total=${pTotal}, Hot=${pHot}, Warm=${pWarm}, Cold=${pCold}, budget_sum=₱${Math.round(pBudget).toLocaleString()}, est_commission_3pct=₱${Math.round(pBudget * 0.03).toLocaleString()}`);
+      lines.push(`Personal Stages: ${JSON.stringify(pStages)}`);
+      if (sample.length) lines.push(`Personal Sample Leads: ${sample.join('; ')}`);
+      lines.push(`Unassigned Leads (claimable): ${unassigned}`);
+      if (user.isAdmin) {
+        lines.push(`Company-Wide Leads (Admin only): total=${sysTotal}, Hot=${sysHot}, Warm=${sysWarm}, Cold=${sysCold}, budget_sum=₱${Math.round(sysBudget).toLocaleString()}`);
+        lines.push(`Company Stages: ${JSON.stringify(sysStages)}`);
+      }
+    }));
+  }
+
+  if (needAftersales) {
+    tasks.push(sbSelectAll('Aftersales_Tracker', 'select=id,buyerName,project,agent,currentStep,overallStatus').then(rows => {
+      const nameLower = user.displayName.toLowerCase();
+      const mine = user.isAdmin ? rows : rows.filter(r => String(r.agent || '').trim().toLowerCase() === nameLower);
+      lines.push(`Aftersales Cases (${user.isAdmin ? 'All' : 'Mine'}): count=${mine.length}, recent=${mine.slice(0, 5).map(r => `${r.buyerName} (${r.project}, ${r.overallStatus || r.currentStep})`).join('; ')}`);
+    }));
+  }
+
+  if (needCalendar) {
+    tasks.push(sbSelectAll('Agent_Calendar_Notes', `select=agentEmail,date,note,noteTime,doneAt&agentEmail=eq.${encodeURIComponent(user.email)}`).then(rows => {
+      const active = rows.filter(r => !r.doneAt).slice(0, 8);
+      lines.push(`Calendar Notes for ${user.email}: total=${rows.length}, pending=${active.map(r => `${r.date} ${r.noteTime || ''}: ${String(r.note || '').slice(0, 60)}`).join(' | ')}`);
+    }));
+  }
+
+  if (needTransfers) {
+    tasks.push(sbSelectAll('Lead_Transfer_Requests', 'select=leadName,fromAgent,toAgent,status,requesterEmail,destinationEmail').then(rows => {
+      const mine = user.isAdmin
+        ? rows
+        : rows.filter(r => String(r.requesterEmail || '').toLowerCase() === user.email || String(r.destinationEmail || '').toLowerCase() === user.email);
+      const pending = mine.filter(r => String(r.status || '').toLowerCase() === 'pending');
+      lines.push(`Transfer Requests: total=${mine.length}, pending=${pending.length}`);
+    }));
+  }
+
+  await Promise.all(tasks);
+  return lines.join('\n');
+}
+
+async function sbCallGroq(messages, model) {
+  const apiKey = String(process.env.GROQ_API_KEY || '').trim();
+  if (!apiKey) throw new Error('GROQ_API_KEY not configured');
+  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      model: model || process.env.SUPPORT_BOT_MODEL || 'qwen/qwen3.8-27b',
+      messages,
+      temperature: 0.25,
+      max_tokens: 450
+    })
+  });
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Groq ${res.status}: ${errText.slice(0, 200)}`);
+  }
+  const json = await res.json();
+  const content = json && json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content;
+  if (!content) throw new Error('Empty Groq response');
+  return String(content).replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+}
+
+async function askSupportBot(userEmailOrPayload, userMessage, history) {
+  const question = String(userMessage || '').trim();
+  if (!question) return { ok: false, error: 'Please enter a question.' };
+
+  const user = await sbResolveUserContext(userEmailOrPayload);
+  const knowledge = await sbSelectAll('Sparky Knowledge', 'select=Category,Question,Response,Role');
+  const qNorm = sbNorm(question);
+
+  // 1. ZERO-TOKEN EXACT MATCH from Sparky Knowledge in Supabase
+  const exact = knowledge.find(k => {
+    const kRole = String(k.Role || 'All').trim().toLowerCase();
+    const roleOk = kRole === 'all' || kRole === user.role.toLowerCase();
+    const resp = String(k.Response || '').trim();
+    return roleOk && resp && !resp.startsWith('[DYNAMIC') && sbNorm(k.Question) === qNorm;
+  });
+  if (exact) {
+    return { ok: true, reply: String(exact.Response).trim(), source: 'knowledge-exact' };
+  }
+
+  // 2. ROLE-SCOPED LIVE DATA SNAPSHOT (only when metrics/data are asked)
+  const needsLive = sbNeedsLiveData(question);
+  const snapshot = needsLive
+    ? await sbBuildLiveSnapshot(user, question)
+    : `User: ${user.displayName} | Role: ${user.role} (Navigation/how-to question — live table scan skipped for speed)`;
+
+  const systemPrompt = [
+    'You are Sparky, the concise, helpful AI assistant for Inner SPARC CRM.',
+    `Logged-in user: ${user.displayName} (${user.role}, ${user.email}).`,
+    'CRITICAL RULES:',
+    '- Answer ONLY using the logged-in user context below. If Role is Agent, ONLY report their Personal Assigned Leads/cases, never company-wide totals unless explicitly marked Unassigned.',
+    '- Keep replies short, friendly (English or Taglish matching the user), and accurate to the numbers provided.',
+    '',
+    'LIVE USER CONTEXT:',
+    snapshot
+  ].join('\n');
+
+  const trimmedHistory = Array.isArray(history)
+    ? history.slice(-6).filter(h => h && h.role && h.content).map(h => ({
+        role: h.role === 'assistant' ? 'assistant' : 'user',
+        content: String(h.content).slice(0, 600)
+      }))
+    : [];
+
+  const messages = [{ role: 'system', content: systemPrompt }].concat(trimmedHistory, [{ role: 'user', content: question }]);
+
+  // 3. FAST GROQ CALL WITH BACKUP MODEL FALLBACK
+  const primaryModel = String(process.env.SUPPORT_BOT_MODEL || 'qwen/qwen3.8-27b');
+  const modelsToTry = [primaryModel, 'llama-3.3-70b-versatile', 'openai/gpt-oss-20b'];
+  for (const model of modelsToTry) {
+    try {
+      const reply = await sbCallGroq(messages, model);
+      return { ok: true, reply };
+    } catch (err) {
+      console.warn('Sparky model failed:', model, err.message);
+    }
+  }
+
+  // 4. FUZZY KNOWLEDGE FALLBACK IF GROQ IS UNAVAILABLE
+  const qWords = question.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2);
+  let best = null, bestScore = 0;
+  knowledge.forEach(k => {
+    const kRole = String(k.Role || 'All').trim().toLowerCase();
+    if (kRole !== 'all' && kRole !== user.role.toLowerCase()) return;
+    const resp = String(k.Response || '').trim();
+    if (!resp || resp.startsWith('[DYNAMIC')) return;
+    const kWords = new Set(String(k.Question || '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2));
+    const hits = qWords.filter(w => kWords.has(w)).length;
+    const score = hits / Math.max(qWords.length, kWords.size, 1);
+    if (score > bestScore) { bestScore = score; best = resp; }
+  });
+  if (best && bestScore >= 0.3) return { ok: true, reply: best };
+
+  return { ok: false, error: 'Sparky could not reach the AI service right now. Please try again in a moment.' };
+}
+
 const HANDLERS = {
   loginWithPin,
   getAgents,
@@ -677,7 +906,8 @@ const HANDLERS = {
   getLeadReportData,
   ec_listCampaigns,
   ec_getCampaign,
-  getPostWorkspace
+  getPostWorkspace,
+  askSupportBot
 };
 
 module.exports = async function handler(req, res) {
