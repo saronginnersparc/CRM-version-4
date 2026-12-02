@@ -166,32 +166,50 @@ async function getUnassignedLeadsForRole(email, isAdmin) {
 async function getFastDashboardForSession(token) {
   const session = verifySession(token);
   const isAdmin = session.role === 'admin';
-  const leads = await getLeadsForRole(session.email, isAdmin);
-  const unassigned = await getUnassignedLeadsForRole(session.email, isAdmin);
+  const selectCols = 'select=id,name,contact,email,stage,temperature,budget,agent,property,source,createdAt,created_time,db_created_at';
+  const all = await sbSelectAll('GMerged_Leads', `${selectCols}&order=db_created_at.asc,id.asc`);
 
-  const stageCounts = {};
-  const tempCounts = { Hot: 0, Warm: 0, Cold: 0 };
+  let agentName = '';
+  if (!isAdmin) {
+    agentName = await getAgentNameByEmail(session.email);
+  }
+
+  const leads = isAdmin
+    ? all
+    : (agentName ? all.filter(r => String(r.agent || '').trim().toLowerCase() === agentName) : []);
+  const unassignedCount = all.filter(r => {
+    const a = String(r.agent || '').trim().toLowerCase();
+    return a === '' || a === 'unassigned';
+  }).length;
+
+  const stageMap = {};
+  const tempMap = { Hot: 0, Warm: 0, Cold: 0 };
+  const timelineMap = {};
   let totalBudget = 0;
 
   leads.forEach(l => {
-    const st = String(l.stage || 'New').trim() || 'New';
-    stageCounts[st] = (stageCounts[st] || 0) + 1;
+    const st = String(l.stage || '').trim();
+    stageMap[st] = (stageMap[st] || 0) + 1;
     const t = String(l.temperature || '').trim();
-    if (t === 'Hot' || t === 'Warm' || t === 'Cold') tempCounts[t]++;
+    if (t === 'Hot' || t === 'Warm' || t === 'Cold') tempMap[t]++;
     const b = parseFloat(String(l.budget || '').replace(/[^0-9.]/g, ''));
     if (isFinite(b)) totalBudget += b;
+    const rawDate = String(l.createdAt || l.created_time || l.db_created_at || '').slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+      timelineMap[rawDate] = (timelineMap[rawDate] || 0) + 1;
+    }
   });
 
-  const recentLeads = leads.slice(-8).reverse();
   return {
     ok: true,
     data: {
-      totalLeads: leads.length,
-      unassignedCount: unassigned.length,
-      stageCounts,
-      tempCounts,
-      totalBudget,
-      recentLeads
+      total: leads.length,
+      budget: totalBudget,
+      unassignedCount,
+      stages: Object.keys(stageMap).map(stage => ({ stage, count: stageMap[stage] })),
+      temperatures: Object.keys(tempMap).map(temperature => ({ temperature, count: tempMap[temperature] })),
+      recent: leads.slice(-8).reverse(),
+      timeline: Object.keys(timelineMap).sort().map(date => ({ date, count: timelineMap[date] }))
     }
   };
 }
