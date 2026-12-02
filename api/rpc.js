@@ -881,6 +881,127 @@ async function askSupportBot(userEmailOrPayload, userMessage, history) {
   return { ok: false, error: 'Sparky could not reach the AI service right now. Please try again in a moment.' };
 }
 
+const DB_ARCHIVABLE_TABLES = [
+  { name: 'GMerged_Leads', pk: 'id', dateCols: ['createdAt', 'created_time', 'db_created_at'] },
+  { name: 'Lead_Activities', pk: '_sheet_row', dateCols: ['createdAt', 'db_created_at'] },
+  { name: 'Lead_Assignment_History', pk: '_sheet_row', dateCols: ['timestamp', 'db_created_at'] },
+  { name: 'Lead_Transfer_Requests', pk: '_sheet_row', dateCols: ['requestedAt', 'db_created_at'] },
+  { name: 'Agent_Calendar_Notes', pk: '_sheet_row', dateCols: ['date', 'createdAt', 'db_created_at'] },
+  { name: 'Email Send Log', pk: '_sheet_row', dateCols: ['Timestamp', 'db_created_at'] },
+  { name: 'Email Open Log', pk: '_sheet_row', dateCols: ['Timestamp', 'db_created_at'] },
+  { name: 'Client Email Messages', pk: '_sheet_row', dateCols: ['Timestamp', 'db_created_at'] },
+  { name: 'Buyer Follow-up Log', pk: '_sheet_row', dateCols: ['Attempted At', 'db_created_at'] },
+  { name: 'Support Reports', pk: '_sheet_row', dateCols: ['Timestamp', 'db_created_at'] },
+  { name: 'Facebook_Post_Log', pk: '_sheet_row', dateCols: ['db_created_at'] },
+  { name: 'Facebook_Reply_Log', pk: '_sheet_row', dateCols: ['db_created_at'] }
+];
+
+async function requireActiveAdmin(email) {
+  const emailLower = String(email || '').trim().toLowerCase();
+  const admins = await sbSelectAll('Admin_Accounts', 'select=email,status');
+  const ok = admins.some(a =>
+    String(a.email || '').trim().toLowerCase() === emailLower &&
+    String(a.status || 'active').trim().toLowerCase() === 'active'
+  );
+  if (!ok) throw new Error('Admin access required.');
+}
+
+function dbResolveCutoffDate(retentionMode, customValue) {
+  const cutoff = new Date();
+  if (retentionMode === '3m') cutoff.setMonth(cutoff.getMonth() - 3);
+  else if (retentionMode === '6m') cutoff.setMonth(cutoff.getMonth() - 6);
+  else if (retentionMode === '12m') cutoff.setMonth(cutoff.getMonth() - 12);
+  else if (retentionMode === 'custom_months') {
+    const m = Math.max(1, Math.min(120, Number(customValue || 3)));
+    cutoff.setMonth(cutoff.getMonth() - m);
+  } else if (retentionMode === 'custom_date') {
+    const d = new Date(String(customValue || ''));
+    if (isNaN(d.getTime())) throw new Error('Enter a valid custom cutoff date.');
+    return d;
+  } else {
+    cutoff.setMonth(cutoff.getMonth() - 6);
+  }
+  return cutoff;
+}
+
+function dbPickDate(row, dateCols) {
+  for (const col of dateCols) {
+    if (!row[col]) continue;
+    const d = new Date(row[col]);
+    if (!isNaN(d.getTime())) return d;
+  }
+  return null;
+}
+
+async function getDatabaseStorageOverview(adminEmail) {
+  await requireActiveAdmin(adminEmail);
+  const stats = await sbFetch('rpc/get_supabase_storage_stats', { method: 'POST', body: {} });
+  const match = SUPABASE_URL.match(/^https:\/\/([a-z0-9-]+)\.supabase\.co$/);
+  const sheetId = String(process.env.AY_SOURCE_SPREADSHEET_ID || '1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc').trim();
+  return {
+    ok: true,
+    projectRef: match ? match[1] : 'supabase',
+    quotaMb: 500,
+    stats,
+    backupSheet: {
+      id: sheetId,
+      name: 'Backup Google Spreadsheet (Archive)',
+      url: `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/edit`
+    },
+    auditLog: []
+  };
+}
+
+async function previewDatabaseArchive(adminEmail, retentionMode, customValue) {
+  await requireActiveAdmin(adminEmail);
+  const cutoff = dbResolveCutoffDate(retentionMode, customValue);
+  const cutoffMs = cutoff.getTime();
+  const stats = await sbFetch('rpc/get_supabase_storage_stats', { method: 'POST', body: {} });
+  const tableMap = {};
+  ((stats && stats.tables) || []).forEach(t => { tableMap[t.table_name] = t; });
+
+  const tables = [];
+  let totalEligible = 0;
+  let estimatedFreedMb = 0;
+
+  for (const spec of DB_ARCHIVABLE_TABLES) {
+    const cols = Array.from(new Set([spec.pk, ...spec.dateCols]));
+    const rows = await sbSelectAll(spec.name, `select=${cols.map(encodeURIComponent).join(',')}`);
+    let eligible = 0;
+    rows.forEach(r => {
+      const d = dbPickDate(r, spec.dateCols);
+      if (d && d.getTime() < cutoffMs) eligible++;
+    });
+    const st = tableMap[spec.name] || { row_count: rows.length, size_mb: 0 };
+    const denom = Math.max(rows.length, Number(st.row_count) || 0, 1);
+    const estMb = Number(((eligible / denom) * (Number(st.size_mb) || 0)).toFixed(3));
+    totalEligible += eligible;
+    estimatedFreedMb += estMb;
+    tables.push({
+      tableName: spec.name,
+      totalRows: rows.length,
+      eligibleRows: eligible,
+      estimatedFreedMb: estMb
+    });
+  }
+
+  return {
+    ok: true,
+    cutoffIso: cutoff.toISOString(),
+    totalEligible,
+    estimatedFreedMb: Number(estimatedFreedMb.toFixed(2)),
+    tables
+  };
+}
+
+async function transferToSpreadsheetDatabase(adminEmail) {
+  await requireActiveAdmin(adminEmail);
+  return {
+    ok: false,
+    error: 'Direct Google Sheet writes run from the Apps Script copy project (19GjTvNBBY4xYpOMLWbuSBjKIletUpMjjCOiWj8VNd7cbtl8y23wkPMju). Storage stats and archive preview are live here on Vercel.'
+  };
+}
+
 const HANDLERS = {
   loginWithPin,
   getAgents,
@@ -905,7 +1026,10 @@ const HANDLERS = {
   ec_listCampaigns,
   ec_getCampaign,
   getPostWorkspace,
-  askSupportBot
+  askSupportBot,
+  getDatabaseStorageOverview,
+  previewDatabaseArchive,
+  transferToSpreadsheetDatabase
 };
 
 module.exports = async function handler(req, res) {

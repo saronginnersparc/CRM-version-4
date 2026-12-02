@@ -1,0 +1,174 @@
+<script>
+  /* ===================== ADMIN: DATABASE & STORAGE ===================== */
+  function loadDatabaseStoragePage() {
+    if (!isAdmin()) {
+      showToast('Admin access required.', true);
+      return;
+    }
+    var tbody = document.getElementById('db-tables-tbody');
+    if (tbody) tbody.innerHTML = '<tr><td colspan="3" style="text-align:center;color:var(--text-muted);">Loading storage stats...</td></tr>';
+
+    google.script.run
+      .withSuccessHandler(function (res) {
+        if (!res || !res.ok) {
+          var msg = (res && res.error) || 'Failed to load database storage overview.';
+          if (tbody) tbody.innerHTML = '<tr><td colspan="3" style="color:#c62828;">' + dbEsc_(msg) + '</td></tr>';
+          showToast(msg, true);
+          return;
+        }
+        renderDbStorageOverview_(res);
+      })
+      .withFailureHandler(function (err) {
+        var msg = (err && err.message) || String(err);
+        if (tbody) tbody.innerHTML = '<tr><td colspan="3" style="color:#c62828;">' + dbEsc_(msg) + '</td></tr>';
+        showToast(msg, true);
+      })
+      .getDatabaseStorageOverview(CURRENT_USER && CURRENT_USER.email);
+  }
+
+  function dbEsc_(v) {
+    return String(v == null ? '' : v)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function renderDbStorageOverview_(res) {
+    var refEl = document.getElementById('db-sb-ref');
+    if (refEl && res.projectRef) refEl.textContent = res.projectRef;
+
+    var stats = res.stats || {};
+    var usedMb = Number(stats.db_size_mb || 0);
+    var quotaMb = Number(res.quotaMb || stats.quota_mb || 500);
+    var remMb = Number(stats.remaining_mb != null ? stats.remaining_mb : Math.max(0, quotaMb - usedMb));
+    var pct = Number(stats.percent_used != null ? stats.percent_used : Math.min(100, (usedMb / quotaMb) * 100));
+
+    var usedEl = document.getElementById('db-sb-used-label');
+    var pctEl = document.getElementById('db-sb-pct-label');
+    var remEl = document.getElementById('db-sb-remaining-label');
+    var barEl = document.getElementById('db-sb-progress-bar');
+
+    if (usedEl) usedEl.textContent = usedMb.toFixed(2) + ' MB / ' + quotaMb + ' MB used';
+    if (pctEl) pctEl.textContent = pct.toFixed(1) + '%';
+    if (remEl) remEl.textContent = 'Remaining: ' + remMb.toFixed(2) + ' MB';
+    if (barEl) {
+      barEl.style.width = Math.min(100, Math.max(2, pct)) + '%';
+      barEl.style.background = pct > 85 ? '#d93025' : (pct >= 70 ? '#e37400' : '#2b9d77');
+    }
+
+    if (res.backupSheet) {
+      var nameEl = document.getElementById('db-sheet-name');
+      var linkEl = document.getElementById('db-sheet-link');
+      if (nameEl) nameEl.textContent = res.backupSheet.name || 'Google Spreadsheet Archive';
+      if (linkEl && res.backupSheet.url) linkEl.href = res.backupSheet.url;
+    }
+
+    var tables = stats.tables || [];
+    var tbody = document.getElementById('db-tables-tbody');
+    if (tbody) {
+      tbody.innerHTML = tables.length
+        ? tables.map(function (t) {
+            return '<tr>' +
+              '<td><code>' + dbEsc_(t.table_name) + '</code></td>' +
+              '<td style="text-align:right;">' + Number(t.row_count || 0).toLocaleString() + '</td>' +
+              '<td style="text-align:right;">' + Number(t.size_mb || 0).toFixed(2) + '</td>' +
+            '</tr>';
+          }).join('')
+        : '<tr><td colspan="3" style="text-align:center;color:var(--text-muted);">No tables found.</td></tr>';
+    }
+
+    renderDbAuditLog_(res.auditLog || []);
+  }
+
+  function renderDbAuditLog_(logs) {
+    var tbody = document.getElementById('db-audit-tbody');
+    if (!tbody) return;
+    tbody.innerHTML = logs.length
+      ? logs.map(function (l) {
+          return '<tr>' +
+            '<td>' + dbEsc_(String(l.at || '').slice(0, 19).replace('T', ' ')) + '</td>' +
+            '<td>' + dbEsc_(l.adminEmail || '') + '</td>' +
+            '<td>' + dbEsc_(String(l.cutoffIso || '').slice(0, 10)) + '</td>' +
+            '<td style="text-align:right;">' + Number(l.rowsMoved || 0).toLocaleString() + '</td>' +
+            '<td style="text-align:right;">' + Number(l.freedMb || 0).toFixed(2) + '</td>' +
+          '</tr>';
+        }).join('')
+      : '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);">No archive runs yet.</td></tr>';
+  }
+
+  function onDbRetentionModeChange_() {
+    var mode = document.getElementById('db-retention-mode').value;
+    document.getElementById('db-custom-months-wrap').style.display = mode === 'custom_months' ? '' : 'none';
+    document.getElementById('db-custom-date-wrap').style.display = mode === 'custom_date' ? '' : 'none';
+  }
+
+  function dbRetentionArgs_() {
+    var mode = document.getElementById('db-retention-mode').value;
+    var val = mode === 'custom_months'
+      ? document.getElementById('db-custom-months').value
+      : (mode === 'custom_date' ? document.getElementById('db-custom-date').value : '');
+    return { mode: mode, val: val };
+  }
+
+  function runDbArchivePreview() {
+    if (!isAdmin()) return;
+    var args = dbRetentionArgs_();
+    var box = document.getElementById('db-preview-result');
+    var btn = document.getElementById('db-preview-btn');
+    btn.disabled = true;
+    box.style.display = 'block';
+    box.innerHTML = '<div style="font-size:13px;color:var(--text-muted);">Scanning eligible records...</div>';
+
+    google.script.run
+      .withSuccessHandler(function (res) {
+        btn.disabled = false;
+        if (!res || !res.ok) {
+          box.innerHTML = '<div style="color:#c62828;font-size:13px;">' + dbEsc_((res && res.error) || 'Preview failed.') + '</div>';
+          return;
+        }
+        var rowsHtml = (res.tables || []).filter(function (t) { return t.eligibleRows > 0; }).map(function (t) {
+          return '<tr><td><code>' + dbEsc_(t.tableName) + '</code></td>' +
+            '<td style="text-align:right;">' + t.eligibleRows.toLocaleString() + ' / ' + t.totalRows.toLocaleString() + '</td>' +
+            '<td style="text-align:right;">~' + t.estimatedFreedMb.toFixed(2) + ' MB</td></tr>';
+        }).join('');
+        box.innerHTML = '<div style="padding:12px;border:1px solid #e2e8f0;border-radius:10px;background:#f8fafc;">' +
+          '<div style="font-weight:700;font-size:13.5px;margin-bottom:8px;">Cutoff: ' + dbEsc_(res.cutoffIso.slice(0, 10)) +
+          ' — Eligible: ' + res.totalEligible.toLocaleString() + ' rows (~' + res.estimatedFreedMb.toFixed(2) + ' MB)</div>' +
+          (rowsHtml ? '<table class="crm-table" style="width:100%;"><thead><tr><th>Table</th><th style="text-align:right;">Eligible / Total</th><th style="text-align:right;">Est. Freed</th></tr></thead><tbody>' + rowsHtml + '</tbody></table>' : '<div style="font-size:13px;color:var(--text-muted);">No records older than this cutoff.</div>') +
+        '</div>';
+      })
+      .withFailureHandler(function (err) {
+        btn.disabled = false;
+        box.innerHTML = '<div style="color:#c62828;font-size:13px;">' + dbEsc_((err && err.message) || String(err)) + '</div>';
+      })
+      .previewDatabaseArchive(CURRENT_USER && CURRENT_USER.email, args.mode, args.val);
+  }
+
+  function runDbArchiveTransfer() {
+    if (!isAdmin()) return;
+    var args = dbRetentionArgs_();
+    if (!confirm('Transfer eligible records older than the selected cutoff to the Backup Spreadsheet and delete them from Supabase?')) {
+      return;
+    }
+    var btn = document.getElementById('db-transfer-btn');
+    btn.disabled = true;
+    btn.textContent = 'Transferring...';
+
+    google.script.run
+      .withSuccessHandler(function (res) {
+        btn.disabled = false;
+        btn.textContent = 'Transfer to Spreadsheet Database';
+        if (!res || !res.ok) {
+          showToast((res && res.error) || 'Transfer failed.', true);
+          return;
+        }
+        showToast('Archived ' + res.rowsMoved + ' rows (' + res.freedMb + ' MB freed).');
+        loadDatabaseStoragePage();
+      })
+      .withFailureHandler(function (err) {
+        btn.disabled = false;
+        btn.textContent = 'Transfer to Spreadsheet Database';
+        showToast((err && err.message) || String(err), true);
+      })
+      .transferToSpreadsheetDatabase(CURRENT_USER && CURRENT_USER.email, args.mode, args.val);
+  }
+</script>

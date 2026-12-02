@@ -1,0 +1,139 @@
+<!-- ---------------- ADMIN: DATABASE & STORAGE PAGE ---------------- -->
+<div class="page" id="page-database-storage">
+  <div class="page-header">
+    <div>
+      <h1>Database &amp; Storage</h1>
+      <p>Dual-database monitor: Supabase live storage &amp; Google Spreadsheet archive</p>
+    </div>
+    <div class="page-header-actions">
+      <button type="button" class="btn btn-outline" onclick="loadDatabaseStoragePage()">
+        <span class="refresh-ico" aria-hidden="true">↻</span> Refresh
+      </button>
+    </div>
+  </div>
+
+  <!-- Dual-Database Status Cards -->
+  <div class="db-dual-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-bottom:20px;">
+    <div class="card" style="padding:20px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <div>
+          <div style="font-size:12px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em;">Primary Live Database</div>
+          <h2 style="margin:4px 0 0;font-size:18px;">Supabase (<span id="db-sb-ref">vrghumdniniprisqrvan</span>)</h2>
+        </div>
+        <span class="badge" id="db-sb-status-badge" style="background:#e8f7ef;color:#1b7a46;">Connected</span>
+      </div>
+
+      <div style="margin:14px 0 8px;display:flex;justify-content:space-between;font-size:13px;font-weight:600;">
+        <span id="db-sb-used-label">Loading storage...</span>
+        <span id="db-sb-pct-label">0%</span>
+      </div>
+      <div style="width:100%;height:12px;background:#eef1f6;border-radius:999px;overflow:hidden;">
+        <div id="db-sb-progress-bar" style="width:0%;height:100%;background:#2b9d77;transition:width .3s ease,background .3s ease;"></div>
+      </div>
+      <div style="margin-top:8px;font-size:12px;color:var(--text-muted);display:flex;justify-content:space-between;">
+        <span id="db-sb-remaining-label">Remaining: — MB</span>
+        <span>Free-Tier Quota: 500 MB</span>
+      </div>
+    </div>
+
+    <div class="card" style="padding:20px;display:flex;flex-direction:column;justify-content:space-between;">
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <div>
+            <div style="font-size:12px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em;">Backup / Archive Database</div>
+            <h2 style="margin:4px 0 0;font-size:18px;" id="db-sheet-name">Google Spreadsheet Archive</h2>
+          </div>
+          <span class="badge" style="background:#eef3ff;color:#222689;">Archive Ready</span>
+        </div>
+        <p style="font-size:13px;color:var(--text-muted);margin:6px 0 12px;">
+          Stores older archived CRM records moved out of Supabase to keep live queries fast and within quota.
+        </p>
+      </div>
+      <div>
+        <a id="db-sheet-link" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-outline" style="display:inline-flex;align-items:center;gap:6px;">
+          Open Backup Spreadsheet ↗
+        </a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Archive / Transfer to Spreadsheet Database Panel -->
+  <div class="card" style="padding:20px;margin-bottom:20px;">
+    <h2 style="margin:0 0 6px;font-size:16px;">Transfer Old Records to Spreadsheet Database</h2>
+    <p style="margin:0 0 14px;font-size:13px;color:var(--text-muted);">
+      Preview eligible records older than your chosen retention cutoff, copy them safely to the Backup Spreadsheet, verify row counts, and reclaim Supabase storage.
+    </p>
+
+    <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;">
+      <div class="field" style="min-width:240px;">
+        <label for="db-retention-mode">Retention Cutoff</label>
+        <select id="db-retention-mode" onchange="onDbRetentionModeChange_()">
+          <option value="3m">Older than 3 months</option>
+          <option value="6m" selected>Older than 6 months</option>
+          <option value="12m">Older than 1 year (12 months)</option>
+          <option value="custom_months">Custom (months)</option>
+          <option value="custom_date">Custom exact date</option>
+        </select>
+      </div>
+
+      <div class="field" id="db-custom-months-wrap" style="display:none;min-width:140px;">
+        <label for="db-custom-months">Months</label>
+        <input id="db-custom-months" type="number" min="1" max="120" value="9">
+      </div>
+
+      <div class="field" id="db-custom-date-wrap" style="display:none;min-width:180px;">
+        <label for="db-custom-date">Cutoff Date</label>
+        <input id="db-custom-date" type="date">
+      </div>
+
+      <button type="button" class="btn btn-outline" id="db-preview-btn" onclick="runDbArchivePreview()">
+        Preview Eligible Records
+      </button>
+      <button type="button" class="btn btn-primary" id="db-transfer-btn" onclick="runDbArchiveTransfer()">
+        Transfer to Spreadsheet Database
+      </button>
+    </div>
+
+    <div id="db-preview-result" style="margin-top:16px;display:none;"></div>
+  </div>
+
+  <!-- Per-Table Storage Breakdown -->
+  <div class="card" style="padding:20px;margin-bottom:20px;">
+    <h2 style="margin:0 0 12px;font-size:16px;">Supabase Table Breakdown</h2>
+    <div style="overflow-x:auto;">
+      <table class="crm-table" style="width:100%;">
+        <thead>
+          <tr>
+            <th>Table</th>
+            <th style="text-align:right;">Rows</th>
+            <th style="text-align:right;">Size (MB)</th>
+          </tr>
+        </thead>
+        <tbody id="db-tables-tbody">
+          <tr><td colspan="3" style="text-align:center;color:var(--text-muted);">Loading...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Archive Audit Log -->
+  <div class="card" style="padding:20px;">
+    <h2 style="margin:0 0 12px;font-size:16px;">Archive Audit Log</h2>
+    <div style="overflow-x:auto;">
+      <table class="crm-table" style="width:100%;">
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th>Admin</th>
+            <th>Cutoff</th>
+            <th style="text-align:right;">Rows Moved</th>
+            <th style="text-align:right;">Space Freed (MB)</th>
+          </tr>
+        </thead>
+        <tbody id="db-audit-tbody">
+          <tr><td colspan="5" style="text-align:center;color:var(--text-muted);">No archive runs yet.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>

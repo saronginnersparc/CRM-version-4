@@ -330,6 +330,9 @@
     var navAnalytics = document.getElementById('nav-analytics');
     if (navAnalytics) navAnalytics.style.display = isAdmin() ? 'flex' : 'none';
 
+    var navDatabaseStorage = document.getElementById('nav-database-storage');
+    if (navDatabaseStorage) navDatabaseStorage.style.display = isAdmin() ? 'flex' : 'none';
+
     var navEmails = document.getElementById('nav-emails');
     if (navEmails) navEmails.style.display =
       (isAdmin() || String((CURRENT_USER && CURRENT_USER.role) || '').toLowerCase() === 'agent') ? 'flex' : 'none';
@@ -1018,6 +1021,7 @@
     if (page === 'calendar') loadCalendarPage();
     if (page === 'reports') loadReportsPage();
     if (page === 'tech-reports' && typeof loadTechReportsPage === 'function') loadTechReportsPage();
+    if (page === 'database-storage' && typeof loadDatabaseStoragePage === 'function') loadDatabaseStoragePage();
   }
 
   function showToast(msg, isError) {
