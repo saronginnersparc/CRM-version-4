@@ -250,6 +250,48 @@ async function createLead(userEmail, data) {
   return { ok: true, id };
 }
 
+async function getMyAftersalesCases(userEmail, userRole) {
+  const role = String(userRole || '').trim().toLowerCase();
+  const emailLower = String(userEmail || '').trim().toLowerCase();
+  if (role !== 'admin' && role !== 'agent') {
+    return { ok: false, error: 'Not authorized.' };
+  }
+
+  let agentName = '';
+  if (role === 'admin') {
+    const admins = await sbSelectAll('Admin_Accounts', 'select=email,status');
+    const ok = admins.some(a =>
+      String(a.email || '').trim().toLowerCase() === emailLower &&
+      String(a.status || 'active').trim().toLowerCase() === 'active'
+    );
+    if (!ok) return { ok: false, error: 'Not authorized.' };
+  } else {
+    const agents = await sbSelectAll('Agent_Accounts', 'select=email,name,status');
+    const found = agents.find(a =>
+      String(a.email || '').trim().toLowerCase() === emailLower &&
+      String(a.status || 'active').trim().toLowerCase() === 'active'
+    );
+    if (!found) return { ok: false, error: 'Not authorized.' };
+    agentName = String(found.name || '').trim().toLowerCase();
+    if (!agentName) return { ok: true, data: [] };
+  }
+
+  let cases = await sbSelectAll('Aftersales_Tracker', 'select=*&order=_sheet_row.desc');
+  if (role !== 'admin') {
+    cases = cases.filter(c => String(c.agent || '').trim().toLowerCase() === agentName);
+  }
+  cases = cases
+    .filter(c => c.buyerPortalDeleted !== true && String(c.buyerPortalDeleted || '').toLowerCase() !== 'true')
+    .map(c => {
+      if (!String(c.clientReferenceCode || '').trim() && !c.portalStageLabel) {
+        c.portalStageLabel = 'Not linked';
+      }
+      return c;
+    });
+
+  return { ok: true, data: cases };
+}
+
 const HANDLERS = {
   loginWithPin,
   getAgents,
@@ -267,7 +309,8 @@ const HANDLERS = {
   getLeadActivities,
   addLeadActivity,
   updateLead,
-  createLead
+  createLead,
+  getMyAftersalesCases
 };
 
 module.exports = async function handler(req, res) {

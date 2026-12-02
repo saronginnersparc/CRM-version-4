@@ -12,7 +12,8 @@ function readHtml(name) {
 
 function resolveIncludes(html, depth = 0) {
   if (depth > 3) return html;
-  return html.replace(/<\?!=\s*include\(['"]([^'"]+)['"]\);\s*\?>/g, (_, name) => {
+  const cleaned = html.replace(/<!--[\s\S]*?-->/g, '');
+  return cleaned.replace(/<\?!=\s*include\(['"]([^'"]+)['"]\);\s*\?>/g, (_, name) => {
     return resolveIncludes(readHtml(name), depth + 1);
   });
 }
