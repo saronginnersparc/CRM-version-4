@@ -1,0 +1,1350 @@
+<!-- =========================================================
+     Profile.html
+========================================================= -->
+    <div class="page" id="page-profile">
+      <div class="pf-heading">
+        <div>
+          <h1>My profile</h1>
+          <p>Manage your account details and sign-in PIN.</p>
+        </div>
+
+        <button
+          type="button"
+          class="btn btn-outline"
+          onclick="crmCloseProfilePage()"
+        >
+          &#8592; Back
+        </button>
+      </div>
+
+      <section class="pf-hero">
+        <div class="pf-cover" id="pf-cover">
+          <div class="pf-photo-actions">
+            <button type="button" class="pf-photo-btn" id="pf-cover-change" onclick="crmPhotoPick('cover')">&#128247; Change cover</button>
+            <button type="button" class="pf-photo-btn" id="pf-cover-remove" onclick="crmPhotoRemove('cover')" hidden>Remove</button>
+          </div>
+        </div>
+
+        <div class="pf-identity">
+          <div class="pf-avatar-wrap">
+            <div class="pf-avatar" id="pf-avatar">IS</div>
+            <button type="button" class="pf-avatar-edit" id="pf-avatar-change"
+              aria-label="Change profile photo" title="Change profile photo"
+              onclick="crmPhotoPick('avatar')">&#128247;</button>
+          </div>
+
+          <div>
+            <h2 id="pf-name">Your account</h2>
+            <span class="pf-role" id="pf-role">Account</span>
+            <p id="pf-email"></p>
+          </div>
+        </div>
+      </section>
+
+      <input type="file" id="pf-photo-file" accept="image/jpeg,image/png,image/webp" hidden>
+
+      <dialog id="pf-photo-editor" class="pf-editor" aria-labelledby="pf-editor-title">
+        <div class="pf-editor-body">
+          <h2 id="pf-editor-title">Adjust photo</h2>
+          <p class="pf-editor-help">Drag the photo to reposition it. Use the slider to zoom. Arrow keys also move it.</p>
+
+          <div class="pf-editor-view" id="pf-editor-view" tabindex="0" role="img"
+               aria-label="Photo preview. Drag to reposition.">
+            <img id="pf-editor-img" alt="">
+          </div>
+
+          <label class="pf-editor-zoom" for="pf-editor-zoom">Zoom
+            <input type="range" id="pf-editor-zoom" min="1" max="3" step="0.01" value="1">
+          </label>
+
+          <p class="pf-message" id="pf-editor-message" role="status" aria-live="polite"></p>
+
+          <div class="pf-editor-actions">
+            <button type="button" class="btn btn-outline" id="pf-editor-cancel">Cancel</button>
+            <button type="button" class="btn btn-primary" id="pf-editor-save">Save photo</button>
+          </div>
+        </div>
+      </dialog>
+
+      <p
+        class="pf-message"
+        id="pf-load-message"
+        role="status"
+        aria-live="polite"
+      ></p>
+
+      <p
+        class="pf-message"
+        id="pf-photo-message"
+        role="status"
+        aria-live="polite"
+      ></p>
+
+      <div class="pf-grid">
+        <section class="pf-card">
+          <h2>Account details</h2>
+
+          <p class="pf-description">
+            Update your email address and username.
+            Your name and account role are managed by your administrator.
+          </p>
+
+          <form
+            id="pf-details-form"
+            onsubmit="crmSaveProfilePage(event)"
+          >
+            <fieldset id="pf-details-fields" disabled>
+              <label for="pf-name-input">Full name</label>
+              <input id="pf-name-input" readonly>
+
+              <label for="pf-role-input">Account role</label>
+              <input id="pf-role-input" readonly>
+
+              <label for="pf-email-input">Email address</label>
+              <input
+                id="pf-email-input"
+                type="email"
+                maxlength="254"
+                autocomplete="email"
+                required
+              >
+
+              <label for="pf-username-input">Username</label>
+              <input
+                id="pf-username-input"
+                maxlength="40"
+                pattern="[A-Za-z0-9._\-]{3,40}"
+                autocomplete="username"
+              >
+
+              <small>
+                3-40 letters, numbers, dots, underscores, or hyphens.
+                You may leave this blank to sign in using email.
+              </small>
+
+              <label for="pf-save-pin">Current PIN</label>
+              <input
+                id="pf-save-pin"
+                type="password"
+                autocomplete="current-password"
+                required
+              >
+
+              <small>
+                Enter your current PIN to confirm changes.
+                Changing your email will sign you out.
+              </small>
+
+              <p
+                class="pf-message"
+                id="pf-save-message"
+                role="status"
+                aria-live="polite"
+              ></p>
+
+              <button
+                type="submit"
+                class="btn btn-primary"
+                id="pf-save-button"
+              >
+                Save changes
+              </button>
+            </fieldset>
+          </form>
+        </section>
+
+        <section class="pf-card">
+          <h2>Change password / PIN</h2>
+
+          <p class="pf-description">
+            CRM3 currently uses a 4-digit PIN.
+            Enter your current PIN and choose a new one.
+          </p>
+
+          <form
+            id="pf-pin-form"
+            onsubmit="crmSaveProfilePin(event)"
+          >
+            <fieldset id="pf-pin-fields" disabled>
+              <label for="pf-current-pin">Current PIN</label>
+              <input
+                id="pf-current-pin"
+                type="password"
+                autocomplete="current-password"
+                required
+              >
+
+              <label for="pf-new-pin">New 4-digit PIN</label>
+              <input
+                id="pf-new-pin"
+                type="password"
+                inputmode="numeric"
+                pattern="[0-9]{4}"
+                minlength="4"
+                maxlength="4"
+                autocomplete="new-password"
+                required
+              >
+
+              <label for="pf-confirm-pin">Confirm new PIN</label>
+              <input
+                id="pf-confirm-pin"
+                type="password"
+                inputmode="numeric"
+                pattern="[0-9]{4}"
+                minlength="4"
+                maxlength="4"
+                autocomplete="new-password"
+                required
+              >
+
+              <small>
+                You will sign in again after changing your PIN.
+              </small>
+
+              <p
+                class="pf-message"
+                id="pf-pin-message"
+                role="status"
+                aria-live="polite"
+              ></p>
+
+              <button
+                type="submit"
+                class="btn btn-primary"
+                id="pf-pin-button"
+              >
+                Update PIN
+              </button>
+            </fieldset>
+          </form>
+        </section>
+      </div>
+    </div>
+
+    <style>
+    .crm-profile-trigger {
+      display:flex;
+      align-items:center;
+      gap:12px;
+      background:transparent;
+      border:0;
+      color:inherit;
+      font-family:inherit;
+      text-align:left;
+      padding:0;
+      cursor:pointer;
+      border-radius:9px;
+    }
+
+    .pf-heading {
+      display:flex;
+      align-items:center;
+      justify-content:space-between;
+      gap:16px;
+      margin-bottom:22px;
+    }
+
+    .pf-heading h1 {
+      margin:0;
+      color:#222689;
+      font-size:28px;
+      font-weight:800;
+    }
+
+    .pf-heading p {
+      font-size:12px;
+      color:#78839b;
+      line-height:1.6;
+      margin:6px 0 0;
+    }
+
+    .pf-hero {
+      background:#fff;
+      border:1px solid #e3e7f0;
+      border-radius:14px;
+      overflow:hidden;
+      margin-bottom:22px;
+    }
+
+    .pf-cover {
+      height:125px;
+      background:#222689 center/cover no-repeat;
+      position:relative;
+    }
+
+    .pf-photo-actions {
+      position:absolute;
+      right:14px;
+      bottom:14px;
+      display:flex;
+      gap:8px;
+      z-index:2;
+    }
+
+    .pf-photo-btn {
+      border:0;
+      border-radius:8px;
+      padding:8px 12px;
+      background:#ffffffe6;
+      color:#222689;
+      font:600 11px 'Montserrat',sans-serif;
+      cursor:pointer;
+    }
+
+    .pf-photo-btn:hover:not(:disabled) { background:#fff; }
+    .pf-photo-btn:disabled { opacity:.55; cursor:not-allowed; }
+    .pf-photo-btn[hidden] { display:none; }
+
+    .pf-avatar-wrap {
+      position:relative;
+      flex-shrink:0;
+    }
+
+    .pf-avatar.has-photo,
+    .crm-profile-avatar.has-photo {
+      background-size:cover;
+      background-position:center;
+      background-repeat:no-repeat;
+      color:transparent;
+    }
+
+    .pf-avatar-edit {
+      position:absolute;
+      right:2px;
+      bottom:6px;
+      width:32px;
+      height:32px;
+      border:2px solid #fff;
+      border-radius:50%;
+      background:#222689;
+      color:#fff;
+      font-size:14px;
+      line-height:1;
+      cursor:pointer;
+      display:flex;
+      align-items:center;
+      justify-content:center;
+    }
+
+    .pf-avatar-edit:disabled { opacity:.55; cursor:not-allowed; }
+    .pf-photo-btn:focus-visible,
+    .pf-avatar-edit:focus-visible { outline:2px solid #ff9132; outline-offset:2px; }
+
+    .pf-editor {
+      border:0;
+      border-radius:14px;
+      padding:0;
+      width:min(640px, calc(100vw - 24px));
+      color:#26314f;
+      box-shadow:0 20px 60px #17225340;
+    }
+    .pf-editor::backdrop { background:#15204466; }
+    .pf-editor-body { padding:22px; }
+    .pf-editor h2 { margin:0 0 6px; font-size:18px; color:#222689; }
+    .pf-editor-help { font-size:12px; color:#78839b; line-height:1.6; margin:0 0 16px; }
+
+    .pf-editor-view {
+      position:relative;
+      overflow:hidden;
+      margin:0 auto;
+      background:#e9edf6;
+      border-radius:10px;
+      cursor:grab;
+      touch-action:none;
+      user-select:none;
+      -webkit-user-select:none;
+    }
+    .pf-editor-view[data-kind="avatar"] { width:min(300px,100%); aspect-ratio:1/1; }
+    .pf-editor-view[data-kind="cover"]  { width:100%; aspect-ratio:4/1; }
+    .pf-editor-view.dragging { cursor:grabbing; }
+    .pf-editor-view:focus-visible { outline:2px solid #ff9132; outline-offset:3px; }
+    .pf-editor-view img {
+      position:absolute;
+      left:0; top:0;
+      max-width:none;
+      transform-origin:0 0;
+      pointer-events:none;
+      -webkit-user-drag:none;
+    }
+    /* Circular guide for the profile photo: dims the corners that will be hidden */
+    .pf-editor-view[data-kind="avatar"]:after {
+      content:'';
+      position:absolute;
+      inset:0;
+      border-radius:50%;
+      border:2px solid #fff;
+      box-shadow:0 0 0 999px #ffffffa6;
+      pointer-events:none;
+    }
+
+    .pf-editor-zoom {
+      display:flex;
+      align-items:center;
+      gap:12px;
+      margin:18px 0 6px;
+      font-size:12px;
+      font-weight:600;
+    }
+    .pf-editor-zoom input { flex:1; padding:0; min-height:0; }
+
+    .pf-editor-actions {
+      display:flex;
+      justify-content:flex-end;
+      gap:10px;
+      margin-top:14px;
+    }
+    .pf-editor-actions .btn { margin-top:0; }
+    .pf-cover:after {
+      content:'';
+      position:absolute;
+      inset:auto 0 0;
+      height:5px;
+      background:linear-gradient(
+        90deg,
+        #1c7d38 0 66%,
+        #ff9132 66%
+      );
+    }
+
+    .pf-identity {
+      display:flex;
+      align-items:center;
+      gap:22px;
+      padding:0 28px 26px;
+      margin-top:-34px;
+      position:relative;
+    }
+
+    .pf-avatar {
+      width:100px;
+      height:100px;
+      background:#eef0ff;
+      color:#222689;
+      border:6px solid #fff;
+      border-radius:50%;
+      display:flex;
+      align-items:center;
+      justify-content:center;
+      font-size:32px;
+      font-weight:800;
+      flex-shrink:0;
+    }
+
+    .pf-identity h2 {
+      margin:48px 0 8px;
+      font-size:23px;
+      color:#222689;
+      overflow-wrap:anywhere;
+    }
+
+    .pf-role {
+      display:inline-block;
+      background:#e6f3e9;
+      color:#1c7d38;
+      border-radius:20px;
+      padding:5px 12px;
+      font-size:10px;
+      font-weight:700;
+    }
+
+    .pf-identity p {
+      font-size:12px;
+      color:#78839b;
+      overflow-wrap:anywhere;
+    }
+
+    .pf-grid {
+      display:grid;
+      grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);
+      gap:22px;
+      align-items:start;
+    }
+
+    .pf-card {
+      background:#fff;
+      border:1px solid #e3e7f0;
+      border-radius:12px;
+      padding:26px;
+      min-width:0;
+    }
+
+    .pf-card h2 {
+      font-size:17px;
+      color:#222689;
+      margin:0 0 10px;
+    }
+
+    .pf-description {
+      font-size:12px;
+      color:#78839b;
+      line-height:1.7;
+      margin:0 0 24px;
+    }
+
+    .pf-card fieldset {
+      border:0;
+      padding:0;
+      margin:0;
+      min-width:0;
+    }
+
+    .pf-card label {
+      display:block;
+      font-size:12px;
+      font-weight:600;
+      color:#26314f;
+      margin:18px 0 8px;
+    }
+
+    .pf-card label:first-child {
+      margin-top:0;
+    }
+
+    .pf-card input {
+      display:block;
+      width:100%;
+      padding:12px 14px;
+      border:1px solid #d7dfee;
+      border-radius:8px;
+      background:#fff;
+      color:#26314f;
+      font:400 13px 'Montserrat',sans-serif;
+      min-height:46px;
+      box-sizing:border-box;
+    }
+
+    .pf-card input[readonly] {
+      background:#f5f7fb;
+      color:#78839b;
+    }
+
+    .pf-card input:focus {
+      outline:2px solid #222689;
+      outline-offset:2px;
+    }
+
+    .pf-card small {
+      display:block;
+      color:#78839b;
+      font-size:10px;
+      line-height:1.7;
+      margin-top:7px;
+    }
+
+    .pf-card .btn {
+      font-family:inherit;
+      padding:12px 18px;
+      margin-top:10px;
+    }
+
+    .pf-card fieldset:disabled {
+      opacity:.65;
+    }
+
+    .pf-message {
+      font-size:12px;
+      line-height:1.7;
+      color:#63708c;
+      overflow-wrap:anywhere;
+    }
+
+    .pf-message:empty {
+      display:none;
+    }
+
+    .pf-message[data-kind="error"] {
+      color:#b53232;
+    }
+
+    .pf-message[data-kind="success"] {
+      color:#1c7d38;
+    }
+
+    @media(max-width:900px) {
+      .pf-grid {
+        grid-template-columns:1fr;
+      }
+    }
+
+    @media(max-width:560px) {
+      .pf-heading h1 {
+        font-size:23px;
+      }
+
+      .pf-heading {
+        align-items:flex-start;
+      }
+
+      .pf-card {
+        padding:20px;
+      }
+
+      .pf-identity {
+        gap:14px;
+        padding:0 18px 20px;
+      }
+
+      .pf-avatar {
+        width:78px;
+        height:78px;
+        font-size:25px;
+      }
+
+      .pf-identity h2 {
+        font-size:19px;
+      }
+
+      .crm-profile-trigger {
+        gap:8px;
+      }
+    }
+    </style>
+
+    <script>
+    var CRM_PROFILE_REQUEST = 0;
+    var CRM_PROFILE_BUSY = false;
+    var CRM_PROFILE_PREVIOUS = 'dashboard';
+
+    function crmProfileMessage(id, message, kind) {
+      var el = document.getElementById(id);
+      el.textContent = message || '';
+      el.dataset.kind = kind || '';
+    }
+
+    function crmProfileSetBusy(busy) {
+      CRM_PROFILE_BUSY = busy;
+
+      document.getElementById('pf-details-fields').disabled = busy;
+      document.getElementById('pf-pin-fields').disabled = busy;
+
+      document.getElementById('pf-save-button').textContent =
+        busy ? 'Please wait...' : 'Save changes';
+
+      document.getElementById('pf-pin-button').textContent =
+        busy ? 'Please wait...' : 'Update PIN';
+    }
+
+    function crmFillProfile(data) {
+      document.getElementById('pf-name').textContent =
+        data.name || 'Your account';
+
+      document.getElementById('pf-email').textContent =
+        data.email || '';
+
+      document.getElementById('pf-role').textContent =
+        data.role || '';
+
+      document.getElementById('pf-name-input').value =
+        data.name || '';
+
+      document.getElementById('pf-role-input').value =
+        data.role || '';
+
+      document.getElementById('pf-email-input').value =
+        data.email || '';
+
+      document.getElementById('pf-username-input').value =
+        data.username || '';
+
+      var names = String(data.name || 'IS').trim().split(/\s+/);
+
+      var initials =
+        names[0].charAt(0) +
+        (names.length > 1
+          ? names[names.length - 1].charAt(0)
+          : '');
+
+      document.getElementById('pf-avatar').textContent =
+        initials.toUpperCase();
+    }
+
+    function crmProfileIsCurrent(token, request) {
+      return !!(
+        CURRENT_USER &&
+        CURRENT_USER.calendarToken === token &&
+        request === CRM_PROFILE_REQUEST
+      );
+    }
+
+    function crmOpenProfilePage() {
+      var token = '';
+      var request = 0;
+      var timer = null;
+
+      function failed(message) {
+        if (
+          request &&
+          !crmProfileIsCurrent(token, request)
+        ) {
+          return;
+        }
+
+        clearTimeout(timer);
+        crmProfileSetBusy(false);
+
+        document.getElementById('pf-details-fields').disabled = true;
+        document.getElementById('pf-pin-fields').disabled = true;
+
+        crmProfileMessage(
+          'pf-load-message',
+          message,
+          'error'
+        );
+      }
+
+      try {
+        var user = typeof CURRENT_USER !== 'undefined'
+          ? CURRENT_USER
+          : null;
+
+        if (!user) {
+          crmProfileMessage(
+            'pf-load-message',
+            'Please sign out and sign in again.',
+            'error'
+          );
+          return;
+        }
+
+        var calendarPage = document.getElementById('page-calendar');
+
+        if (
+          calendarPage &&
+          calendarPage.classList.contains('active') &&
+          typeof calendarCanLeave === 'function'
+        ) {
+          if (
+            (typeof CALENDAR !== 'undefined' && CALENDAR.busy) ||
+            !calendarCanLeave()
+          ) {
+            return;
+          }
+
+          if (typeof calendarShowNote === 'function') {
+            calendarShowNote();
+          }
+        }
+
+        var active = document.querySelector('.page.active');
+
+        if (active && active.id !== 'page-profile') {
+          CRM_PROFILE_PREVIOUS = active.id.replace('page-', '');
+        }
+
+        document.querySelectorAll('.page').forEach(function (page) {
+          page.classList.remove('active');
+        });
+
+        document.querySelectorAll('.nav-item').forEach(function (item) {
+          item.classList.remove('active');
+        });
+
+        document.getElementById('page-profile').classList.add('active');
+
+        if (typeof crmToggleNavigation === 'function') {
+          crmToggleNavigation(false);
+        }
+
+        document.getElementById('pf-details-form').reset();
+        document.getElementById('pf-pin-form').reset();
+
+        // Show logged-in details immediately.
+        crmFillProfile(user);
+
+        crmProfileMessage('pf-save-message', '');
+        crmProfileMessage('pf-pin-message', '');
+
+        crmProfileSetBusy(true);
+
+        crmProfileMessage(
+          'pf-load-message',
+          'Loading your account from the spreadsheet...'
+        );
+
+        token = String(user.calendarToken || '');
+        request = ++CRM_PROFILE_REQUEST;
+
+        if (!token) {
+          failed(
+            'Your saved login has no session token. Please log out and sign in again.'
+          );
+          return;
+        }
+
+        if (
+          !window.google ||
+          !google.script ||
+          !google.script.run
+        ) {
+          failed(
+            'Open CRM3 using its Google Apps Script web app URL.'
+          );
+          return;
+        }
+
+        timer = setTimeout(function () {
+          if (!crmProfileIsCurrent(token, request)) return;
+
+          failed(
+            'The profile request timed out. Click your profile to retry.'
+          );
+
+          // Ignore responses arriving after this timeout.
+          CRM_PROFILE_REQUEST++;
+        }, 20000);
+
+        google.script.run
+          .withSuccessHandler(function (res) {
+            if (!crmProfileIsCurrent(token, request)) return;
+
+            clearTimeout(timer);
+
+            try {
+              if (!res || !res.ok || !res.data) {
+                failed(
+                  res && res.error ||
+                  'The server returned no account data.'
+                );
+                return;
+              }
+
+              if (
+                !res.data.name ||
+                !res.data.email ||
+                !res.data.role
+              ) {
+                failed(
+                  'The account response is missing name, email, or role. Check the account-sheet headers.'
+                );
+                return;
+              }
+
+              // Fill the complete account details from the server.
+              crmFillProfile(res.data);
+              crmProfileSetBusy(false);
+              crmProfileMessage('pf-load-message', '');
+            } catch (error) {
+              failed(
+                'Profile display error: ' +
+                (error.message || String(error))
+              );
+            }
+          })
+          .withFailureHandler(function (error) {
+            failed(
+              'Profile load failed: ' +
+              (error && error.message || String(error))
+            );
+          })
+          .crmGetMyProfile(token);
+
+      } catch (error) {
+        failed(
+          'Profile error: ' +
+          (error.message || String(error))
+        );
+      }
+    }
+
+    function crmCloseProfilePage() {
+      if (CRM_PROFILE_BUSY) return;
+
+      var item = document.querySelector(
+        '.nav-item[data-page="' + CRM_PROFILE_PREVIOUS + '"]'
+      );
+
+      if (!item) {
+        item = document.querySelector(
+          '.nav-item[data-page="dashboard"]'
+        );
+      }
+
+      if (item) item.click();
+    }
+
+    function crmSaveProfilePage(event) {
+      event.preventDefault();
+
+      if (CRM_PROFILE_BUSY || !CURRENT_USER) return;
+
+      var token = CURRENT_USER.calendarToken;
+      var request = ++CRM_PROFILE_REQUEST;
+
+      var data = {
+        email: document.getElementById('pf-email-input').value.trim(),
+        username: document.getElementById('pf-username-input').value.trim(),
+        currentPin: document.getElementById('pf-save-pin').value
+      };
+
+      crmProfileSetBusy(true);
+      crmProfileMessage('pf-save-message', 'Saving your changes...');
+
+      google.script.run
+        .withSuccessHandler(function (res) {
+          if (!crmProfileIsCurrent(token, request)) return;
+
+          document.getElementById('pf-save-pin').value = '';
+          crmProfileSetBusy(false);
+
+          if (!res || !res.ok) {
+            crmProfileMessage(
+              'pf-save-message',
+              res && res.error || 'Unable to save your changes.',
+              'error'
+            );
+            return;
+          }
+
+          if (res.signInAgain) {
+            alert(
+              'Profile saved. Sign in again using your new email address or username.'
+            );
+
+            logout();
+
+            document.getElementById('signin-email').value =
+              res.data.email;
+
+            return;
+          }
+
+          Object.keys(res.data).forEach(function (key) {
+            CURRENT_USER[key] = res.data[key];
+          });
+
+          try {
+            localStorage.setItem(
+              'innersparc_user',
+              JSON.stringify(CURRENT_USER)
+            );
+          } catch (e) {}
+
+          crmUpdateProfile();
+          crmFillProfile(res.data);
+
+          crmProfileMessage(
+            'pf-save-message',
+            'Your profile has been saved.',
+            'success'
+          );
+        })
+        .withFailureHandler(function () {
+          if (!crmProfileIsCurrent(token, request)) return;
+
+          document.getElementById('pf-save-pin').value = '';
+          crmProfileSetBusy(false);
+
+          crmProfileMessage(
+            'pf-save-message',
+            'Could not confirm the update. Reload your profile or sign in again before retrying.',
+            'error'
+          );
+        })
+        .crmSaveMyProfile(token, data);
+    }
+
+    function crmSaveProfilePin(event) {
+      event.preventDefault();
+
+      if (CRM_PROFILE_BUSY || !CURRENT_USER) return;
+
+      var current = document.getElementById('pf-current-pin').value;
+      var next = document.getElementById('pf-new-pin').value;
+      var confirm = document.getElementById('pf-confirm-pin').value;
+
+      if (!/^\d{4}$/.test(next) || next !== confirm) {
+        crmProfileMessage(
+          'pf-pin-message',
+          'Enter matching 4-digit PINs.',
+          'error'
+        );
+        return;
+      }
+
+      if (current === next) {
+        crmProfileMessage(
+          'pf-pin-message',
+          'Use a different new PIN.',
+          'error'
+        );
+        return;
+      }
+
+      var token = CURRENT_USER.calendarToken;
+      var request = ++CRM_PROFILE_REQUEST;
+
+      crmProfileSetBusy(true);
+      crmProfileMessage('pf-pin-message', 'Updating your PIN...');
+
+      google.script.run
+        .withSuccessHandler(function (res) {
+          if (!crmProfileIsCurrent(token, request)) return;
+
+          document.getElementById('pf-pin-form').reset();
+          crmProfileSetBusy(false);
+
+          if (!res || !res.ok) {
+            crmProfileMessage(
+              'pf-pin-message',
+              res && res.error || 'Unable to update your PIN.',
+              'error'
+            );
+            return;
+          }
+
+          alert(
+            'Your PIN has been updated. Please sign in again using your new PIN.'
+          );
+
+          logout();
+        })
+        .withFailureHandler(function () {
+          if (!crmProfileIsCurrent(token, request)) return;
+
+          document.getElementById('pf-pin-form').reset();
+          crmProfileSetBusy(false);
+
+          crmProfileMessage(
+            'pf-pin-message',
+            'Could not confirm the PIN update. Sign in again to check before retrying.',
+            'error'
+          );
+        })
+        .crmChangeMyPin(token, current, next);
+    }
+
+    /* ================= PROFILE / COVER PHOTOS ================= */
+    var CRM_PHOTO = { avatar: '', cover: '', busy: false, request: 0 };
+    var CRM_PHOTO_PICK_KIND = '';
+    var CRM_PHOTO_SPECS = {
+      avatar: { w: 320, h: 320, max: 300 * 1024 },
+      cover:  { w: 1200, h: 300, max: 900 * 1024 }
+    };
+
+    function crmPhotoMessage(text, kind) {
+      var el = document.getElementById('pf-photo-message');
+      if (!el) return;
+      el.textContent = text || '';
+      el.dataset.kind = kind || '';
+    }
+
+    function crmPhotoPaint() {
+      var cover = document.getElementById('pf-cover');
+      var avatar = document.getElementById('pf-avatar');
+      var header = document.getElementById('crm-profile-avatar');
+
+      if (cover) cover.style.backgroundImage = CRM_PHOTO.cover ? 'url("' + CRM_PHOTO.cover + '")' : '';
+
+      [avatar, header].forEach(function (el) {
+        if (!el) return;
+        el.style.backgroundImage = CRM_PHOTO.avatar ? 'url("' + CRM_PHOTO.avatar + '")' : '';
+        el.classList.toggle('has-photo', !!CRM_PHOTO.avatar);
+      });
+
+      var removeCover = document.getElementById('pf-cover-remove');
+      if (removeCover) removeCover.hidden = !CRM_PHOTO.cover;
+
+      ['pf-cover-change', 'pf-cover-remove', 'pf-avatar-change'].forEach(function (id) {
+        var b = document.getElementById(id);
+        if (b) b.disabled = CRM_PHOTO.busy;
+      });
+    }
+
+    // Called at sign-in and cleared at logout. Safe to call again at any time.
+    function crmPhotoLoad() {
+      if (!CURRENT_USER || !CURRENT_USER.calendarToken) return;
+      var token = CURRENT_USER.calendarToken, request = ++CRM_PHOTO.request;
+
+      google.script.run
+        .withSuccessHandler(function (res) {
+          if (request !== CRM_PHOTO.request || !CURRENT_USER || CURRENT_USER.calendarToken !== token) return;
+          if (!res || !res.ok) {
+            crmPhotoMessage((res && res.error) || 'Could not load your profile photos.', 'error');
+            return;
+          }
+          CRM_PHOTO.avatar = res.avatar || '';
+          CRM_PHOTO.cover = res.cover || '';
+          crmPhotoPaint();
+        })
+        .withFailureHandler(function () {
+          if (request !== CRM_PHOTO.request || !CURRENT_USER || CURRENT_USER.calendarToken !== token) return;
+          crmPhotoMessage('Could not load your profile photos. Please reload and try again.', 'error');
+        })
+        .crmGetMyPhotos(token);
+    }
+
+    function crmPhotoReset() {
+      CRM_PHOTO.request++;
+      CRM_PHOTO.avatar = '';
+      CRM_PHOTO.cover = '';
+      CRM_PHOTO.busy = false;
+      crmPhotoMessage('');
+      crmPhotoPaint();
+    }
+
+    function crmPhotoPick(kind) {
+      if (CRM_PHOTO.busy || (kind !== 'avatar' && kind !== 'cover')) return;
+      CRM_PHOTO_PICK_KIND = kind;
+      var input = document.getElementById('pf-photo-file');
+      input.value = '';
+      input.click();
+    }
+
+    // Center-crops to the target ratio, scales down, and returns a JPEG data URL under the size limit.
+    function crmPhotoProcess(file, kind) {
+      var spec = CRM_PHOTO_SPECS[kind];
+      return new Promise(function (resolve, reject) {
+        var url = URL.createObjectURL(file), img = new Image();
+        img.onload = function () {
+          try {
+            var targetRatio = spec.w / spec.h, srcRatio = img.width / img.height;
+            var sw = img.width, sh = img.height, sx = 0, sy = 0;
+            if (srcRatio > targetRatio) { sw = Math.round(img.height * targetRatio); sx = Math.round((img.width - sw) / 2); }
+            else { sh = Math.round(img.width / targetRatio); sy = Math.round((img.height - sh) / 2); }
+
+            var canvas = document.createElement('canvas');
+            canvas.width = spec.w; canvas.height = spec.h;
+            var ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#fff';
+            ctx.fillRect(0, 0, spec.w, spec.h);
+            ctx.drawImage(img, sx, sy, sw, sh, 0, 0, spec.w, spec.h);
+
+            var out = '';
+            [0.88, 0.78, 0.68, 0.55].some(function (q) {
+              out = canvas.toDataURL('image/jpeg', q);
+              return Math.floor((out.length - 23) * 3 / 4) <= spec.max;
+            });
+            if (Math.floor((out.length - 23) * 3 / 4) > spec.max) throw new Error('That photo is too large. Choose a smaller image.');
+            resolve(out);
+          } catch (e) { reject(e); }
+          finally { URL.revokeObjectURL(url); }
+        };
+        img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('Could not read that image. Choose another file.')); };
+        img.src = url;
+      });
+    }
+
+    /* ---- Photo editor: preview, drag and zoom before saving ---- */
+    var PFE = { img: null, url: '', kind: '', token: '', nw: 0, nh: 0, vw: 0, vh: 0,
+                base: 1, zoom: 1, x: 0, y: 0, drag: null, saving: false };
+
+    function pfeMessage(text, kind) {
+      var el = document.getElementById('pf-editor-message');
+      el.textContent = text || '';
+      el.dataset.kind = kind || '';
+    }
+
+    function pfeScale() { return PFE.base * PFE.zoom; }
+
+    function pfeRender() {
+      var s = pfeScale(), w = PFE.nw * s, h = PFE.nh * s;
+      // Keep the photo covering the whole frame, so no empty edges can be saved.
+      PFE.x = Math.min(0, Math.max(PFE.vw - w, PFE.x));
+      PFE.y = Math.min(0, Math.max(PFE.vh - h, PFE.y));
+      var img = document.getElementById('pf-editor-img');
+      img.style.width = w + 'px';
+      img.style.height = h + 'px';
+      img.style.transform = 'translate(' + PFE.x + 'px,' + PFE.y + 'px)';
+    }
+
+    function pfeClose() {
+      var dialog = document.getElementById('pf-photo-editor');
+      if (dialog.open) dialog.close();
+    }
+
+    document.getElementById('pf-photo-editor').addEventListener('close', function () {
+      if (PFE.url) URL.revokeObjectURL(PFE.url);
+      PFE.url = ''; PFE.img = null; PFE.drag = null; PFE.saving = false;
+      document.getElementById('pf-editor-img').removeAttribute('src');
+    });
+
+    // Block Escape while a save is running.
+    document.getElementById('pf-photo-editor').addEventListener('cancel', function (event) {
+      if (PFE.saving) event.preventDefault();
+    });
+
+    function pfeOpen(file, kind) {
+      var url = URL.createObjectURL(file), img = new Image();
+      img.onload = function () {
+        var dialog = document.getElementById('pf-photo-editor');
+        var view = document.getElementById('pf-editor-view');
+
+        PFE.url = url; PFE.img = img; PFE.kind = kind;
+        PFE.token = CURRENT_USER.calendarToken;
+        PFE.nw = img.naturalWidth; PFE.nh = img.naturalHeight;
+        PFE.zoom = 1; PFE.saving = false;
+
+        view.dataset.kind = kind;
+        document.getElementById('pf-editor-zoom').value = 1;
+        document.getElementById('pf-editor-title').textContent =
+          kind === 'avatar' ? 'Adjust profile photo' : 'Adjust cover photo';
+        document.getElementById('pf-editor-save').disabled = false;
+        document.getElementById('pf-editor-cancel').disabled = false;
+        pfeMessage('');
+
+        document.getElementById('pf-editor-img').src = url;
+        if (!dialog.open) dialog.showModal();
+
+        // Measure after the dialog is visible.
+        PFE.vw = view.clientWidth; PFE.vh = view.clientHeight;
+        PFE.base = Math.max(PFE.vw / PFE.nw, PFE.vh / PFE.nh);
+        PFE.x = (PFE.vw - PFE.nw * PFE.base) / 2;
+        PFE.y = (PFE.vh - PFE.nh * PFE.base) / 2;
+        pfeRender();
+        view.focus();
+      };
+      img.onerror = function () {
+        URL.revokeObjectURL(url);
+        crmPhotoMessage('Could not read that image. Choose another file.', 'error');
+      };
+      img.src = url;
+    }
+
+    (function initPhotoEditor() {
+      var view = document.getElementById('pf-editor-view');
+      var zoom = document.getElementById('pf-editor-zoom');
+
+      view.addEventListener('pointerdown', function (e) {
+        if (PFE.saving || !PFE.img) return;
+        PFE.drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, ox: PFE.x, oy: PFE.y };
+        view.setPointerCapture(e.pointerId);
+        view.classList.add('dragging');
+      });
+      view.addEventListener('pointermove', function (e) {
+        if (!PFE.drag || PFE.drag.id !== e.pointerId) return;
+        PFE.x = PFE.drag.ox + (e.clientX - PFE.drag.sx);
+        PFE.y = PFE.drag.oy + (e.clientY - PFE.drag.sy);
+        pfeRender();
+      });
+      function endDrag(e) {
+        if (PFE.drag && PFE.drag.id === e.pointerId) { PFE.drag = null; view.classList.remove('dragging'); }
+      }
+      view.addEventListener('pointerup', endDrag);
+      view.addEventListener('pointercancel', endDrag);
+
+      view.addEventListener('keydown', function (e) {
+        if (PFE.saving || !PFE.img) return;
+        var step = e.shiftKey ? 30 : 10, moved = true;
+        if (e.key === 'ArrowLeft') PFE.x += step;
+        else if (e.key === 'ArrowRight') PFE.x -= step;
+        else if (e.key === 'ArrowUp') PFE.y += step;
+        else if (e.key === 'ArrowDown') PFE.y -= step;
+        else moved = false;
+        if (moved) { e.preventDefault(); pfeRender(); }
+      });
+
+      // Zoom around the center of the frame
+      zoom.addEventListener('input', function () {
+        if (PFE.saving || !PFE.img) return;
+        var s1 = pfeScale();
+        var cx = (PFE.vw / 2 - PFE.x) / s1, cy = (PFE.vh / 2 - PFE.y) / s1;
+        PFE.zoom = parseFloat(zoom.value) || 1;
+        var s2 = pfeScale();
+        PFE.x = PFE.vw / 2 - cx * s2;
+        PFE.y = PFE.vh / 2 - cy * s2;
+        pfeRender();
+      });
+
+      document.getElementById('pf-editor-cancel').addEventListener('click', function () {
+        if (!PFE.saving) pfeClose();
+      });
+
+      document.getElementById('pf-editor-save').addEventListener('click', function () {
+        if (PFE.saving || !PFE.img || !CURRENT_USER || CURRENT_USER.calendarToken !== PFE.token) return;
+
+        var kind = PFE.kind, spec = CRM_PHOTO_SPECS[kind], token = PFE.token;
+        var s = pfeScale(), dataUrl = '';
+
+        try {
+          var canvas = document.createElement('canvas');
+          canvas.width = spec.w; canvas.height = spec.h;
+          var ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#fff';
+          ctx.fillRect(0, 0, spec.w, spec.h);
+          // The visible frame, converted back to the original photo's pixels
+          ctx.drawImage(PFE.img, -PFE.x / s, -PFE.y / s, PFE.vw / s, PFE.vh / s, 0, 0, spec.w, spec.h);
+
+          [0.88, 0.78, 0.68, 0.55].some(function (q) {
+            dataUrl = canvas.toDataURL('image/jpeg', q);
+            return Math.floor((dataUrl.length - 23) * 3 / 4) <= spec.max;
+          });
+          if (Math.floor((dataUrl.length - 23) * 3 / 4) > spec.max) throw new Error('That photo is too large. Choose a smaller image.');
+        } catch (e) {
+          pfeMessage(e.message || 'Could not prepare that photo.', 'error');
+          return;
+        }
+
+        PFE.saving = true; CRM_PHOTO.busy = true; crmPhotoPaint();
+        document.getElementById('pf-editor-save').disabled = true;
+        document.getElementById('pf-editor-cancel').disabled = true;
+        pfeMessage('Saving your photo...');
+
+        google.script.run
+          .withSuccessHandler(function (res) {
+            CRM_PHOTO.busy = false;
+            if (!CURRENT_USER || CURRENT_USER.calendarToken !== token) return;
+            PFE.saving = false;
+            if (!res || !res.ok) {
+              crmPhotoPaint();
+              document.getElementById('pf-editor-save').disabled = false;
+              document.getElementById('pf-editor-cancel').disabled = false;
+              pfeMessage(res && res.error || 'Unable to save your photo.', 'error');
+              return;
+            }
+            CRM_PHOTO[kind] = res.photo || dataUrl;
+            crmPhotoPaint();
+            pfeClose();
+            crmPhotoMessage(kind === 'avatar' ? 'Profile photo updated.' : 'Cover photo updated.', 'success');
+          })
+          .withFailureHandler(function () {
+            CRM_PHOTO.busy = false;
+            if (!CURRENT_USER || CURRENT_USER.calendarToken !== token) return;
+            PFE.saving = false; crmPhotoPaint();
+            document.getElementById('pf-editor-save').disabled = false;
+            document.getElementById('pf-editor-cancel').disabled = false;
+            pfeMessage('Could not confirm the upload. Reload your profile to check before retrying.', 'error');
+          })
+          .crmSaveMyPhoto(token, kind, dataUrl);
+      });
+    })();
+
+    // Choosing a file only opens the editor. Nothing is saved yet.
+    document.getElementById('pf-photo-file').addEventListener('change', function () {
+      var file = this.files && this.files[0], kind = CRM_PHOTO_PICK_KIND;
+      this.value = '';
+      if (!file || !kind || CRM_PHOTO.busy || !CURRENT_USER) return;
+
+      if (['image/jpeg', 'image/png', 'image/webp'].indexOf(file.type) < 0 || file.size > 10 * 1024 * 1024) {
+        crmPhotoMessage('Use a JPG, PNG or WebP photo up to 10 MB.', 'error');
+        return;
+      }
+
+      crmPhotoMessage('');
+      pfeOpen(file, kind);
+    });
+
+    function crmPhotoRemove(kind) {
+      if (CRM_PHOTO.busy || !CURRENT_USER || !CRM_PHOTO[kind]) return;
+      if (!confirm('Remove your ' + (kind === 'avatar' ? 'profile' : 'cover') + ' photo?')) return;
+
+      var token = CURRENT_USER.calendarToken;
+      CRM_PHOTO.busy = true; crmPhotoPaint();
+      crmPhotoMessage('Removing photo...');
+
+      google.script.run
+        .withSuccessHandler(function (res) {
+          if (!CURRENT_USER || CURRENT_USER.calendarToken !== token) return;
+          CRM_PHOTO.busy = false;
+          if (res && res.ok) { CRM_PHOTO[kind] = ''; crmPhotoPaint(); crmPhotoMessage('Photo removed.', 'success'); }
+          else { crmPhotoPaint(); crmPhotoMessage(res && res.error || 'Unable to remove the photo.', 'error'); }
+        })
+        .withFailureHandler(function () {
+          if (!CURRENT_USER || CURRENT_USER.calendarToken !== token) return;
+          CRM_PHOTO.busy = false; crmPhotoPaint();
+          crmPhotoMessage('Could not confirm removal. Reload your profile to check.', 'error');
+        })
+        .crmRemoveMyPhoto(token, kind);
+    }
+
+    </script>

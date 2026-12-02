@@ -1,0 +1,394 @@
+<!-- =========================================================
+     AFTERSALES.HTML
+     Post-sale case tracking: Requirement Stage -> Downpayment Stage ->
+     Housing Loan Application -> Loan Take Out -> House Inspection ->
+     House Turn Over.
+     Include from Index.html with: <?!= include('Aftersales'); ?>
+========================================================= -->
+
+<!-- ---------------- AFTERSALES PAGE ---------------- -->
+<div class="page" id="page-aftersales">
+  <div class="page-header">
+    <div><h1>Aftersales</h1><p>Post-sale processing for closed deals — contract to turnover</p></div>
+    <div class="page-header-actions">
+      <button
+        type="button"
+        id="as-refresh-btn"
+        class="btn btn-outline"
+        onclick="refreshAftersalesCases()"
+        title="Reload cases from the spreadsheet">
+        <span class="refresh-ico" aria-hidden="true">↻</span>
+        <span>Refresh</span>
+      </button>
+    </div>
+  </div>
+
+  <div class="search-bar">
+
+    <input
+      type="text"
+      id="as-search"
+      placeholder="Search buyer, project, or agent..."
+      oninput="renderAftersalesCases()"
+    >
+
+    <select
+      id="as-filter-project"
+      onchange="renderAftersalesCases()"
+    >
+      <option value="">All Projects</option>
+
+      <option value="Lancaster New City">Lancaster New City</option>
+      <option value="Pleasantfields">Pleasantfields</option>
+      <option value="Elisa Homes">Elisa Homes</option>
+      <option value="Kaia Homes">Kaia Homes</option>
+      <option value="Minami Residences">Minami Residences</option>
+      <option value="Masaito Trece">Masaito Trece</option>
+      <option value="Monte Royale">Monte Royale</option>
+      <option value="COMELEC Village (Parc Royal)">COMELEC Village (Parc Royal)</option>
+      <option value="Park Infina (Parc Royal)">Park Infina (Parc Royal)</option>
+      <option value="Southdale Villas">Southdale Villas</option>
+      <option value="Sapphire Residences">Sapphire Residences</option>
+      <option value="Vista Rosa">Vista Rosa</option>
+      <option value="Berde Ville">Berde Ville</option>
+      <option value="Neuville Townhomes">Neuville Townhomes</option>
+      <option value="Pacific Ace Village">Pacific Ace Village</option>
+      <option value="Pagsibol Village">Pagsibol Village</option>
+      <option value="Liora Homes">Liora Homes</option>
+      <option value="Micara Estates">Micara Estates</option>
+      <option value="Antipolo Heights">Antipolo Heights</option>
+      <option value="Kathleen Place 5">Kathleen Place 5</option>
+      <option value="Antel">Antel</option>
+      <option value="Axeia Batangas">Axeia Batangas</option>
+      <option value="Axeia Dasmariñas">Axeia Dasmariñas</option>
+      <option value="Lanello Heights">Lanello Heights</option>
+      <option value="Lessandra by Bria">Lessandra by Bria</option>
+      <option value="Beverly Homes">Beverly Homes</option>
+      <option value="Brookstone Park">Brookstone Park</option>
+      <option value="Tarragona Place">Tarragona Place</option>
+      <option value="Villas De Trece">Villas De Trece</option>
+      <option value="Savia Parkway">Savia Parkway</option>
+    </select>
+
+    <select
+      id="as-filter-stage"
+      onchange="renderAftersalesCases()"
+    >
+      <option value="">All Stages</option>
+      <option value="requirements-submission">Requirements</option>
+      <option value="downpayment">Downpayment</option>
+      <option value="loan-application">Housing Loan Application</option>
+      <option value="loan-take-out">Loan Take Out</option>
+      <option value="house-inspection">House Inspection</option>
+      <option value="house-turnover">House Turnover</option>
+      <option value="completed">Completed</option>
+    </select>
+
+    <select
+      id="as-filter-status"
+      onchange="renderAftersalesCases()"
+    >
+      <option value="">All Statuses</option>
+      <option value="ACTIVE">Active</option>
+      <option value="INACTIVE">Inactive</option>
+    </select>
+
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Buyer</th>
+          <th>Project</th>
+          <th>House Model</th>
+          <th>Agent</th>
+          <th>Stage</th>
+          <th>Status</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="as-tbody"><tr><td colspan="7" class="empty-state">Loading Aftersales cases…</td></tr></tbody>
+    </table>
+  </div>
+</div>
+
+<!-- ---------------- MODAL: START NEW AFTERSALES CASE ---------------- -->
+<div class="modal-overlay" id="modal-as-start">
+  <div class="modal">
+
+    <div class="modal-header">
+      <div>
+        <h2>Start New Aftersales Case</h2>
+        <p>
+          Select a closed-sale lead, then link or create a Buyer Portal account.
+        </p>
+      </div>
+
+      <button
+        type="button"
+        class="modal-close"
+        onclick="closeModal('modal-as-start')">
+        &times;
+      </button>
+    </div>
+
+
+    <div class="modal-body">
+
+      <!-- BUYER / LEAD -->
+      <div class="field full">
+        <label>Buyer / Lead</label>
+
+        <select id="as-start-leadId">
+          <option value="">Select buyer / lead</option>
+        </select>
+
+        <div
+          id="as-start-empty"
+          style="display:none; margin-top:12px; color:#667085;">
+          No eligible closed-sale leads without an existing case.
+        </div>
+      </div>
+
+
+      <hr style="margin:24px 0;">
+
+
+      <!-- BUYER PORTAL ACCOUNT -->
+      <div class="field full">
+
+        <label style="font-weight:700;">
+          Buyer Portal Account
+        </label>
+
+        <div class="as-portal-options">
+
+          <label class="as-radio-option">
+            <input
+              type="radio"
+              name="asPortalMode"
+              value="link"
+              checked
+              onchange="toggleAftersalesPortalMode()">
+
+            <span>
+              <strong>Link Existing Account</strong>
+              <small>
+                Use an existing Buyer Portal Client Reference Code.
+              </small>
+            </span>
+          </label>
+
+
+          <label class="as-radio-option">
+            <input
+              type="radio"
+              name="asPortalMode"
+              value="create"
+              onchange="toggleAftersalesPortalMode()">
+
+            <span>
+              <strong>Create New Account</strong>
+              <small>
+                Create a new Buyer Portal account for this buyer.
+              </small>
+            </span>
+          </label>
+
+        </div>
+      </div>
+
+
+      <!-- LINK EXISTING -->
+      <div id="as-portal-link-fields">
+
+        <div class="field full">
+          <label>Client Reference Code</label>
+
+          <input
+            type="text"
+            id="as-start-clientRef"
+            placeholder="Example: SAVIA-BAUTISTA-4821"
+            autocomplete="off">
+        </div>
+
+      </div>
+
+
+      <!-- CREATE NEW -->
+      <div
+        id="as-portal-create-fields"
+        style="display:none;">
+
+        <div class="form-grid">
+
+          <div class="field">
+            <label>Client Reference Code</label>
+
+            <input
+              type="text"
+              id="as-create-clientRef"
+              placeholder="SAVIA-BAUTISTA-4821">
+          </div>
+
+
+          <div class="field">
+            <label>Temporary Password</label>
+
+            <input
+              type="text"
+              id="as-create-password"
+              placeholder="Minimum 6 characters">
+          </div>
+
+
+          <div class="field full">
+            <label>Unit / Block-Lot</label>
+
+            <input
+              type="text"
+              id="as-create-unitBlockLot"
+              placeholder="Example: Blk 1 Lot 2">
+          </div>
+
+        </div>
+
+        <div
+          class="as-account-note"
+          style="
+            margin-top:12px;
+            padding:12px 14px;
+            background:#f8fafc;
+            border:1px solid #e2e8f0;
+            border-radius:10px;
+            font-size:13px;
+            color:#475467;
+          ">
+          Full Name, Email, Phone, Project, House Model, and Agent will be taken from the selected CRM lead.
+        </div>
+
+      </div>
+
+    </div>
+
+
+    <div class="modal-footer">
+
+      <button
+        type="button"
+        class="btn secondary"
+        onclick="closeModal('modal-as-start')">
+        Cancel
+      </button>
+
+      <button
+        type="button"
+        class="btn primary"
+        id="as-start-submit-btn"
+        onclick="submitStartAftersalesCase()">
+        Start Case
+      </button>
+
+    </div>
+
+  </div>
+</div>
+
+<!-- ---------------- MODAL: AFTERSALES CASE DETAILS (STEP TRACKER) ---------------- -->
+<div class="modal-overlay" id="modal-as-details">
+  <div class="modal" style="max-width:680px;position:relative;">
+    <button type="button" onclick="closeModal('modal-as-details')"
+      style="position:absolute;top:16px;right:18px;background:none;border:none;font-size:22px;cursor:pointer;color:#888;line-height:1;">&times;</button>
+
+    <h2 id="as-details-title" style="margin-bottom:2px;">Aftersales Case</h2>
+    <div style="font-size:12.5px;color:var(--text-soft);margin-bottom:18px;" id="as-details-subtitle">--</div>
+
+    <div id="as-step-tracker"></div>
+
+    <div id="as-step-action-panel" style="margin-top:6px;border-top:1px solid var(--border);padding-top:16px;"></div>
+  </div>
+</div>
+
+<!-- =========================================================
+     MODAL: REQUEST BUYER REVISION
+========================================================= -->
+<div class="modal-overlay" id="modal-as-revision" style="display:none;">
+
+  <div class="modal as-revision-modal">
+
+    <div class="modal-header">
+
+      <div>
+        <h2>Request Revision</h2>
+
+        <p id="as-revision-subtitle">
+          Tell the buyer what needs to be updated.
+        </p>
+      </div>
+
+      <button
+        type="button"
+        class="modal-close"
+        onclick="closeBuyerPortalRevisionModal_()">
+        &times;
+      </button>
+
+    </div>
+
+
+    <div class="modal-body">
+
+      <div class="as-revision-notice">
+        <strong>Revision Request</strong>
+
+        <span>
+          The buyer will be notified about the requested changes.
+        </span>
+      </div>
+
+
+      <div class="field full">
+
+        <label for="as-revision-reason">
+          What needs to be revised?
+        </label>
+
+        <textarea
+          id="as-revision-reason"
+          rows="5"
+          maxlength="1000"
+          placeholder="Example: Please replace the blurred Valid Government-Issued ID.">
+        </textarea>
+
+        <div class="as-revision-helper">
+          Be specific so the buyer knows exactly what to update.
+        </div>
+
+      </div>
+
+    </div>
+
+
+    <div class="modal-footer">
+
+      <button
+        type="button"
+        class="btn secondary"
+        onclick="closeBuyerPortalRevisionModal_()">
+        Cancel
+      </button>
+
+      <button
+        type="button"
+        class="btn primary"
+        id="as-revision-submit-btn"
+        onclick="submitBuyerPortalRevision_()">
+        Send Revision Request
+      </button>
+
+    </div>
+
+  </div>
+
+</div>

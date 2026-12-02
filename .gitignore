@@ -1,0 +1,17 @@
+# Clasp & Google Apps Script credentials / config
+.clasprc.json
+.clasp.json
+
+# Environment variables & secrets
+.env
+.env.*
+
+# Dependencies
+node_modules/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log

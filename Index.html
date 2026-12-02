@@ -1,0 +1,1206 @@
+<!-- =========================================================
+    Index.html
+========================================================= -->
+<!DOCTYPE html>
+<html>
+<head>
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
+  <base target="_self">
+  <meta charset="utf-8">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <?!= include('Styles'); ?>
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-HPFG87BSZR"></script>
+  <script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){ dataLayer.push(arguments); }
+  gtag('js', new Date());
+  gtag('config', 'G-HPFG87BSZR', {
+    send_page_view: false,
+    cookie_flags: 'SameSite=None;Secure'
+  });
+</script>
+</head>
+<body>
+<!-- ================= LOGIN ================= -->
+  <div id="login-screen">
+    <div class="login-brand">
+      <div class="login-brand-top">
+        <div class="login-wordmark">
+          <div class="logo-chip">
+            <img
+              src="https://i.imgur.com/TcCQCER.png"
+              alt="Inner SPARC logo"
+            >
+          </div>
+
+          <div class="txt">
+            <div>INNER SPARC</div>
+            <div>REALTY CORPORATION</div>
+          </div>
+        </div>
+
+        <h1 class="login-headline display-font">
+          Welcome to Inner SPARC Leads Center
+        </h1>
+
+        <p class="login-sub">
+          Manage your leads, clients, and property opportunities.
+        </p>
+
+        <div class="login-features">
+          <div class="login-feature">
+            <span class="fic" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" stroke-width="1.8"
+                  stroke-linecap="round" stroke-linejoin="round">
+                <rect x="6" y="10" width="12" height="11" rx="2"/>
+                <path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/>
+              </svg>
+            </span>
+
+            <div class="login-feature-copy">
+              <strong>Secure Login</strong>
+              <p>Securely access your workspace and client information.</p>
+            </div>
+          </div>
+
+          <div class="login-feature">
+            <span class="fic" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" stroke-width="1.8"
+                  stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 20v-6M12 20V9M19 20V4"/>
+              </svg>
+            </span>
+
+            <div class="login-feature-copy">
+              <strong>Lead Tracking</strong>
+              <p>
+                Track inquiries, plan follow-ups, and move leads closer to a sale.
+              </p>
+            </div>
+          </div>
+
+          <div class="login-feature">
+            <span class="fic" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" stroke-width="1.8"
+                  stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="9" cy="8" r="3"/>
+                <path d="M3 21v-3a6 6 0 0 1 12 0v3M17 5a3 3 0 0 1 0 6M18 15a5 5 0 0 1 3 5"/>
+              </svg>
+            </span>
+
+            <div class="login-feature-copy">
+              <strong>Client Management</strong>
+              <p>
+                Keep client details, preferences, and conversations in one place.
+              </p>
+            </div>
+          </div>
+
+          <div class="login-feature">
+            <span class="fic" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" stroke-width="1.8"
+                  stroke-linecap="round" stroke-linejoin="round">
+                <path d="m3 11 9-8 9 8M5 10v11h14V10M10 21v-7h4v7"/>
+              </svg>
+            </span>
+
+            <div class="login-feature-copy">
+              <strong>Property Listings</strong>
+              <p>
+                Find properties that match your clients&#8217; needs and budget.
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <svg class="login-landscape"
+          viewBox="0 0 800 180"
+          fill="none"
+          aria-hidden="true"
+          focusable="false">
+        <path
+          d="M0 145Q160 80 300 135T800 115V180H0Z"
+          fill="#0c3b78"
+          opacity=".5"
+        />
+
+        <g stroke="#6cb7ff" stroke-width="2" opacity=".48">
+          <path d="m25 116 100-61 100 61M47 103v68h156v-68M105 171v-50h37v50M60 115h25v25H60ZM158 100h24v28h-24ZM270 140l70-47 70 47M285 130v43h110v-43M327 173v-30h27v30M480 140l90-55 90 55M498 130v43h145v-43M551 173v-35h35v35"/>
+          <path d="M0 172h800M205 148Q445 155 754 25M690 90v67M720 68v89M750 40v117"/>
+        </g>
+
+        <circle cx="754" cy="25" r="5" fill="#81d5ff"/>
+      </svg>
+    </div>
+
+    <div class="login-form-pane">
+      <div class="login-form-center">
+        <div class="login-card">
+          <div class="login-badge">CRM3</div>
+
+          <h1 class="display-font">Sign in to your account</h1>
+          <p class="lead">
+            Enter your credentials to access CRM System.
+          </p>
+
+          <div class="login-error" id="login-error"></div>
+
+          <div class="login-form active" id="form-signin">
+            <div class="login-field">
+              <label for="signin-email">Email or Username</label>
+              <input
+                id="signin-email"
+                autocomplete="username"
+                placeholder="Enter your email or username"
+                onkeydown="if(event.key==='Enter') doLogin();"
+              >
+            </div>
+
+            <div class="login-field">
+              <label for="signin-pin">Password</label>
+              <div class="password-input-wrap">
+                <input
+                  id="signin-pin"
+                  type="password"
+                  autocomplete="current-password"
+                  placeholder="Enter your password"
+                  onkeydown="if(event.key==='Enter') doLogin();"
+                >
+                <button
+                  type="button"
+                  class="btn-toggle-password"
+                  id="toggle-signin-pin"
+                  onclick="togglePasswordVisibility('signin-pin', 'toggle-signin-pin')"
+                  aria-label="Show password"
+                  title="Show password"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="20" height="20">
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                    <circle cx="12" cy="12" r="3"></circle>
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <button class="login-btn" id="signin-submit" type="button" onclick="doLogin()">
+              <span class="login-btn-label">Sign In</span>
+              <span class="login-btn-arrow" aria-hidden="true">&#8594;</span>
+              <span class="login-btn-spinner" aria-hidden="true"></span>
+            </button>
+          </div>
+
+          <div class="login-footer-links">
+            <a onclick="openResetModal()">Forgot your password?</a>
+            <span class="sep">&middot;</span>
+            <a onclick="openHelpModal()">Help &amp; support</a>
+            <span class="sep">&middot;</span>
+            <a onclick="openReportModal()">Report a problem</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="login-pane-footer">
+        Inner SPARC Leads Center
+      </div>
+    </div>
+  </div>
+  <!-- Forgot password / PIN reset request -->
+  <div class="modal-overlay" id="modal-reset">
+    <div class="modal" style="max-width:420px;">
+      <h2>Reset your PIN</h2>
+      <p id="reset-msg" role="status" aria-live="polite" style="font-size:13px;line-height:1.5;color:var(--text-soft);margin:-8px 0 14px;"></p>
+
+      <div id="reset-step-1">
+        <p style="font-size:13px;color:var(--text-soft);line-height:1.5;margin:0 0 14px;">Enter your email or username. We'll email a 6-digit code to the address on your account.</p>
+        <div class="field"><label for="reset-user">Email or Username</label><input id="reset-user" autocomplete="username"></div>
+      </div>
+
+      <div id="reset-step-2" hidden>
+        <div class="field" style="margin-bottom:12px;"><label for="reset-code">6-digit code</label><input id="reset-code" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></div>
+        <div class="field" style="margin-bottom:12px;">
+          <label for="reset-new-pin">New 4-digit PIN</label>
+          <div class="password-input-wrap">
+            <input id="reset-new-pin" type="password" inputmode="numeric" maxlength="4" autocomplete="new-password">
+            <button
+              type="button"
+              class="btn-toggle-password"
+              id="toggle-reset-new-pin"
+              onclick="togglePasswordVisibility('reset-new-pin', 'toggle-reset-new-pin')"
+              aria-label="Show PIN"
+              title="Show PIN"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="20" height="20">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                <circle cx="12" cy="12" r="3"></circle>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="reset-confirm-pin">Confirm new PIN</label>
+          <div class="password-input-wrap">
+            <input id="reset-confirm-pin" type="password" inputmode="numeric" maxlength="4" autocomplete="new-password">
+            <button
+              type="button"
+              class="btn-toggle-password"
+              id="toggle-reset-confirm-pin"
+              onclick="togglePasswordVisibility('reset-confirm-pin', 'toggle-reset-confirm-pin')"
+              aria-label="Show PIN"
+              title="Show PIN"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="20" height="20">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                <circle cx="12" cy="12" r="3"></circle>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <p style="font-size:12px;margin:14px 0 0;"><a href="#" id="reset-admin-link" onclick="event.preventDefault();openAdminResetRequest()">No email on your account? Ask an admin instead</a></p>
+
+      <div class="modal-actions">
+        <button class="btn btn-outline" onclick="closeModal('modal-reset')">Cancel</button>
+        <button class="btn btn-primary" id="reset-submit-btn" onclick="submitResetModal()">Send code</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Help & support -->
+  <div class="modal-overlay" id="modal-help">
+    <div class="modal" style="max-width:560px;padding:30px 32px;">
+      <h2>Help &amp; support</h2>
+      <div style="font-size:13.5px;line-height:1.7;color:var(--text);">
+        <p><strong>Signing in:</strong> use the name or email your admin set up for you, plus your 4-digit PIN.</p>
+        <p><strong>Forgot your PIN?</strong> Use "Forgot your password?" on the sign-in form to request a reset — an admin will action it from the Admin panel.</p>
+        <p><strong>Something broken?</strong> Use "Report a problem" on the sign-in form, or from inside the app, so it lands in front of an admin with the details they need.</p>
+        <p style="margin-bottom:0;"><strong>Still stuck?</strong> Contact your system administrator directly.</p>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-primary" onclick="closeModal('modal-help')">Got it</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Report a problem -->
+  <div class="modal-overlay" id="modal-report">
+    <div class="modal" style="max-width:560px;">
+      <h2 id="report-modal-title">Report a Problem</h2>
+
+      <div id="report-form-view">
+        <div class="form-grid">
+          <div class="field full">
+            <label for="report-name">Name *</label>
+            <input id="report-name" placeholder="Enter your full name" autocomplete="name">
+          </div>
+          <div class="field full report-contact-row">
+            <div class="field">
+              <label for="report-phone">Contact Number *</label>
+              <input id="report-phone" placeholder="09XXXXXXXXX" maxlength="11" inputmode="numeric">
+            </div>
+            <div class="field">
+              <label for="report-email">Email (optional)</label>
+              <input id="report-email" type="email" placeholder="name@domain.com">
+            </div>
+          </div>
+          <div class="field full">
+            <label for="report-category">Workspace *</label>
+            <select id="report-category" onchange="reportCategoryChanged_()"></select>
+          </div>
+          <div class="field full">
+            <label for="report-issue">Specific Issue *</label>
+            <select id="report-issue" onchange="reportIssueChanged_()" disabled>
+              <option value="">Select a workspace first</option>
+            </select>
+          </div>
+          <div class="field full" id="report-specify-wrap" style="display:none;">
+            <label for="report-specify">Specify Your Issue *</label>
+            <input id="report-specify" maxlength="200" placeholder="Describe the issue briefly">
+          </div>
+          <div class="field full">
+            <label>Priority</label>
+            <div id="report-priority-badge" class="report-priority-badge">Priority will be set automatically</div>
+          </div>
+          <div class="field full">
+            <label for="report-description">Problem Description *</label>
+            <textarea id="report-description" maxlength="2000" placeholder="What happened? What did you expect instead? (at least 10 characters)"></textarea>
+          </div>
+          <input type="hidden" id="report-browser-info">
+        </div>
+        <div class="report-form-error" id="report-form-error" role="alert"></div>
+      </div>
+
+      <div id="report-success-view" class="report-success" hidden>
+        <div class="report-success-icon" aria-hidden="true">✓</div>
+        <h3>Thank You!</h3>
+        <p>Your problem report has been submitted to the Admin Technical Reports dashboard for review and resolution.</p>
+        <p class="report-success-id" id="report-success-id"></p>
+        <button type="button" class="btn btn-primary" onclick="reportDone_()">Done</button>
+      </div>
+
+      <div class="modal-actions" id="report-form-actions">
+        <button class="btn btn-outline" id="report-cancel-btn" onclick="closeModal('modal-report')">Cancel</button>
+        <button class="btn btn-primary" id="report-submit-btn" onclick="submitReportModal()">Submit Report</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= APP ================= -->
+  <div id="app-screen">
+  <!-- ===================== SIDEBAR ===================== -->
+<!-- ================= CRM3 HEADER ================= -->
+<header class="crm-topbar">
+  <div class="crm-topbar-brand">
+    <button
+      class="crm-menu-toggle"
+      id="crm-menu-toggle"
+      type="button"
+      aria-label="Open navigation"
+      aria-controls="crm-sidebar"
+      aria-expanded="false"
+      onclick="crmToggleNavigation()"
+    >
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        aria-hidden="true"
+      >
+        <path d="M4 6h16M4 12h16M4 18h16"/>
+      </svg>
+    </button>
+
+    <img
+      class="crm-topbar-logo"
+      id="sidebar-brand-logo"
+      src="https://i.imgur.com/TcCQCER.png"
+      alt="Inner SPARC logo"
+    >
+
+    <div class="crm-topbar-wordmark">
+      <strong>Inner SPARC</strong>
+      <small>LEADS CENTER / CRM3</small>
+    </div>
+  </div>
+
+  <div class="crm-topbar-actions">
+    <button
+      class="crm-notification-button"
+      id="crm-notification-button"
+      type="button"
+      onclick="crmOpenNotifications()"
+      aria-label="Open notifications"
+      aria-haspopup="dialog"
+      aria-controls="crm-notifications"
+      title="Notifications"
+    >
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>
+      </svg>
+      <span class="crm-notification-badge" id="crm-notification-badge" hidden aria-hidden="true"></span>
+    </button>
+    <button
+      class="crm-profile crm-profile-trigger"
+      id="crm-profile"
+      type="button"
+      onclick="crmOpenProfilePage()"
+      aria-label="Open your profile"
+      title="Open your profile"
+    >
+      <span
+        class="crm-profile-avatar"
+        id="crm-profile-avatar"
+        aria-hidden="true"
+      >IS</span>
+
+      <span class="crm-profile-copy">
+        <strong id="crm-profile-name">User</strong>
+        <small id="crm-profile-email">Agent</small>
+      </span>
+    </button>
+
+    <button
+      class="crm-logout"
+      type="button"
+      onclick="logout()"
+      aria-label="Log out"
+      title="Log out"
+    >
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M10 4H4v16h6M9 12h12m-5-5 5 5-5 5"/>
+      </svg>
+
+      <span>Log out</span>
+    </button>
+  </div>
+</header>
+
+<button
+  class="crm-nav-backdrop"
+  type="button"
+  aria-label="Close navigation"
+  onclick="crmToggleNavigation(false)"
+></button>
+
+<!-- ================= SIDEBAR ================= -->
+<aside
+  class="sidebar crm-sidebar"
+  id="crm-sidebar"
+  aria-label="Main navigation"
+>
+  <div class="crm-workspace-label">WORKSPACE</div>
+
+  <div
+    class="nav-item active"
+    data-page="dashboard"
+    role="button"
+    tabindex="0"
+  >
+    <span class="ic">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="m3 10 9-7 9 7M5 9v12h14V9M10 21v-7h4v7"/>
+      </svg>
+    </span>
+    Dashboard
+  </div>
+
+  <div
+    class="nav-item"
+    data-page="leads"
+    role="button"
+    tabindex="0"
+  >
+    <span class="ic">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="7" r="4"/>
+        <path d="M4 22v-3a8 8 0 0 1 16 0v3"/>
+      </svg>
+    </span>
+    Leads
+  </div>
+
+  <div
+    class="nav-item"
+    data-page="aftersales"
+    role="button"
+    tabindex="0"
+  >
+    <span class="ic">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/>
+        <path d="m8 12 3 3 5-6"/>
+      </svg>
+    </span>
+    Aftersales
+  </div>
+
+  <div
+    class="nav-item"
+    id="nav-calendar"
+    data-page="calendar"
+    role="button"
+    tabindex="0"
+    style="display:none;"
+  >
+    <span class="ic">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="3" y="5" width="18" height="16" rx="2"/>
+        <path d="M7 3v4M17 3v4M3 10h18M7 14h2m3 0h2m3 0h1M7 17h2m3 0h2"/>
+      </svg>
+    </span>
+    Calendar
+  </div>
+
+  <div
+    class="nav-item"
+    data-page="post"
+    role="button"
+    tabindex="0"
+  >
+    <span class="ic">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="5" y="3" width="14" height="18" rx="2"/>
+        <path d="M8 7h8M8 11h8M8 15h5"/>
+      </svg>
+    </span>
+    Post
+  </div>
+
+  <div class="nav-item"
+       data-page="inbox"
+       role="button"
+       tabindex="0">
+    <span class="ic" aria-hidden="true">✉</span>
+    Messenger Inbox
+  </div>
+
+  <div
+    class="nav-item"
+    id="nav-emails"
+    data-page="emails"
+    role="button"
+    tabindex="0"
+    style="display:none;"
+  >
+    <span class="ic">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="3" y="5" width="18" height="14" rx="2"/>
+        <path d="m3 6 9 7 9-7"/>
+      </svg>
+    </span>
+    Emails
+  </div>
+
+  <div
+    class="nav-item"
+    data-page="reports"
+    role="button"
+    tabindex="0"
+  >
+    <span class="ic">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M4 21V11h4v10M10 21V7h4v14M16 21V3h4v18"/>
+      </svg>
+    </span>
+    Reports
+  </div>
+
+  <div
+    class="sidebar-section-title"
+    id="admin-only-label"
+    style="display:none;"
+  >
+    ADMIN ONLY
+  </div>
+
+  <div
+    class="nav-item"
+    id="nav-agents"
+    data-page="agents"
+    role="button"
+    tabindex="0"
+    style="display:none;"
+  >
+    <span class="ic">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="9" cy="7" r="3"/>
+        <path d="M3 21v-3a6 6 0 0 1 12 0v3M17 4a3 3 0 0 1 0 6M18 14a5 5 0 0 1 3 5"/>
+      </svg>
+    </span>
+    Agents
+  </div>
+
+  <div
+    class="nav-item"
+    id="nav-admin"
+    data-page="admin"
+    role="button"
+    tabindex="0"
+    style="display:none;"
+  >
+    <span class="ic">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6Z"/>
+        <path d="m8 12 3 3 5-6"/>
+      </svg>
+    </span>
+    Admin Accounts
+  </div>
+
+  <div
+    class="nav-item"
+    id="nav-tech-reports"
+    data-page="tech-reports"
+    role="button"
+    tabindex="0"
+    style="display:none;"
+  >
+    <span class="ic">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/>
+      </svg>
+    </span>
+    Technical Reports
+    <span class="tr-nav-badge" id="tr-nav-badge" hidden>0</span>
+  </div>
+
+  <div
+    class="nav-item"
+    id="nav-analytics"
+    data-page="analytics"
+    role="button"
+    tabindex="0"
+    style="display:none;"
+  >
+    <span class="ic">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 3v18h18M6 15l5-5 4 3 6-8"/>
+      </svg>
+    </span>
+    Google Analytics
+  </div>
+
+  <div class="crm-sidebar-bottom">
+    <button
+      type="button"
+      class="crm-help-button"
+      onclick="openHelpModal()"
+    >
+      &#9432; &nbsp; Help &amp; Support
+    </button>
+
+    <button type="button" class="crm-report-button" onclick="openReportModal()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="10"/>
+        <line x1="12" y1="8" x2="12" y2="12"/>
+        <line x1="12" y1="16" x2="12.01" y2="16"/>
+      </svg>
+      <span>Report a problem</span>
+    </button>
+
+    <div class="crm-sidebar-version">CRM 3.0</div>
+  </div>
+</aside>
+
+<div class="main">
+
+  <?!= include('Profile'); ?>
+<!-- =========================================================
+     DASHBOARD
+========================================================= -->
+<div id="page-dashboard" class="page active">
+
+  <!-- DASHBOARD HEADER -->
+  <div class="new-dashboard-header">
+    <div>
+      <h1 id="dashboardGreeting">Good morning!</h1>
+      <p>Here's what's happening with your sales today.</p>
+    </div>
+
+    <div style="display: flex; align-items: center; gap: 10px;">
+      <button class="btn btn-gold" onclick="goToAddLeadPage()">+ Add Lead</button>
+
+      <button class="dashboard-refresh-btn" onclick="loadDashboard(true)">
+        ↻ Refresh
+      </button>
+    </div>
+  </div>
+
+
+  <!-- =====================================================
+       TOP STAT CARDS
+  ====================================================== -->
+  <div class="dashboard-summary-grid">
+
+    <!-- TOTAL LEADS -->
+    <div class="dashboard-summary-card blue-card">
+      <div class="summary-card-top">
+        <span class="summary-label">Total Leads</span>
+
+        <div class="summary-icon blue-icon">
+          👥
+        </div>
+      </div>
+
+      <div class="summary-value" id="dashTotalLeads">0</div>
+
+      <div class="summary-footer">
+        <span class="summary-positive">↑ Live</span>
+        <span>from Google Sheets</span>
+      </div>
+    </div>
+
+
+    <!-- TOTAL SALES -->
+    <div class="dashboard-summary-card green-card">
+      <div class="summary-card-top">
+        <span class="summary-label">Projected Sales</span>
+
+        <div class="summary-icon green-icon">
+          ₱
+        </div>
+      </div>
+
+      <div class="summary-value" id="dashTotalCommission">₱0</div>
+
+      <div class="summary-footer">
+        <span class="summary-positive">Sum of</span>
+        <span>lead Purchase Budgets</span>
+      </div>
+    </div>
+
+
+    <!-- AGENT'S OVERALL SALES -->
+    <div class="dashboard-summary-card purple-card">
+      <div class="summary-card-top">
+        <span class="summary-label" id="dashPotentialCommissionsLabel">Agent's Projected Commission</span>
+
+        <div class="summary-icon purple-icon">
+          ₱
+        </div>
+      </div>
+
+      <div class="summary-value sales-value" id="dashPotentialCommissions">
+        ₱0
+      </div>
+
+      <div class="summary-footer">
+        <span class="summary-positive">Purchase Budget × 3%</span>
+        <span>projected commission</span>
+      </div>
+    </div>
+
+  </div>
+
+
+  <!-- =====================================================
+       MAIN DASHBOARD CONTENT
+  ====================================================== -->
+   
+<div class="dashboard-content-grid">
+
+    <!-- =================================================
+         SALES FUNNEL
+    ================================================== -->
+    <div class="new-dashboard-panel funnel-panel">
+
+      <div class="new-panel-header">
+        <div>
+          <h2><span class="innersparc-highlight">INNER SPARC</span> Sales Funnel</h2>
+          <p>Turning every lead into an opportunity for success.</p>
+        </div>
+        <span class="live-badge">● LIVE</span>
+      </div>
+
+      <div class="new-funnel-wrapper">
+
+        <svg class="new-funnel-svg" viewBox="0 0 650 440" xmlns="http://www.w3.org/2000/svg">
+
+          <!-- INQUIRY -->
+          <g class="new-funnel-band" onclick="goToLeadsFiltered('stage','Inquiry Stage')">
+            <polygon points="20,10 630,10 570,90 80,90" fill="#123a8c"/>
+            <text x="325" y="43" text-anchor="middle" class="new-funnel-label">Inquiry Stage</text>
+            <text x="325" y="70" text-anchor="middle" class="new-funnel-number" id="fn-count-inquiry">0</text>
+          </g>
+
+          <!-- QUALIFYING -->
+          <g class="new-funnel-band" onclick="goToLeadsFiltered('stage','Qualifying Stage')">
+            <polygon points="80,90 570,90 515,170 135,170" fill="#1c8eb8"/>
+            <text x="325" y="123" text-anchor="middle" class="new-funnel-label">Qualifying Stage</text>
+            <text x="325" y="150" text-anchor="middle" class="new-funnel-number" id="fn-count-siteviewing">0</text>
+          </g>
+
+          <!-- PRESENTATION -->
+          <g class="new-funnel-band" onclick="goToLeadsFiltered('stage','Presentation Stage')">
+            <polygon points="135,170 515,170 460,250 190,250" fill="#ef8f2f"/>
+            <text x="325" y="203" text-anchor="middle" class="new-funnel-label">Presentation Stage</text>
+            <text x="325" y="230" text-anchor="middle" class="new-funnel-number" id="fn-count-Presentation Stage">0</text>
+          </g>
+
+          <!-- SITE TOUR -->
+          <g class="new-funnel-band" onclick="goToLeadsFiltered('stage','Site Tour')">
+            <polygon points="190,250 460,250 410,330 240,330" fill="#6f42c1"/>
+            <text x="325" y="283" text-anchor="middle" class="new-funnel-label">Site Tour</text>
+            <text x="325" y="310" text-anchor="middle" class="new-funnel-number" id="fn-count-sitetour">0</text>
+          </g>
+
+          <!-- CLOSED -->
+          <g class="new-funnel-band" onclick="goToLeadsFiltered('stage','Closed Sales')">
+            <polygon points="240,330 410,330 375,410 275,410" fill="#218c4a"/>
+            <text x="325" y="363" text-anchor="middle" class="new-funnel-label">Closed Sales</text>
+            <text x="325" y="390" text-anchor="middle" class="new-funnel-number" id="fn-count-closed">0</text>
+          </g>
+
+        </svg>
+
+        <!-- SIDE CALLOUTS -->
+       <div class="funnel-callouts">
+          <div class="funnel-callout stage-inquiry"><span class="callout-line"></span><span class="callout-text">Every opportunity starts with a conversation.</span></div>
+          <div class="funnel-callout stage-qualifying"><span class="callout-line"></span><span class="callout-text">Understand their needs. Find the right match.</span></div>
+          <div class="funnel-callout stage-presentation"><span class="callout-line"></span><span class="callout-text">Present the right solution with confidence.</span></div>
+          <div class="funnel-callout stage-sitetour"><span class="callout-line"></span><span class="callout-text">Turn interest into a real experience.</span></div>
+          <div class="funnel-callout stage-closed"><span class="callout-line"></span><span class="callout-text">Celebrate the win and keep growing! 🎉</span></div>
+        </div>
+      </div>
+
+    </div>
+
+
+    <!-- =================================================
+         RIGHT SIDE — TEMPERATURE STACK
+    ================================================== -->
+    <div class="dashboard-right-column">
+
+      <div class="temperature-grid">
+
+        <div class="temperature-card hot-temp" onclick="goToLeadsFiltered('temperature','Hot')">
+          <div class="temperature-top"><span class="temperature-icon">🔥</span><span class="temperature-name">Hot</span></div>
+          <div class="temperature-count" id="dashTempHot">0</div>
+          <div class="temperature-sub">High interest</div>
+        </div>
+
+        <div class="temperature-card warm-temp" onclick="goToLeadsFiltered('temperature','Warm')">
+          <div class="temperature-top"><span class="temperature-icon">☀️</span><span class="temperature-name">Warm</span></div>
+          <div class="temperature-count" id="dashTempWarm">0</div>
+          <div class="temperature-sub">Building interest</div>
+        </div>
+
+        <div class="temperature-card cold-temp" onclick="goToLeadsFiltered('temperature','Cold')">
+          <div class="temperature-top"><span class="temperature-icon">❄️</span><span class="temperature-name">Cold</span></div>
+          <div class="temperature-count" id="dashTempCold">0</div>
+          <div class="temperature-sub">Needs nurturing</div>
+        </div>
+
+        <div class="temperature-card unassigned-temp" onclick="goToLeadsFiltered('agent','Unassigned')">
+          <div class="temperature-top"><span class="temperature-icon">👤</span><span class="temperature-name">Unassigned</span></div>
+          <div class="temperature-count" id="dashUnassignedCount">0</div>
+          <div class="temperature-sub">Ready for assignment</div>
+        </div>
+
+      </div>
+
+    </div>
+
+  </div>
+
+
+  <!-- =====================================================
+       RECENT LEADS
+  ====================================================== -->
+  <div class="new-dashboard-panel recent-leads-panel">
+
+    <div class="new-panel-header">
+
+      <div>
+        <h2>Recently Added Leads</h2>
+        <p>Latest prospects added to your CRM</p>
+      </div>
+
+      <button
+        class="view-all-leads-btn"
+        onclick="goToLeadsFiltered('stage','')"
+      >
+        View All Leads →
+      </button>
+
+    </div>
+
+
+    <div class="recent-leads-table-wrap">
+
+      <table class="recent-leads-table">
+
+        <thead>
+          <tr>
+            <th>Lead</th>
+            <th>Contact</th>
+            <th>Temperature</th>
+            <th>Stage</th>
+            <th>Project</th>
+            <th>Agent</th>
+            <th>Date Added</th>
+          </tr>
+        </thead>
+
+        <tbody id="dashboardRecentLeads">
+
+          <tr>
+            <td colspan="7" class="dashboard-loading">
+              Loading leads...
+            </td>
+          </tr>
+
+        </tbody>
+
+      </table>
+
+    </div>
+
+  </div>
+
+
+  <!-- DASHBOARD FOOTER -->
+  <div class="dashboard-footer">
+
+    <div>
+      <span class="system-dot"></span>
+      All systems operational
+    </div>
+
+    <div>
+      INNER SPARC CRM 3.0
+    </div>
+
+  </div>
+
+</div>
+<!-- ================= END DASHBOARD ================= -->
+      <!-- ---------------- LEADS ---------------- -->
+      <?!= include('Leads'); ?>
+      <!-- ---------------- PROJECTS ---------------- -->
+      <div class="page" id="page-projects">
+        <div class="page-header">
+          <div><h1>Projects</h1><p>Developer projects and house models on offer</p></div>
+        </div>
+        <div id="projects-list"><div class="empty-state">Loading…</div></div>
+      </div>
+
+      <!-- ---------------- AGENTS ---------------- -->
+      <div class="page" id="page-agents">
+        <div class="page-header">
+          <div><h1>Agents</h1><p>Sales team directory</p></div>
+          <div class="page-header-actions">
+            <button type="button" class="btn btn-primary" id="btn-add-agent" onclick="openAddAgentModal()">+ Add Agent</button>
+          </div>
+        </div>
+        <div class="search-bar">
+          <input type="text" id="agents-search" placeholder="Search by name or team..." oninput="renderAgents()">
+          <select id="agents-filter-status" onchange="renderAgents()">
+            <option value="">All statuses</option>
+            <option>Active - Old</option><option>Active - New</option>
+            <option>Inactive - Old</option><option>Inactive - New</option>
+          </select>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Name</th><th>Role</th><th>Team</th><th>Email</th><th>Contact</th><th>Status</th></tr></thead>
+            <tbody id="agents-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+            <!-- ---------------- ADMIN ACCOUNTS ---------------- -->
+      <div class="page" id="page-admin">
+        <div class="page-header">
+          <div><h1>Admin Accounts</h1><p>System administrators and privileged access management</p></div>
+          <div class="page-header-actions">
+            <button class="btn btn-primary" onclick="openAddAdminModal()">+ Add Admin</button>
+          </div>
+        </div>
+        <div class="search-bar">
+          <input type="text" id="admin-search" placeholder="Search by name, email, or username..." oninput="renderAdminAccounts()">
+          <select id="admin-filter-role" onchange="renderAdminAccounts()">
+            <option value="Admin" selected>Admin Accounts</option>
+            <option value="Agent">Agent Accounts</option>
+            <option value="">All Accounts</option>
+          </select>
+          <select id="admin-filter-status" onchange="renderAdminAccounts()">
+            <option value="">All statuses</option>
+            <option value="active">Active</option>
+            <option value="inactive">Inactive</option>
+          </select>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Username</th>
+                <th>Email</th>
+                <th>Phone</th>
+                <th>Role</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="admin-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- ---------------- AFTERSALES ---------------- -->
+      <?!= include('Aftersales'); ?>
+      <?!= include('TechReports'); ?>
+
+      <?!= include('AgentCalendar'); ?>
+      <?!= include('Post'); ?>
+      <?!= include('Inbox'); ?>
+      <?!= include('Reports'); ?>
+
+      <?!= include('GoogleAnalyticsPage'); ?>
+
+      <?!= include('EmailCampaigner'); ?>
+
+  <div class="toast" id="toast"></div>
+
+  <!-- User account modal: for Admin Accounts management -->
+  <div class="modal-overlay" id="modal-user">
+    <div class="modal">
+      <h2 id="user-modal-title">Add User</h2>
+      <div class="form-grid">
+        <input type="hidden" id="user-id">
+        <div class="field"><label>Full Name</label><input id="user-name" placeholder="e.g. Juan Dela Cruz"></div>
+        <div class="field"><label>Username</label><input id="user-username" placeholder="Username (e.g. kyle)"></div>
+        <div class="field"><label>Email</label><input id="user-email" placeholder="e.g. name@domain.com" type="email"></div>
+        <div class="field"><label>Phone (09 + 9 digits)</label><input id="user-phone" placeholder="09XXXXXXXXX" maxlength="11"></div>
+        <div class="field"><label>Role</label>
+          <select id="user-role"><option>Agent</option><option>Admin</option></select>
+        </div>
+        <div class="field"><label>Status</label>
+          <select id="user-status"><option value="active">Active</option><option value="inactive">Inactive</option></select>
+        </div>
+        <div class="field">
+          <label id="user-pin-label">PIN</label>
+          <div class="password-input-wrap">
+            <input id="user-pin" type="password" placeholder="4-digit PIN" maxlength="4">
+            <button
+              type="button"
+              class="btn-toggle-password"
+              id="toggle-user-pin"
+              onclick="togglePasswordVisibility('user-pin', 'toggle-user-pin')"
+              aria-label="Show PIN"
+              title="Show PIN"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="20" height="20">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                <circle cx="12" cy="12" r="3"></circle>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-outline" onclick="closeModal('modal-user')">Cancel</button>
+        <button class="btn btn-primary" id="btn-save-user" onclick="submitUserModal()">Save User</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Agent Modal: for Agents Directory management -->
+  <div class="modal-overlay" id="modal-agent">
+    <div class="modal">
+      <h2 id="agent-modal-title">Add Agent</h2>
+      <div class="form-grid">
+        <div class="field full">
+          <label>Full Name</label>
+          <input id="agent-name" placeholder="e.g. Juan Dela Cruz">
+        </div>
+        <div class="field">
+          <label>Role</label>
+          <select id="agent-role">
+            <option value="Sales Agent" selected>Sales Agent</option>
+            <option value="Sales Supervisor">Sales Supervisor</option>
+            <option value="Vice President / Sales Manager">Vice President / Sales Manager</option>
+            <option value="President">President</option>
+            <option value="IT/Multimedia Staff">IT/Multimedia Staff</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Team</label>
+          <select id="agent-team" onchange="handleAgentTeamChange()">
+            <option value="Blazing SPARCS - Inhouse" selected>Blazing SPARCS - Inhouse</option>
+            <option value="__NEW_TEAM__">+ Add New Team...</option>
+          </select>
+        </div>
+        <div class="field full" id="agent-new-team-wrap" style="display:none;">
+          <label>New Team Name</label>
+          <input id="agent-new-team" placeholder="Type new team name here">
+        </div>
+        <div class="field">
+          <label>Email</label>
+          <input id="agent-email" placeholder="e.g. name@domain.com" type="email">
+        </div>
+        <div class="field">
+          <label>Contact No. (09 + 9 digits)</label>
+          <input id="agent-contact" placeholder="09XXXXXXXXX" maxlength="11">
+        </div>
+        <div class="field full">
+          <label>Status</label>
+          <input id="agent-status" value="Active - New" readonly style="background:var(--bg-subtle,#f1f3f5); cursor:not-allowed; font-weight:600; color:var(--text);">
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-outline" onclick="closeModal('modal-agent')">Cancel</button>
+        <button class="btn btn-primary" id="btn-save-agent" onclick="submitAgentModal()">Save Agent</button>
+      </div>
+    </div>
+  </div>
+  <?!= include('SupportBot'); ?>
+  </div> <!-- END .main -->
+  </div> <!-- END #app-screen -->
+
+  <script>
+  (function () {
+    var loginLogo = document.querySelector(".login-wordmark img");
+    var sidebarLogo = document.getElementById("sidebar-brand-logo");
+
+    if (loginLogo && sidebarLogo) {
+      sidebarLogo.src = loginLogo.src;
+    }
+
+  })();
+  </script>
+
+    <!-- ================= LEADS COMPONENT JS ================= -->
+  <!-- Must load before Javascript.html: Javascript.html's session-restore
+       logic calls loadLeads() (defined here) as soon as it parses. -->
+  <?!= include('Leads.js'); ?>
+
+  <!-- ================= AFTERSALES COMPONENT JS ================= -->
+  <?!= include('Aftersales.js'); ?>
+  <?!= include('TechReports.js'); ?>
+
+  <!-- ================= MAIN APP JS (loaded LAST) =================
+       Defines shared state/helpers (CURRENT_USER, LEADS, isAdmin, etc.)
+       and runs the auto-login IIFE, which depends on functions from
+       Leads.js/DPTracker.js already being defined above. -->
+
+  <dialog
+    id="crm-notifications"
+    aria-labelledby="crm-notification-title"
+  >
+    <div class="crm-notification-heading">
+      <h2 id="crm-notification-title">Notifications</h2>
+
+      <button
+        type="button"
+        class="crm-notification-close"
+        aria-label="Close notifications"
+        onclick="crmCloseNotifications()"
+      >×</button>
+    </div>
+
+    <button
+      class="btn btn-outline"
+      type="button"
+      onclick="crmLoadNotifications(true)"
+    >Refresh</button>
+    <p id="crm-notification-status" class="crm-notification-status" role="status"></p>
+
+    <div
+      id="crm-notification-list"
+      role="status"
+      aria-live="polite"
+    ></div>
+  </dialog>
+
+  <?!= include('Javascript'); ?>
+
+</body>
+</html>

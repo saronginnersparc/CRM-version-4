@@ -1,0 +1,162 @@
+<!-- =========================================================
+     DPTRACKER.JS.HTML
+     Extracted from Javascript.html — all DP Tracker-related client logic:
+     loading/rendering trackers, the Setup DP Plan modal, and the
+     Record Payment modal.
+
+     Depends on shared helpers still living in the common script file:
+     google.script.run guard, CURRENT_USER, LEADS state, isAdmin,
+     beginLoad/isStale, showToast/onError/errorHtml_/showLoadError,
+     closeModal, slug, fmtMoney, loadLeads.
+
+     Include from Index.html (after the common script) with:
+       <?!= include('DPTracker.js'); ?>
+========================================================= -->
+<script>
+  /* ===================== DP TRACKER ===================== */
+  function loadDPTrackers() {
+    var ticket = beginLoad('dp');
+    var dpBtn = document.getElementById('dp-setup-btn');
+    if (dpBtn) dpBtn.style.display = isAdmin() ? '' : 'none';
+    document.getElementById('dp-tbody').innerHTML = '<tr><td colspan="9" class="empty-state">Loading…</td></tr>';
+    google.script.run.withSuccessHandler(function (res) {
+      if (isStale(ticket)) return;
+      if (!res.ok) { onError(res); showLoadError('dp-tbody', res, 9); return; }
+      DP_TRACKERS = res.data;
+      renderDPTrackers();
+    }).withFailureHandler(function (err) {
+      if (isStale(ticket)) return;
+      onError(err); showLoadError('dp-tbody', err, 9);
+    }).getAllDPTrackers();
+  }
+
+  function renderDPTrackers() {
+    var tbody = document.getElementById('dp-tbody');
+    if (!DP_TRACKERS.length) { tbody.innerHTML = '<tr><td colspan="9"><div class="empty-state"><div class="big">₱</div>No DP plans yet</div></td></tr>'; return; }
+    tbody.innerHTML = DP_TRACKERS.map(function (t) {
+      return '<tr>' +
+        '<td><strong>' + (t.buyerName || '') + '</strong></td>' +
+        '<td>' + (t.project || '') + ' / ' + (t.houseModel || '') + '</td>' +
+        '<td>' + (t.agent || '') + '</td>' +
+        '<td>' + fmtMoney(t.totalDP) + '</td>' +
+        '<td>' + fmtMoney(t.monthlyDP) + '</td>' +
+        '<td>' + (t.months || '') + '</td>' +
+        '<td><span class="pill pill-' + slug(t.status) + '">' + (t.status || '') + '</span></td>' +
+        '<td>' + (t.folderUrl ? '<a href="' + t.folderUrl + '" target="_blank">View</a>' : '—') + '</td>' +
+        '<td><button class="icon-btn" onclick=\'openDPPaymentModal(' + JSON.stringify(t) + ')\'>Record Payment</button></td>' +
+        '</tr>';
+    }).join('');
+  }
+
+  function openDPSetupModal() {
+    loadLeads(function () {
+      var sel = document.getElementById('dp-leadId');
+      sel.innerHTML = '<option value="">Select a lead…</option>' + LEADS.map(function (l) {
+        return '<option value="' + l.id + '">' + l.name + ' (' + l.id + ')</option>';
+      }).join('');
+      document.getElementById('modal-dp-setup').classList.add('active');
+    });
+  }
+
+  function onDPLeadChange() {
+    var id = document.getElementById('dp-leadId').value;
+    var lead = LEADS.filter(function (l) { return l.id === id; })[0];
+    if (!lead) return;
+    document.getElementById('dp-buyerName').value = lead.name || '';
+    document.getElementById('dp-contactNo').value = lead.contact || '';
+    document.getElementById('dp-project').value = lead.location || '';
+    document.getElementById('dp-houseModel').value = lead.property || '';
+    document.getElementById('dp-agent').value = lead.agent || '';
+    recalcMonthly();
+  }
+
+  function recalcMonthly() {
+    var total = parseFloat(document.getElementById('dp-totalDP').value) || 0;
+    var months = parseFloat(document.getElementById('dp-months').value) || 1;
+    document.getElementById('dp-monthlyDP').value = months ? Math.round(total / months) : 0;
+  }
+
+  function submitDPSetup() {
+    var leadId = document.getElementById('dp-leadId').value;
+    if (!leadId) { showToast('Please select a lead', true); return; }
+    var data = {
+      leadId: leadId,
+      buyerName: document.getElementById('dp-buyerName').value,
+      contactNo: document.getElementById('dp-contactNo').value,
+      project: document.getElementById('dp-project').value,
+      houseModel: document.getElementById('dp-houseModel').value,
+      agent: document.getElementById('dp-agent').value,
+      totalDP: parseFloat(document.getElementById('dp-totalDP').value) || 0,
+      monthlyDP: parseFloat(document.getElementById('dp-monthlyDP').value) || 0,
+      months: parseInt(document.getElementById('dp-months').value) || 1
+    };
+    google.script.run.withSuccessHandler(function (res) {
+      if (!res.ok) { onError(res); return; }
+      closeModal('modal-dp-setup'); showToast('DP plan created'); loadDPTrackers();
+    }).withFailureHandler(onError).setupDPTracker(CURRENT_USER.email, data);
+  }
+
+  function openDPPaymentModal(tracker) {
+    document.getElementById('pay-leadId').value = tracker.leadId;
+    document.getElementById('pay-folderId').value = tracker.folderId;
+    document.getElementById('pay-totalDP').value = tracker.totalDP;
+    document.getElementById('pay-monthlyDP').value = tracker.monthlyDP;
+    document.getElementById('pay-totalMonths').value = tracker.months;
+    document.getElementById('pay-buyerName').value = tracker.buyerName;
+    document.getElementById('pay-amount').value = fmtMoney(tracker.monthlyDP);
+    document.getElementById('pay-date').value = new Date().toISOString().split('T')[0];
+    document.getElementById('pay-remarks').value = '';
+    document.getElementById('pay-receipt').value = '';
+
+    var ticket = beginLoad('dp-payment-lookup');
+    google.script.run.withSuccessHandler(function (res) {
+      if (isStale(ticket)) return;
+      var nextMonth = (res.ok && res.payments) ? res.payments.length + 1 : 1;
+      document.getElementById('pay-monthNo').value = nextMonth;
+    }).withFailureHandler(function () { if (!isStale(ticket)) document.getElementById('pay-monthNo').value = 1; }).getDPTrackerByLeadId(tracker.leadId);
+
+    document.getElementById('modal-dp-payment').classList.add('active');
+  }
+
+  function submitDPPayment() {
+    var btn = document.getElementById('pay-submit-btn');
+    var fileInput = document.getElementById('pay-receipt');
+    var payload = {
+      leadId: document.getElementById('pay-leadId').value,
+      folderId: document.getElementById('pay-folderId').value,
+      totalDP: parseFloat(document.getElementById('pay-totalDP').value) || 0,
+      monthlyDP: parseFloat(document.getElementById('pay-monthlyDP').value) || 0,
+      totalMonths: parseInt(document.getElementById('pay-totalMonths').value) || 0,
+      buyerName: document.getElementById('pay-buyerName').value,
+      monthNo: parseInt(document.getElementById('pay-monthNo').value) || 1,
+      paymentDate: document.getElementById('pay-date').value,
+      remarks: document.getElementById('pay-remarks').value,
+      receipts: []
+    };
+
+    function finish() {
+      btn.disabled = true; btn.textContent = 'Saving…';
+      google.script.run.withSuccessHandler(function (res) {
+        btn.disabled = false; btn.textContent = 'Save Payment';
+        if (!res.ok) { onError(res); return; }
+        closeModal('modal-dp-payment'); showToast('Payment recorded'); loadDPTrackers();
+      }).withFailureHandler(function (err) { btn.disabled = false; btn.textContent = 'Save Payment'; onError(err); }).saveMonthPayment(payload);
+    }
+
+    if (fileInput.files && fileInput.files[0]) {
+      var file = fileInput.files[0];
+      var reader = new FileReader();
+      reader.onload = function () {
+        payload.receipts.push({
+          base64: reader.result.split(',')[1],
+          mimeType: file.type || 'application/octet-stream',
+          fileName: file.name
+        });
+        finish();
+      };
+      reader.readAsDataURL(file);
+    } else {
+      finish();
+    }
+  }
+</script>

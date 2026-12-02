@@ -1,0 +1,2508 @@
+<script>
+    /* ===================== ENVIRONMENT GUARD ===================== */
+    // Javascript.html
+  /* GA safety net: analytics must never break the CRM */
+  (function () {
+    ['gaTrackLogin', 'gaTrackLogout', 'gaTrackSection', 'trackAnalyticsEvent'].forEach(function (n) {
+      if (typeof window[n] !== 'function') window[n] = function () {};
+    });
+  })();
+  (function ensureGoogleScriptRun() {
+    if (window.google && window.google.script && window.google.script.run) return;
+    var warned = false;
+    function warn() {
+      var msg = 'This app isn\'t connected to its Google Apps Script backend. ' +
+        'Open it using the deployed Web App URL (Deploy → Manage deployments → Web app URL) ' +
+        'instead of opening this file directly.';
+      if (!warned) { warned = true; console.error(msg); }
+      return msg;
+    }
+    function makeRunProxy() {
+      var successFn = null, failureFn = null;
+      var proxy = {
+        withSuccessHandler: function (fn) { successFn = fn; return proxy; },
+        withFailureHandler: function (fn) { failureFn = fn; return proxy; }
+      };
+      return new Proxy(proxy, {
+        get: function (target, prop) {
+          if (prop in target) return target[prop];
+          return function () {
+            var msg = warn();
+            if (failureFn) failureFn({ message: msg });
+            else if (typeof showLoginError === 'function' && document.getElementById('login-screen').style.display !== 'none') showLoginError(msg);
+            else if (typeof showToast === 'function') showToast(msg, true);
+            else alert(msg);
+          };
+        }
+      });
+    }
+    window.google = { script: { get run() { return makeRunProxy(); } } };
+  })();
+
+  // Shared Apps Script runner: expiration is a login event, not a page load error.
+  function crmSessionError_(result) {
+    if (!result) return false;
+    if (result.code === 'SESSION_EXPIRED' || result.code === 'INVALID_SESSION') return true;
+    return /sign out and sign in again|session (?:has )?expired|session (?:is )?(?:invalid|missing)/i.test(String(result.error || result.message || ''));
+  }
+
+  function crmSessionRunner_(nativeRunner) {
+    var user = typeof CURRENT_USER === 'undefined' ? null : CURRENT_USER;
+    var session = typeof SESSION_ID === 'undefined' ? 0 : SESSION_ID;
+    function guard(callback) {
+      return function (result, userObject) {
+        var current = typeof CURRENT_USER === 'undefined' ? null : CURRENT_USER;
+        var currentSession = typeof SESSION_ID === 'undefined' ? 0 : SESSION_ID;
+        if (current !== user || currentSession !== session) return;
+        if (user && crmSessionError_(result)) {
+          logout();
+          showLoginError('Your session has expired. Please sign in again.');
+          return;
+        }
+        if (typeof callback === 'function') callback(result, userObject);
+      };
+    }
+    function wrap(runner) {
+      return new Proxy(runner, {
+        get: function (target, key) {
+          if (key === 'withSuccessHandler' || key === 'withFailureHandler') {
+            return function (callback) { return wrap(target[key](guard(callback))); };
+          }
+          if (key === 'withUserObject') {
+            return function (value) { return wrap(target.withUserObject(value)); };
+          }
+          var method = target[key];
+          return typeof method === 'function' ? method.bind(target) : method;
+        }
+      });
+    }
+    return wrap(nativeRunner.withSuccessHandler(guard(null)).withFailureHandler(guard(function (err) {
+      if (typeof onError === 'function') onError(err);
+      else console.error(err);
+    })));
+  }
+
+  // Existing pages keep using google.script.run. Preserve Google's host/URL APIs
+  // and never mutate its native runner object.
+  (function installCrmSessionGuard_() {
+    var nativeGoogle = window.google;
+    var nativeScript = nativeGoogle.script;
+    var guardedScript = Object.create(nativeScript);
+    Object.defineProperty(guardedScript, 'run', {
+      get: function () { return crmSessionRunner_(nativeScript.run); }
+    });
+    var guardedGoogle = Object.create(nativeGoogle);
+    Object.defineProperty(guardedGoogle, 'script', { value: guardedScript });
+    window.google = guardedGoogle;
+  })();
+
+  /* ===================== RETRY FOR READ-ONLY CALLS ===================== */
+  // Use ONLY for read-only server calls. Retries a transient "HTTP -1" twice.
+  // Never use for sends/saves/publishes: a lost response may still have succeeded.
+  function crmRetryRun_() {
+    var ok = null, fail = null, self;
+    var api = {
+      withSuccessHandler: function (fn) { ok = fn; return self; },
+      withFailureHandler: function (fn) { fail = fn; return self; }
+    };
+    return self = new Proxy(api, {
+      get: function (target, name) {
+        if (name in target) return target[name];
+        return function () {
+          var args = arguments, session = typeof SESSION_ID === 'undefined' ? 0 : SESSION_ID;
+          (function attempt(n) {
+            google.script.run
+              .withSuccessHandler(ok || function () {})
+              .withFailureHandler(function (err) {
+                var msg = String(err && err.message || err);
+                if (n < 2 && /HTTP -1|Connection failure/i.test(msg) &&
+                    (typeof SESSION_ID === 'undefined' || session === SESSION_ID)) {
+                  setTimeout(function () { attempt(n + 1); }, 1500 * (n + 1));
+                } else if (fail) { fail(err); }
+                else { console.error(err); }
+              })[name].apply(null, args);
+          })(0);
+        };
+      }
+    });
+  }
+
+  /* ===================== STATE ===================== */
+  var CURRENT_USER = null;
+  var LEADS = [], AGENTS = [], PROJECT_MODELS = [], AGENTS_FULL = [];
+  var charts = {};
+
+  /* ===================== COMMISSION / BUDGET HELPERS =====================
+     Centralized so the commission rate and Budget parsing logic live in
+     exactly one place and stay consistent across the dashboard cards and
+     the Agent/Admin Leads tables. */
+  var COMMISSION_RATE = 0.03;
+
+  function parseBudgetValue(v) {
+    if (v === null || v === undefined || v === '') return 0;
+    var n = parseFloat(String(v).replace(/[^0-9.\-]/g, ''));
+    return isNaN(n) ? 0 : n;
+  }
+
+  function calculatePotentialIncome(budget) {
+    return parseBudgetValue(budget) * COMMISSION_RATE;
+  }
+
+  /* ===================== SALES FUNNEL STAGE MAPPING =====================
+    Single source of truth for turning any raw Lead Stage value (current
+    STAGE_OPTIONS values, OR legacy/old CRM values) into one of the funnel's
+    5 official categories. Nothing else should compare stage strings
+    directly — always go through getSalesFunnelStage(). */
+  var SALES_FUNNEL_STAGES = ['Inquiry Stage', 'Qualifying Stage', 'Presentation Stage', 'Site Tour', 'Closed Sales'];
+
+  var SALES_FUNNEL_STAGE_MAP = {
+    // Canonical values — these are exactly what STAGE_OPTIONS writes today
+    'inquiry stage': 'Inquiry Stage',
+    'qualifying stage': 'Qualifying Stage',
+    'presentation stage': 'Presentation Stage',
+    'site tour': 'Site Tour',
+    'closed sales': 'Closed Sales',
+    'closed lost': 'Closed Lost',   // tracked, but has no funnel band (by design)
+    'lost sales': 'Lost Sales',     // existing records keep this exact value
+
+    // Legacy / alternate names seen in older data or other import sources
+    'inquiry': 'Inquiry Stage',
+    'intake': 'Inquiry Stage',
+    'qualifying': 'Qualifying Stage',
+    'qualified': 'Qualifying Stage',
+    'presentation': 'Presentation Stage',
+    'tripping': 'Site Tour',
+    'site viewing': 'Site Tour',
+    'siteviewing': 'Site Tour',
+    'closed sale': 'Closed Sales',
+    'closed won': 'Closed Sales',
+    'closed': 'Closed Sales',
+    'converted': 'Closed Sales',
+    'sold': 'Closed Sales',
+    'lost': 'Lost Sales',
+    'dead': 'Lost Sales',
+    'dropped': 'Lost Sales'
+  };
+
+  function getSalesFunnelStage(leadStage) {
+    var key = String(leadStage == null ? '' : leadStage).trim().toLowerCase();
+    if (!key) return 'Inquiry Stage'; // no stage set yet = brand-new lead, same rule getLeads_() already applies
+    return SALES_FUNNEL_STAGE_MAP[key] || 'Unknown'; // truly unrecognized — surfaced, never silently folded into Inquiry
+  }
+
+  var SESSION_ID = 0;
+  var LOAD_SEQ = {};
+
+  function beginLoad(key) {
+    LOAD_SEQ[key] = (LOAD_SEQ[key] || 0) + 1;
+    return { key: key, seq: LOAD_SEQ[key], session: SESSION_ID };
+  }
+  function isStale(ticket) {
+    return ticket.session !== SESSION_ID || ticket.seq !== LOAD_SEQ[ticket.key];
+  }
+  function saveCurrentPage_(pageId, extra) {
+    try { localStorage.setItem('innersparc_page', JSON.stringify({ page: pageId, extra: extra || null })); } catch (e) {}
+  }
+
+  function restoreLastPage_() {
+    var saved = null;
+    try { saved = JSON.parse(localStorage.getItem('innersparc_page') || 'null'); } catch (e) {}
+    if (!saved || !saved.page) { loadDashboard(); return; }
+
+    if (saved.page === 'add-lead') { goToAddLeadPage(); return; }
+
+    if (saved.page === 'lead-details' && saved.extra) {
+      loadLeads(function () {
+        var lead = LEADS.filter(function (l) { return String(l.id) === String(saved.extra); })[0];
+        if (lead) openDetailsModal(lead); else loadDashboard();
+      });
+      return;
+    }
+
+    var navItem = document.querySelector('.nav-item[data-page="' + saved.page + '"]');
+    var targetPage = document.getElementById('page-' + saved.page);
+    if (navItem && targetPage) {
+      document.querySelectorAll('.nav-item').forEach(function (i) { i.classList.remove('active'); });
+      document.querySelectorAll('.page').forEach(function (p) { p.classList.remove('active'); });
+      navItem.classList.add('active');
+      targetPage.classList.add('active');
+      loadPage(saved.page);
+    } else {
+      loadDashboard();
+    }
+  }
+  function isAdmin() {
+    return !!(CURRENT_USER && String((CURRENT_USER && CURRENT_USER.role) || '').toLowerCase() === 'admin');
+  }
+
+  /* ===================== APP LIFECYCLE ===================== */
+  function resetApplicationState() {
+    LEADS = []; AGENTS = []; PROJECT_MODELS = []; AGENTS_FULL = [];
+    RECENT_LOCAL_ADDS = Object.create(null);
+    PINNED_LEAD_IDS = []; 
+    LEADS_LOADED_AT = 0; NEEDS_FOLLOWUP_LEADS_CACHE = null; UNASSIGNED_COUNT = 0;
+    Object.keys(charts).forEach(function (k) {
+      try { charts[k].destroy(); } catch (e) {}
+      delete charts[k];
+    });
+  }
+
+  function resetUIState() {
+    crmResetNotifications();
+    document.querySelectorAll('.nav-item').forEach(function (i) { i.classList.remove('active'); });
+    var dashNav = document.querySelector('.nav-item[data-page="dashboard"]');
+    if (dashNav) dashNav.classList.add('active');
+
+    document.querySelectorAll('.page').forEach(function (p) { p.classList.remove('active'); });
+    var dashPage = document.getElementById('page-dashboard');
+    if (dashPage) dashPage.classList.add('active');
+
+    ['leads-search', 'agents-search'].forEach(function (id) { var el = document.getElementById(id); if (el) el.value = ''; });
+    ['leads-filter-stage', 'leads-filter-temp', 'leads-filter-sourcepage', 'agents-filter-status'].forEach(function (id) {
+      var el = document.getElementById(id); if (el) el.value = '';
+    });
+
+    document.querySelectorAll('.modal-overlay.active').forEach(function (m) { m.classList.remove('active'); });
+
+    if (typeof resetCalendarState === 'function') resetCalendarState();
+    if (typeof resetPostState === 'function') resetPostState();
+    if (typeof resetInboxState === 'function') resetInboxState();
+    if (typeof resetReportsState === 'function') resetReportsState();
+    if (typeof resetTechReportsState === 'function') resetTechReportsState();
+
+    resetDashboardDisplay();
+  }
+
+  function setText(id, value) {
+    var el = document.getElementById(id);
+    if (el) el.textContent = value;
+  }
+
+  function resetDashboardDisplay() {
+    ['dashTotalLeads', 'dashHotLeads', 'dashTotalCommission', 'dashPotentialCommissions',
+    'fn-count-inquiry', 'fn-count-siteviewing', 'fn-count-Presentation Stage', 'fn-count-sitetour', 'fn-count-closed',
+    'dashTempHot', 'dashTempWarm', 'dashTempCold', 'dashUnassignedCount'].forEach(function (id) { setText(id, '…'); });
+    
+    var tbody = document.getElementById('dashboardRecentLeads');
+    if (tbody) tbody.innerHTML = '<tr><td colspan="7" class="dashboard-loading">Loading leads...</td></tr>';
+  }
+
+  function updateDashboardGreeting() {
+    var el = document.getElementById('dashboardGreeting');
+    if (!el) return;
+    var hour = new Date().getHours();
+    var greeting = hour < 12 ? 'Good morning' : (hour < 18 ? 'Good afternoon' : 'Good evening');
+    var name = CURRENT_USER && (CURRENT_USER.name || CURRENT_USER.email);
+    el.textContent = greeting + (name ? ', ' + name.split(' ')[0] : '') + '!';
+  }
+
+  function initializeApp() {
+    if (!CURRENT_USER || !CURRENT_USER.calendarToken) {
+      logout();
+      showLoginError('Your session has expired. Please sign in again.');
+      return;
+    }
+    SESSION_ID++;
+    resetApplicationState();
+    resetUIState();
+
+    document.getElementById('login-screen').style.display = 'none';
+    document.getElementById('app-screen').classList.add('active');
+
+    crmUpdateProfile();
+    if (typeof crmPhotoLoad === 'function') crmPhotoLoad();
+    crmToggleNavigation(false);
+
+    var navAdmin = document.getElementById('nav-admin');
+    if (navAdmin) navAdmin.style.display = isAdmin() ? 'flex' : 'none';
+
+    var navAgents = document.getElementById('nav-agents');
+    if (navAgents) navAgents.style.display = isAdmin() ? 'flex' : 'none';
+
+    var navCalendar = document.getElementById('nav-calendar');
+    if (navCalendar) {
+      navCalendar.style.display =
+        ['agent','admin'].indexOf(String((CURRENT_USER && CURRENT_USER.role) || '').toLowerCase()) !== -1
+          ? 'flex'
+          : 'none';
+    }
+
+    var navAnalytics = document.getElementById('nav-analytics');
+    if (navAnalytics) navAnalytics.style.display = isAdmin() ? 'flex' : 'none';
+
+    var navEmails = document.getElementById('nav-emails');
+    if (navEmails) navEmails.style.display =
+      (isAdmin() || String((CURRENT_USER && CURRENT_USER.role) || '').toLowerCase() === 'agent') ? 'flex' : 'none';
+    if (navEmails && navEmails.style.display === 'flex' && typeof emLoad === 'function') setTimeout(emLoad, 2500);
+
+    var navTechReports = document.getElementById('nav-tech-reports');
+    if (navTechReports) navTechReports.style.display = isAdmin() ? 'flex' : 'none';
+    if (isAdmin()) setTimeout(function () { if (typeof refreshTechReportsBadge_ === 'function') refreshTechReportsBadge_(); }, 2000);
+
+    var adminOnlyLabel = document.getElementById('admin-only-label');
+    if (adminOnlyLabel) adminOnlyLabel.style.display = isAdmin() ? 'block' : 'none';
+
+    updateDashboardGreeting();
+    setupInputTrappings_();
+    restoreLastPage_();
+    if (typeof startTransferCountdownWatcher_ === 'function') startTransferCountdownWatcher_();
+    var bootSession = SESSION_ID;      // the badge needs follow-up data even if the landing page doesn't load leads
+    setTimeout(function () { if (SESSION_ID === bootSession) crmRefreshCalendarReminders_(false); }, 1200);
+    setTimeout(function () {
+      if (SESSION_ID !== bootSession || !CURRENT_USER || LEADS_LOADED_AT) return;
+      fetchLeadsData_(false, function (r) {
+        if (SESSION_ID === bootSession) { applyLeadsPageData_(r); crmNotificationsChanged_(); }
+      }, function () {});
+    }, 1500);
+  }
+
+    /* ================= CRM3 PROFILE ================= */
+    function crmUpdateProfile() {
+      var user = CURRENT_USER || {};
+
+      var name = String(user.name || user.email || 'User');
+      var email = String(user.email || '');
+      var role = String(user.role || 'Agent');
+
+      var parts = name.trim().split(/\s+/).filter(Boolean);
+
+      var initials =
+        (parts[0] ? parts[0].charAt(0) : 'I') +
+        (parts.length > 1
+          ? parts[parts.length - 1].charAt(0)
+          : '');
+
+      var values = {
+        'crm-profile-name': name,
+        'crm-profile-email': role,
+        'crm-profile-detail-name': name,
+        'crm-profile-detail-email': email || 'No email on record',
+        'crm-profile-role': role,
+        'crm-profile-avatar': initials.toUpperCase()
+      };
+
+      Object.keys(values).forEach(function (id) {
+        var element = document.getElementById(id);
+
+        if (element) {
+          element.textContent = values[id];
+        }
+      });
+
+      var profile = document.getElementById('crm-profile');
+
+      if (profile) {
+        profile.open = false;
+      }
+    }
+
+    /* ================= MOBILE NAVIGATION ================= */
+
+    function crmToggleNavigation(force) {
+      var app = document.getElementById('app-screen');
+      var trigger = document.getElementById('crm-menu-toggle');
+
+      if (!app) return;
+
+      var open = typeof force === 'boolean'
+        ? force
+        : !app.classList.contains('crm-nav-open');
+
+      app.classList.toggle('crm-nav-open', open);
+
+      if (trigger) {
+        trigger.setAttribute('aria-expanded', String(open));
+        trigger.setAttribute(
+          'aria-label',
+          open ? 'Close navigation' : 'Open navigation'
+        );
+      }
+    }
+
+    /* Close profile when clicking outside it. */
+    document.addEventListener('click', function (event) {
+      var profile = document.getElementById('crm-profile');
+
+      if (profile && !profile.contains(event.target)) {
+        profile.open = false;
+      }
+    });
+
+    /* Keyboard support for sidebar navigation. */
+    document.addEventListener('keydown', function (event) {
+      if (
+        (event.key === 'Enter' || event.key === ' ') &&
+        event.target.matches('#crm-sidebar .nav-item')
+      ) {
+        event.preventDefault();
+        event.target.click();
+      }
+
+      if (event.key !== 'Escape') return;
+
+      var profile = document.getElementById('crm-profile');
+
+      if (profile && profile.open) {
+        profile.open = false;
+
+        var summary = profile.querySelector('summary');
+        if (summary) summary.focus();
+      }
+
+      var app = document.getElementById('app-screen');
+
+      if (app && app.classList.contains('crm-nav-open')) {
+        crmToggleNavigation(false);
+
+        var trigger = document.getElementById('crm-menu-toggle');
+        if (trigger) trigger.focus();
+      }
+    });
+  /* ===================== AUTH ===================== */
+  function showLoginError(msg) {
+    var el = document.getElementById('login-error');
+    el.textContent = msg;
+    el.classList.add('show');
+  }
+
+  function setLoginLoading(isLoading) {
+    var button = document.getElementById('signin-submit');
+    var emailInput = document.getElementById('signin-email');
+    var pinInput = document.getElementById('signin-pin');
+
+    if (button) {
+      button.disabled = isLoading;
+      button.classList.toggle('is-loading', isLoading);
+      button.setAttribute('aria-busy', String(isLoading));
+    }
+    if (emailInput) emailInput.disabled = isLoading;
+    if (pinInput) pinInput.disabled = isLoading;
+  }
+
+  function doLogin() {
+    var button = document.getElementById('signin-submit');
+    if (button.disabled) return;
+    var email = document.getElementById('signin-email').value.trim();
+    var pin = document.getElementById('signin-pin').value.trim();
+    if (!email || !pin) { showLoginError('Please enter your email/name and PIN.'); return; }
+    var loginError = document.getElementById('login-error');
+    loginError.textContent = '';
+    loginError.classList.remove('show');
+    setLoginLoading(true);
+
+    var pending = true;
+    var timeout = setTimeout(function () {
+      failLogin('Sign-in did not get a response. Please try again.');
+    }, 30000);
+
+    function finishAttempt() {
+      if (!pending) return false;
+      pending = false;
+      clearTimeout(timeout);
+      setLoginLoading(false);
+      return true;
+    }
+
+    function failLogin(message) {
+      if (finishAttempt()) showLoginError(message);
+    }
+
+    try {
+      google.script.run.withSuccessHandler(function (res) {
+        if (!finishAttempt()) return;
+        if (!res || !res.ok) {
+          showLoginError((res && res.error) || 'Sign-in returned no result. Please try again.');
+          return;
+        }
+        CURRENT_USER = res;
+        gaTrackLogin();
+        try { localStorage.setItem('innersparc_user', JSON.stringify(CURRENT_USER)); } catch (e) {}
+        initializeApp();
+      }).withFailureHandler(function (err) {
+        console.error('CRM sign-in request failed:', err);
+        failLogin('Unable to reach the sign-in service. Please try again.');
+      }).loginWithPin(email, pin);
+    } catch (error) {
+      console.error('CRM sign-in could not start:', error);
+      failLogin('Unable to start sign-in. Reload the CRM and try again.');
+    }
+  }
+
+  function logout() {
+    // Return to the login screen immediately.
+    setLoginLoading(false);
+    var app = document.getElementById('app-screen');
+    var login = document.getElementById('login-screen');
+
+    if (app) {
+      app.classList.remove('active', 'crm-nav-open');
+    }
+
+    if (login) {
+      login.style.display = 'flex';
+    }
+
+    // Clear the saved login.
+    try {
+      localStorage.removeItem('innersparc_user');
+      localStorage.removeItem('innersparc_page');
+    } catch (error) {
+      console.error('Unable to clear saved login:', error);
+    }
+
+    CURRENT_USER = null;
+
+    if (typeof SESSION_ID !== 'undefined') {
+      SESSION_ID++;
+    }
+
+    if (typeof CRM_PROFILE_REQUEST !== 'undefined') {
+      CRM_PROFILE_REQUEST++;
+    }
+
+    if (typeof CRM_PROFILE_BUSY !== 'undefined') {
+      CRM_PROFILE_BUSY = false;
+    }
+
+    // Each cleanup runs independently.
+    // A photo or profile error must not prevent logout.
+    var cleanups = [
+      function () { if (typeof stopStageAgeTimer_ === 'function') stopStageAgeTimer_(); },
+      function () {
+        if (typeof stopTransferCountdownWatcher_ === 'function') {
+          stopTransferCountdownWatcher_();
+        }
+      },
+
+      function () {
+        if (typeof crmPhotoReset === 'function') {
+          crmPhotoReset();
+        }
+      },
+
+      function () {
+        if (typeof resetApplicationState === 'function') {
+          resetApplicationState();
+        }
+      },
+
+      function () {
+        if (typeof resetUIState === 'function') {
+          resetUIState();
+        }
+      },
+
+      function () {
+        if (typeof gaTrackLogout === 'function') {
+          gaTrackLogout();
+        }
+      }
+    ];
+
+    cleanups.forEach(function (cleanup) {
+      try {
+        cleanup();
+      } catch (error) {
+        console.error('Logout cleanup failed:', error);
+      }
+    });
+
+    // Close any native dialog, including the photo editor.
+    document.querySelectorAll('dialog[open]').forEach(function (dialog) {
+      try {
+        dialog.close();
+      } catch (error) {}
+    });
+
+    // Clear profile forms.
+    ['pf-details-form', 'pf-pin-form'].forEach(function (id) {
+      var form = document.getElementById(id);
+      if (form) form.reset();
+    });
+
+    // Clear the login inputs.
+    var emailInput = document.getElementById('signin-email');
+    var pinInput = document.getElementById('signin-pin');
+    var loginError = document.getElementById('login-error');
+
+    if (emailInput) emailInput.value = '';
+    if (pinInput) {
+      pinInput.value = '';
+      pinInput.type = 'password';
+      var toggleBtn = document.getElementById('toggle-signin-pin');
+      if (toggleBtn) {
+        toggleBtn.innerHTML = EYE_ICON_SVG;
+        toggleBtn.setAttribute('title', 'Show password');
+        toggleBtn.setAttribute('aria-label', 'Show password');
+      }
+    }
+
+    if (loginError) {
+      loginError.classList.remove('show');
+      loginError.textContent = '';
+    }
+
+    var menuButton = document.getElementById('crm-menu-toggle');
+
+    if (menuButton) {
+      menuButton.setAttribute('aria-expanded', 'false');
+      menuButton.setAttribute('aria-label', 'Open navigation');
+    }
+
+    window.scrollTo(0, 0);
+
+    if (emailInput) emailInput.focus();
+  }
+
+  /* ===================== LOGIN SCREEN: HELP / RESET / REPORT ===================== */
+  function openHelpModal() {
+    document.getElementById('modal-help').classList.add('active');
+  }
+
+  var RESET_STEP = 1, RESET_BUSY = false;
+
+  function resetMsg_(text, isError) {
+    var el = document.getElementById('reset-msg');
+    el.textContent = text || '';
+    el.style.color = isError ? 'var(--danger)' : 'var(--text-soft)';
+  }
+
+  function resetShowStep_(n) {
+    RESET_STEP = n;
+    document.getElementById('reset-step-1').hidden = n !== 1;
+    document.getElementById('reset-step-2').hidden = n !== 2;
+    document.getElementById('reset-submit-btn').textContent = n === 1 ? 'Send code' : 'Reset PIN';
+    document.getElementById('reset-submit-btn').style.display = '';
+    document.getElementById('reset-admin-link').parentElement.hidden = false;
+  }
+
+  function openResetModal() {
+    ['reset-user', 'reset-code', 'reset-new-pin', 'reset-confirm-pin'].forEach(function (id) {
+      var el = document.getElementById(id); if (el) el.value = '';
+    });
+    var typed = document.getElementById('signin-email');
+    if (typed && typed.value.trim()) document.getElementById('reset-user').value = typed.value.trim();
+    RESET_BUSY = false;
+    resetMsg_('');
+    resetShowStep_(1);
+    document.getElementById('modal-reset').classList.add('active');
+    document.getElementById('reset-user').focus();
+  }
+
+  function submitResetModal() {
+    if (RESET_BUSY) return;
+    var btn = document.getElementById('reset-submit-btn');
+    var identifier = document.getElementById('reset-user').value.trim();
+
+    function done() { RESET_BUSY = false; btn.disabled = false; }
+    function fail(err) { done(); resetMsg_((err && err.message) || 'Something went wrong. Please try again.', true); }
+
+    if (RESET_STEP === 1) {
+      if (!identifier) { resetMsg_('Enter your email or username.', true); return; }
+      RESET_BUSY = true; btn.disabled = true; resetMsg_('Sending code…');
+      google.script.run.withSuccessHandler(function (res) {
+        done();
+        if (!res || !res.ok) { resetMsg_((res && res.error) || 'Unable to send the code.', true); return; }
+        resetMsg_(res.message);
+        resetShowStep_(2);
+        document.getElementById('reset-code').focus();
+      }).withFailureHandler(fail).requestPinResetCode(identifier);
+      return;
+    }
+
+    var code = document.getElementById('reset-code').value.trim();
+    var pin = document.getElementById('reset-new-pin').value;
+    var confirmPin = document.getElementById('reset-confirm-pin').value;
+    if (!/^\d{6}$/.test(code)) { resetMsg_('Enter the 6-digit code from your email.', true); return; }
+    if (!/^\d{4}$/.test(pin) || pin !== confirmPin) { resetMsg_('Enter matching 4-digit PINs.', true); return; }
+
+    RESET_BUSY = true; btn.disabled = true; resetMsg_('Resetting your PIN…');
+    google.script.run.withSuccessHandler(function (res) {
+      done();
+      if (!res || !res.ok) { resetMsg_((res && res.error) || 'Unable to reset the PIN.', true); return; }
+      closeModal('modal-reset');
+      document.getElementById('signin-email').value = identifier;
+      document.getElementById('signin-pin').value = '';
+      var err = document.getElementById('login-error'); if (err) { err.textContent = ''; err.classList.remove('show'); }
+      showToast('PIN reset. Sign in with your new PIN.');
+      document.getElementById('signin-pin').focus();
+    }).withFailureHandler(fail).confirmPinReset(identifier, code, pin);
+  }
+
+  // Fallback for accounts with no email: the previous admin-handled request.
+  function openAdminResetRequest() {
+    var user = document.getElementById('reset-user').value.trim();
+    var phone = prompt('Enter your phone number so an admin can verify you:');
+    if (phone === null) return;
+    phone = phone.trim();
+    if (!user || !phone) { resetMsg_('Enter your email or username above and a phone number.', true); return; }
+    google.script.run.withSuccessHandler(function (res) {
+      if (!res || !res.ok) { resetMsg_((res && res.error) || 'Unable to submit the request.', true); return; }
+      resetMsg_('Request sent. An admin will verify you and reset your PIN.');
+      document.getElementById('reset-submit-btn').style.display = 'none';
+    }).withFailureHandler(function (err) { resetMsg_((err && err.message) || 'Unable to submit the request.', true); })
+      .submitPinResetRequest({ usernameOrEmail: user, phone: phone, note: '' });
+  }
+
+  /* ===================== REPORT A PROBLEM ===================== */
+  var REPORT_CATALOG_ = null;
+  var REPORT_BUSY_ = false;
+  var REPORT_AUTOFILLED_ = false;
+  var REPORT_PAGE_CATEGORY_ = {
+    dashboard: 'Dashboard', leads: 'Leads', aftersales: 'Aftersales', calendar: 'Calendar',
+    post: 'Post', inbox: 'Messenger Inbox', emails: 'Emails', reports: 'Reports'
+  };
+
+  function reportIsLoggedIn_() {
+    var login = document.getElementById('login-screen');
+    return !!CURRENT_USER && !!login && login.style.display === 'none';
+  }
+
+  function reportDetectCategory_() {
+    if (!reportIsLoggedIn_()) return 'Login / Account Access';
+    var active = document.querySelector('.nav-item.active');
+    return REPORT_PAGE_CATEGORY_[active && active.dataset.page] || 'Other System Issue';
+  }
+
+  // Collected silently and sent with the report. Not shown to the user.
+  function reportBrowserInfo_() {
+    var os = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || 'Unknown';
+    var screenSize = window.screen ? (screen.width + 'x' + screen.height) : 'unknown';
+    return 'Browser: ' + navigator.userAgent + ' | OS: ' + os + ' | Screen: ' + screenSize +
+      ' | Page: ' + reportDetectCategory_();
+  }
+
+  function reportField_(id) {
+    var el = document.getElementById(id);
+    return el ? el.value : '';
+  }
+
+  function reportSetError_(msg) {
+    var el = document.getElementById('report-form-error');
+    if (el) el.textContent = msg || '';
+  }
+
+  function reportOption_(value) {
+    return '<option value="' + escapeHtml(value) + '">' + escapeHtml(value) + '</option>';
+  }
+
+  function reportCategoryObj_(name) {
+    if (!REPORT_CATALOG_) return null;
+    return REPORT_CATALOG_.categories.filter(function (c) { return c.name === name; })[0] || null;
+  }
+
+  function reportPriorityFor_(category, issue) {
+    if (!REPORT_CATALOG_ || !issue) return '';
+    if (issue === REPORT_CATALOG_.others) return 'Medium';
+    var cat = reportCategoryObj_(category);
+    return (cat && cat.issues[issue]) || 'Medium';
+  }
+
+  function reportShowView_(view) {
+    var success = view === 'success';
+    document.getElementById('report-form-view').hidden = success;
+    document.getElementById('report-success-view').hidden = !success;
+    document.getElementById('report-form-actions').style.display = success ? 'none' : '';
+    document.getElementById('report-modal-title').textContent = success ? 'Report Submitted' : 'Report a Problem';
+  }
+
+  function reportLoadCatalog_(done) {
+    if (REPORT_CATALOG_) { done(); return; }
+    google.script.run
+      .withSuccessHandler(function (res) {
+        if (!res || !res.ok) { reportSetError_('Unable to load report options. Please try again.'); return; }
+        REPORT_CATALOG_ = res;
+        done();
+      })
+      .withFailureHandler(function () {
+        reportSetError_('Unable to load report options. Please check your connection and try again.');
+      })
+      .getSupportReportCatalog();
+  }
+
+  function reportPopulateCategories_(selected) {
+    var sel = document.getElementById('report-category');
+    if (!sel || !REPORT_CATALOG_) return;
+    sel.innerHTML = '<option value="">Select a workspace</option>' +
+      REPORT_CATALOG_.categories.map(function (c) { return reportOption_(c.name); }).join('');
+    sel.value = selected || '';
+    reportPopulateIssues_(sel.value, '');
+  }
+
+  function reportPopulateIssues_(category, selectedIssue) {
+    var sel = document.getElementById('report-issue');
+    if (!sel) return;
+    var cat = reportCategoryObj_(category);
+    sel.innerHTML = cat
+      ? '<option value="">Select an issue</option>' +
+        Object.keys(cat.issues).concat([REPORT_CATALOG_.others]).map(reportOption_).join('')
+      : '<option value="">Select a workspace first</option>';
+    sel.disabled = !cat;
+    sel.value = selectedIssue || '';
+    reportIssueChanged_();
+  }
+
+  function reportCategoryChanged_() {
+    reportPopulateIssues_(reportField_('report-category'), '');
+  }
+
+  function reportIssueChanged_() {
+    var category = reportField_('report-category');
+    var issue = reportField_('report-issue');
+    var others = !!REPORT_CATALOG_ && issue === REPORT_CATALOG_.others;
+
+    var wrap = document.getElementById('report-specify-wrap');
+    if (wrap) wrap.style.display = others ? 'block' : 'none';
+    if (!others) {
+      var specify = document.getElementById('report-specify');
+      if (specify) specify.value = '';
+    }
+
+    var priority = reportPriorityFor_(category, issue);
+    var badge = document.getElementById('report-priority-badge');
+    if (badge) {
+      badge.textContent = priority ? 'Priority: ' + priority : 'Priority will be set automatically';
+      badge.className = 'report-priority-badge' + (priority ? ' pr-' + priority.toLowerCase() : '');
+    }
+  }
+
+  function reportValidate_(v) {
+    if (!v.name || v.name.length < 2) return 'Please enter your full name.';
+    if (!/^09\d{9}$/.test(v.phone)) return 'Contact number must be 11 digits starting with 09 (e.g. 09XXXXXXXXX).';
+    if (v.email && !isValidEmail(v.email)) return 'Please enter a valid email address or leave it blank.';
+    if (!v.category) return 'Please select a workspace.';
+    if (!v.issue) return 'Please select a specific issue.';
+    if (REPORT_CATALOG_ && v.issue === REPORT_CATALOG_.others && !v.specify) return 'Please specify your issue.';
+    if (!v.description || v.description.length < 10) return 'Please describe the problem (at least 10 characters).';
+    return '';
+  }
+
+  function openReportModal() {
+    var loggedIn = reportIsLoggedIn_();
+    var name = document.getElementById('report-name');
+    var email = document.getElementById('report-email');
+    var phone = document.getElementById('report-phone');
+
+    // Signed in: fill from the session. Signed out: start blank.
+    if (loggedIn) {
+      if (name && !name.value) name.value = CURRENT_USER.name || '';
+      if (email && !email.value) email.value = CURRENT_USER.email || '';
+      if (phone && !phone.value) phone.value = CURRENT_USER.phone || '';
+      REPORT_AUTOFILLED_ = true;
+    } else if (REPORT_AUTOFILLED_) {
+      if (name) name.value = '';
+      if (email) email.value = '';
+      if (phone) phone.value = '';
+      REPORT_AUTOFILLED_ = false;
+    }
+
+    var browserInfo = document.getElementById('report-browser-info');
+    if (browserInfo) browserInfo.value = reportBrowserInfo_();
+
+    reportSetError_('');
+    reportShowView_('form');
+    document.getElementById('modal-report').classList.add('active');
+
+    reportLoadCatalog_(function () {
+      var cat = document.getElementById('report-category');
+      if (!cat) return;
+      if (cat.options.length <= 1) {
+        reportPopulateCategories_(reportDetectCategory_());
+      } else if (!cat.value) {
+        cat.value = reportDetectCategory_();
+        reportCategoryChanged_();
+      }
+    });
+  }
+
+  function submitReportModal() {
+    if (REPORT_BUSY_) return;
+
+    var v = {
+      name: reportField_('report-name').trim(),
+      phone: reportField_('report-phone').replace(/\s+/g, ''),
+      email: reportField_('report-email').trim().toLowerCase(),
+      category: reportField_('report-category'),
+      issue: reportField_('report-issue'),
+      specify: reportField_('report-specify').trim(),
+      description: reportField_('report-description').trim(),
+      browserInfo: reportBrowserInfo_(),
+      // Account email for notifications. Only sent when signed in.
+      accountEmail: (reportIsLoggedIn_() && CURRENT_USER && CURRENT_USER.email) ? CURRENT_USER.email : ''
+    };
+
+    var problem = reportValidate_(v);
+    if (problem) { reportSetError_(problem); return; }
+    reportSetError_('');
+
+    REPORT_BUSY_ = true;
+    var btn = document.getElementById('report-submit-btn');
+    btn.disabled = true;
+    btn.textContent = 'Submitting…';
+
+    function finish() {
+      REPORT_BUSY_ = false;
+      btn.disabled = false;
+      btn.textContent = 'Submit Report';
+    }
+
+    // No automatic retry: a lost response may still have saved the report.
+    google.script.run
+      .withSuccessHandler(function (res) {
+        finish();
+        if (!res || !res.ok) {
+          reportSetError_((res && res.error) || 'Unable to submit the report. Please try again.');
+          return;
+        }
+        document.getElementById('report-success-id').textContent = 'Reference ID: ' + res.id;
+        reportShowView_('success');
+      })
+      .withFailureHandler(function (err) {
+        finish();
+        reportSetError_((err && err.message) || 'Unable to submit the report. Please try again.');
+      })
+      .submitProblemReport(v);
+  }
+
+  function reportDone_() {
+    var cat = document.getElementById('report-category');
+    if (cat) cat.value = '';
+    reportPopulateIssues_('', '');
+    ['report-specify', 'report-description'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.value = '';
+    });
+    reportShowView_('form');
+    closeModal('modal-report');
+  }
+
+  /* ===================== NAV ===================== */
+  document.querySelectorAll('.nav-item').forEach(function (item) {
+    item.addEventListener('click', function () {
+
+      var calendarPage = document.getElementById('page-calendar');
+      if (
+        calendarPage &&
+        calendarPage.classList.contains('active') &&
+        item.dataset.page !== 'calendar'
+      ) {
+        if (CALENDAR.busy || !calendarCanLeave()) return;
+        calendarShowNote();
+      }
+
+      var targetPage = document.getElementById('page-' + item.dataset.page);
+      if (!targetPage) { showToast(item.textContent.trim() + ' is coming soon.'); return; }
+
+      document.querySelectorAll('.nav-item').forEach(function (i) { i.classList.remove('active'); });
+      document.querySelectorAll('.page').forEach(function (p) { p.classList.remove('active'); });
+      item.classList.add('active');
+      targetPage.classList.add('active');
+      crmToggleNavigation(false);
+      saveCurrentPage_(item.dataset.page);
+      loadPage(item.dataset.page);
+    });
+  });
+
+    function loadPage(page) {
+    if (page === 'inbox') loadInboxPage();
+    if (page === 'post') loadPostPage();
+    if (page !== 'dashboard' && typeof gaTrackSection === 'function') gaTrackSection(page);
+    if (page === 'analytics') loadAnalyticsPage();
+    if (page === 'dashboard') loadDashboard();
+    if (page === 'leads') loadLeadsIfFresh_();
+    if (page === 'agents') loadAgentsPage();
+    if (page === 'admin') loadAdminAccountsPage();
+    if (page === 'dp') loadDPTrackers();
+    if (page === 'aftersales') loadAftersalesCases();
+    if (page === 'emails' && typeof emLoad === 'function') emLoad();
+    if (page === 'calendar') loadCalendarPage();
+    if (page === 'reports') loadReportsPage();
+    if (page === 'tech-reports' && typeof loadTechReportsPage === 'function') loadTechReportsPage();
+  }
+
+  function showToast(msg, isError) {
+    var t = document.getElementById('toast');
+    t.textContent = msg;
+    t.className = 'toast show' + (isError ? ' error' : '');
+    setTimeout(function () { t.classList.remove('show'); }, 2600);
+  }
+
+  function onError(err) {
+    var msg = (err && (err.error || err.message)) || String(err || 'Unknown error');
+    showToast('Error: ' + msg, true);
+  }
+
+  function showMessagePopup(
+    title,
+    message,
+    type
+  ) {
+
+    var oldPopup =
+      document.getElementById(
+        'crm-message-popup'
+      );
+
+    if (oldPopup) {
+      oldPopup.remove();
+    }
+
+    var isError =
+      type === 'error';
+
+    var overlay =
+      document.createElement('div');
+
+    overlay.id =
+      'crm-message-popup';
+
+    overlay.style.cssText =
+      'position:fixed;' +
+      'inset:0;' +
+      'background:rgba(15,23,42,.45);' +
+      'display:flex;' +
+      'align-items:center;' +
+      'justify-content:center;' +
+      'padding:20px;' +
+      'z-index:99999;';
+
+    var card =
+      document.createElement('div');
+
+    card.style.cssText =
+      'background:#fff;' +
+      'width:min(440px,100%);' +
+      'border-radius:18px;' +
+      'box-shadow:0 20px 60px rgba(0,0,0,.22);' +
+      'overflow:hidden;';
+
+    var header =
+      document.createElement('div');
+
+    header.style.cssText =
+      'padding:18px 22px;' +
+      'background:' +
+        (isError ? '#b42318' : '#222689') +
+      ';color:#fff;' +
+      'font-weight:700;' +
+      'font-size:17px;';
+
+    header.textContent =
+      title ||
+      (isError ? 'Error' : 'Success');
+
+    var body =
+      document.createElement('div');
+
+    body.style.cssText =
+      'padding:24px 22px;' +
+      'font-size:14px;' +
+      'line-height:1.6;' +
+      'color:#333;';
+
+    body.textContent =
+      message || '';
+
+    var actions =
+      document.createElement('div');
+
+    actions.style.cssText =
+      'padding:0 22px 22px;' +
+      'display:flex;' +
+      'justify-content:flex-end;';
+
+    var button =
+      document.createElement('button');
+
+    button.type = 'button';
+
+    button.textContent = 'OK';
+
+    button.style.cssText =
+      'border:0;' +
+      'border-radius:10px;' +
+      'padding:10px 24px;' +
+      'background:#222689;' +
+      'color:#fff;' +
+      'font-weight:700;' +
+      'cursor:pointer;';
+
+    button.onclick =
+      function() {
+        overlay.remove();
+      };
+
+    actions.appendChild(button);
+
+    card.appendChild(header);
+    card.appendChild(body);
+    card.appendChild(actions);
+
+    overlay.appendChild(card);
+
+    document.body.appendChild(
+      overlay
+    );
+
+    button.focus();
+  }
+
+  function showConfirmPopup(
+    title,
+    message,
+    confirmText,
+    onConfirm
+  ) {
+
+    var oldPopup =
+      document.getElementById(
+        'crm-confirm-popup'
+      );
+
+    if (oldPopup) {
+      oldPopup.remove();
+    }
+
+    var overlay =
+      document.createElement('div');
+
+    overlay.id =
+      'crm-confirm-popup';
+
+    overlay.style.cssText =
+      'position:fixed;' +
+      'inset:0;' +
+      'background:rgba(15,23,42,.45);' +
+      'display:flex;' +
+      'align-items:center;' +
+      'justify-content:center;' +
+      'padding:20px;' +
+      'z-index:99999;';
+
+    var card =
+      document.createElement('div');
+
+    card.style.cssText =
+      'background:#fff;' +
+      'width:min(440px,100%);' +
+      'border-radius:18px;' +
+      'box-shadow:0 20px 60px rgba(0,0,0,.22);' +
+      'overflow:hidden;';
+
+    var header =
+      document.createElement('div');
+
+    header.style.cssText =
+      'padding:18px 22px;' +
+      'background:#222689;' +
+      'color:#fff;' +
+      'font-weight:700;' +
+      'font-size:17px;';
+
+    header.textContent =
+      title || 'Confirm Action';
+
+    var body =
+      document.createElement('div');
+
+    body.style.cssText =
+      'padding:24px 22px;' +
+      'font-size:14px;' +
+      'line-height:1.6;' +
+      'color:#333;';
+
+    body.textContent =
+      message || '';
+
+    var actions =
+      document.createElement('div');
+
+    actions.style.cssText =
+      'padding:0 22px 22px;' +
+      'display:flex;' +
+      'justify-content:flex-end;' +
+      'gap:10px;';
+
+    var cancelButton =
+      document.createElement('button');
+
+    cancelButton.type = 'button';
+    cancelButton.textContent = 'Cancel';
+    cancelButton.className =
+      'btn btn-outline';
+
+    var confirmButton =
+      document.createElement('button');
+
+    confirmButton.type = 'button';
+
+    confirmButton.textContent =
+      confirmText || 'Confirm';
+
+    confirmButton.className =
+      'btn btn-primary';
+
+    cancelButton.onclick =
+      function() {
+        overlay.remove();
+      };
+
+    confirmButton.onclick =
+      function() {
+
+        overlay.remove();
+
+        if (
+          typeof onConfirm ===
+          'function'
+        ) {
+          onConfirm();
+        }
+      };
+
+    actions.appendChild(
+      cancelButton
+    );
+
+    actions.appendChild(
+      confirmButton
+    );
+
+    card.appendChild(header);
+    card.appendChild(body);
+    card.appendChild(actions);
+
+    overlay.appendChild(card);
+
+    document.body.appendChild(
+      overlay
+    );
+
+    confirmButton.focus();
+  }
+
+  function showInputPopup(
+    title,
+    message,
+    placeholder,
+    confirmText,
+    onConfirm
+  ) {
+
+    var oldPopup =
+      document.getElementById(
+        'crm-input-popup'
+      );
+
+    if (oldPopup) {
+      oldPopup.remove();
+    }
+
+    var overlay =
+      document.createElement('div');
+
+    overlay.id =
+      'crm-input-popup';
+
+    overlay.style.cssText =
+      'position:fixed;' +
+      'inset:0;' +
+      'background:rgba(15,23,42,.45);' +
+      'display:flex;' +
+      'align-items:center;' +
+      'justify-content:center;' +
+      'padding:20px;' +
+      'z-index:99999;';
+
+    var card =
+      document.createElement('div');
+
+    card.style.cssText =
+      'background:#fff;' +
+      'width:min(480px,100%);' +
+      'border-radius:18px;' +
+      'box-shadow:0 20px 60px rgba(0,0,0,.22);' +
+      'overflow:hidden;';
+
+    var header =
+      document.createElement('div');
+
+    header.style.cssText =
+      'padding:18px 22px;' +
+      'background:#222689;' +
+      'color:#fff;' +
+      'font-weight:700;' +
+      'font-size:17px;';
+
+    header.textContent =
+      title || 'Enter Information';
+
+    var body =
+      document.createElement('div');
+
+    body.style.cssText =
+      'padding:22px;';
+
+    var text =
+      document.createElement('div');
+
+    text.style.cssText =
+      'font-size:14px;' +
+      'line-height:1.6;' +
+      'color:#444;' +
+      'margin-bottom:14px;';
+
+    text.textContent =
+      message || '';
+
+    var textarea =
+      document.createElement('textarea');
+
+    textarea.placeholder =
+      placeholder || '';
+
+    textarea.rows = 4;
+
+    textarea.style.cssText =
+      'width:100%;' +
+      'box-sizing:border-box;' +
+      'resize:vertical;' +
+      'border:1px solid #d6dbe6;' +
+      'border-radius:10px;' +
+      'padding:12px;' +
+      'font:inherit;' +
+      'line-height:1.5;' +
+      'outline:none;';
+
+    var error =
+      document.createElement('div');
+
+    error.style.cssText =
+      'display:none;' +
+      'margin-top:8px;' +
+      'font-size:12px;' +
+      'color:#b42318;';
+
+    error.textContent =
+      'Revision reason is required.';
+
+    body.appendChild(text);
+    body.appendChild(textarea);
+    body.appendChild(error);
+
+    var actions =
+      document.createElement('div');
+
+    actions.style.cssText =
+      'padding:0 22px 22px;' +
+      'display:flex;' +
+      'justify-content:flex-end;' +
+      'gap:10px;';
+
+    var cancelButton =
+      document.createElement('button');
+
+    cancelButton.type = 'button';
+    cancelButton.textContent = 'Cancel';
+    cancelButton.className =
+      'btn btn-outline';
+
+    var confirmButton =
+      document.createElement('button');
+
+    confirmButton.type = 'button';
+
+    confirmButton.textContent =
+      confirmText || 'Continue';
+
+    confirmButton.className =
+      'btn btn-primary';
+
+    cancelButton.onclick =
+      function() {
+        overlay.remove();
+      };
+
+    confirmButton.onclick =
+      function() {
+
+        var value =
+          String(
+            textarea.value || ''
+          ).trim();
+
+        if (!value) {
+
+          error.style.display =
+            'block';
+
+          textarea.focus();
+
+          return;
+        }
+
+        overlay.remove();
+
+        if (
+          typeof onConfirm ===
+          'function'
+        ) {
+
+          onConfirm(value);
+        }
+      };
+
+    actions.appendChild(
+      cancelButton
+    );
+
+    actions.appendChild(
+      confirmButton
+    );
+
+    card.appendChild(header);
+    card.appendChild(body);
+    card.appendChild(actions);
+
+    overlay.appendChild(card);
+
+    document.body.appendChild(
+      overlay
+    );
+
+    textarea.focus();
+  }
+
+  function errorHtml_(err) {
+    var msg = (err && (err.error || err.message)) || String(err || 'Unknown error');
+    return '<div class="empty-state" style="color:var(--danger);">' +
+      '<div class="big">&#9888;</div>' + msg +
+      '<div style="margin-top:8px;font-size:11px;color:var(--text-soft);">If this is a new setup, make sure setupDatabase() has been run in Apps Script.</div>' +
+      '</div>';
+  }
+  function showLoadError(elId, err, colspan) {
+    var el = document.getElementById(elId);
+    if (!el) return;
+    if (el.tagName === 'TBODY') {
+      el.innerHTML = '<tr><td colspan="' + (colspan || 1) + '">' + errorHtml_(err) + '</td></tr>';
+    } else {
+      el.innerHTML = errorHtml_(err);
+    }
+  }
+  function closeModal(id) { document.getElementById(id).classList.remove('active'); }
+  function escapeHtml(s) {
+    if (s == null) return '';
+    return String(s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  var EYE_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="20" height="20"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>';
+  var EYE_OFF_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="20" height="20"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>';
+
+  function togglePasswordVisibility(inputId, btnId) {
+    var input = document.getElementById(inputId);
+    var btn = document.getElementById(btnId);
+    if (!input) return;
+    if (input.type === 'password') {
+      input.type = 'text';
+      if (btn) {
+        btn.innerHTML = EYE_OFF_ICON_SVG;
+        btn.setAttribute('title', 'Hide password');
+        btn.setAttribute('aria-label', 'Hide password');
+      }
+    } else {
+      input.type = 'password';
+      if (btn) {
+        btn.innerHTML = EYE_ICON_SVG;
+        btn.setAttribute('title', 'Show password');
+        btn.setAttribute('aria-label', 'Show password');
+      }
+    }
+  }
+  window.togglePasswordVisibility = togglePasswordVisibility;
+  function slug(s) { return String(s || '').toLowerCase().replace(/[^a-z]/g, ''); }
+  function fmtMoney(n) {
+    n = parseBudgetValue(n);
+    if (!n) return '₱0';
+    return '₱' + n.toLocaleString('en-PH', { maximumFractionDigits: 0 });
+  }
+  function fmtDate(d) {
+    if (!d) return '—';
+    var dt = new Date(d);
+    if (isNaN(dt)) return d;
+    return dt.toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' });
+  }
+
+  /* ===================== SHARED LOOKUPS ===================== */
+  function loadLookups(callback) {
+    google.script.run.withSuccessHandler(function (res) {
+      if (res.ok) {
+        AGENTS = res.data.agents || [];
+        PROJECT_MODELS = res.data.projectModels || [];
+        if (typeof setProjectTcp_ === 'function') setProjectTcp_(res.data.projectTcp, res.data.projectTcpOk);
+      }
+      if (callback) callback();
+    }).withFailureHandler(function () { if (callback) callback(); }).getLookups();
+  }
+
+  function uniqueProjects() {
+    // PROJECTS is the authoritative source for names displayed in the CRM.
+    // Keep the former CRM lookup only as an offline fallback while the sheet
+    // cannot be reached, so normal use never shows stale/retired projects.
+    if (typeof PROJECT_TCP_LIST !== 'undefined' && PROJECT_TCP_LIST.length) {
+      return PROJECT_TCP_LIST.slice();
+    }
+
+    var seen = {}, list = [];
+    PROJECT_MODELS.forEach(function (pm) {
+      if (!seen[pm.project]) { seen[pm.project] = true; list.push(pm.project); }
+    });
+    return list;
+  }
+  function modelsForProject(project) {
+    var k = tcpKey_(project), out = [];
+    PROJECT_MODELS.forEach(function (pm) {
+      if (tcpKey_(pm.project) === k && out.indexOf(pm.houseModel) < 0) out.push(pm.houseModel);
+    });
+    var hit = PROJECT_TCP_MAP[k];
+    ((hit && hit.models) || []).forEach(function (m) { if (out.indexOf(m) < 0) out.push(m); });
+    return out;
+  }
+  /* ===================== DASHBOARD ===================== */
+  
+  function loadDashboard(force) {
+    if (typeof gaTrackSection === 'function') gaTrackSection('dashboard');
+    resetDashboardDisplay();
+    updateDashboardGreeting();
+    var ticket=beginLoad('dashboard');
+    google.script.run.withSuccessHandler(function(res){
+      if(isStale(ticket)) return;
+      if(!res||!res.ok){onError(res||{error:'Dashboard could not load.'});return;}
+      if(res.legacy){loadLeadsIfFresh_(renderDashboard,force===true);return;}
+      renderDashboardSummary_(res.data);
+    }).withFailureHandler(function(err){if(!isStale(ticket))onError(err);})
+      .getFastDashboardForSession(CURRENT_USER.calendarToken);
+  }
+
+  var DASHBOARD_TIMELINE_ = null;
+  function renderDashboardSummary_(summary) {
+    var stages={}, temps={Hot:0,Warm:0,Cold:0};
+    (summary.stages||[]).forEach(function(g){var s=getSalesFunnelStage(g.stage);stages[s]=(stages[s]||0)+Number(g.count);});
+    (summary.temperatures||[]).forEach(function(g){if(temps[g.temperature]!==undefined)temps[g.temperature]+=Number(g.count);});
+    [['fn-count-inquiry','Inquiry Stage'],['fn-count-siteviewing','Qualifying Stage'],
+      ['fn-count-Presentation Stage','Presentation Stage'],['fn-count-sitetour','Site Tour'],['fn-count-closed','Closed Sales']]
+      .forEach(function(pair){setText(pair[0],stages[pair[1]]||0);});
+    setText('dashTotalLeads',summary.total);
+    setText('dashHotLeads',temps.Hot);
+    setText('dashTotalCommission',fmtMoney(summary.budget));
+    setText('dashPotentialCommissions',fmtMoney(calculatePotentialIncome(summary.budget)));
+    var label=document.getElementById('dashPotentialCommissionsLabel');
+    if(label)label.textContent=isAdmin()?"Projected Commission":"Agent's Projected Commission";
+    ['Hot','Warm','Cold'].forEach(function(t){setText('dashTemp'+t,temps[t]);});
+    setText('dashUnassignedCount',summary.unassignedCount);
+    renderRecentLeads(summary.recent||[]);
+    DASHBOARD_TIMELINE_=summary.timeline||[];
+    renderLeadsOverTimeChart(DASHBOARD_TIMELINE_);
+  }
+  
+  function loadUnassignedCount() {
+    var ticket = beginLoad('unassignedCount');
+    google.script.run.withSuccessHandler(function (res) {
+      if (isStale(ticket)) return;
+      setText('dashUnassignedCount', res.ok ? res.data.length : 0);
+    }).withFailureHandler(function () {
+      if (isStale(ticket)) return;
+      setText('dashUnassignedCount', 0);
+    }).getUnassignedLeadsForSession(CURRENT_USER.calendarToken);
+  }
+
+  function renderDashboard() {
+    DASHBOARD_TIMELINE_=null;
+    var rows = LEADS;
+    var stageCounts = {}, tempCounts = { Hot: 0, Warm: 0, Cold: 0 };
+    var totalBudget = 0;
+
+    var unknownStageValues = {};
+    rows.forEach(function (l) {
+      var funnelStage = getSalesFunnelStage(l.stage);
+      stageCounts[funnelStage] = (stageCounts[funnelStage] || 0) + 1;
+      if (funnelStage === 'Unknown') {
+        var raw = (l.stage === undefined || l.stage === null || l.stage === '') ? '(blank)' : String(l.stage);
+        unknownStageValues[raw] = (unknownStageValues[raw] || 0) + 1;
+      }
+
+      var temp = l.temperature || 'Cold';
+      if (tempCounts[temp] !== undefined) tempCounts[temp]++;
+
+      totalBudget += parseBudgetValue(l.budget);
+    });
+
+    if (Object.keys(unknownStageValues).length) {
+      console.warn('Dashboard funnel: leads with unrecognized stage values (not counted in any funnel band):', unknownStageValues);
+    }
+
+    setText('fn-count-inquiry', stageCounts['Inquiry Stage'] || 0);
+    setText('fn-count-siteviewing', stageCounts['Qualifying Stage'] || 0);   // fixed: matches the actual DOM id (label says "Qualifying Stage")
+    setText('fn-count-Presentation Stage', stageCounts['Presentation Stage'] || 0);
+    setText('fn-count-sitetour', stageCounts['Site Tour'] || 0);
+    setText('fn-count-closed', stageCounts['Closed Sales'] || 0);
+
+    setText('dashTotalLeads', rows.length);
+    setText('dashHotLeads', tempCounts.Hot);
+    setText('dashTotalCommission', fmtMoney(totalBudget));
+
+    var potentialLabel = document.getElementById('dashPotentialCommissionsLabel');
+    if (potentialLabel) potentialLabel.textContent = isAdmin() ? "Projected Commission" : "Agent's Projected Commission";
+    setText('dashPotentialCommissions', fmtMoney(calculatePotentialIncome(totalBudget)));
+
+    setText('dashTempHot', tempCounts.Hot);
+    setText('dashTempWarm', tempCounts.Warm);
+    setText('dashTempCold', tempCounts.Cold);
+    setText('dashUnassignedCount', UNASSIGNED_COUNT);
+
+    renderRecentLeads(rows);
+    renderLeadsOverTimeChart(rows);
+  }
+
+  function renderRecentLeads(rows) {
+    var tbody = document.getElementById('dashboardRecentLeads');
+    if (!tbody) return;
+    var sorted = rows.slice().sort(function (a, b) {
+      return new Date(b.createdAt || 0) - new Date(a.createdAt || 0);
+    }).slice(0, 8);
+    if (!sorted.length) {
+      tbody.innerHTML = '<tr><td colspan="7" class="dashboard-loading">No leads yet</td></tr>';
+      return;
+    }
+    tbody.innerHTML = sorted.map(function (l) {
+      return '<tr>' +
+        '<td><strong>' + (l.name || '') + '</strong></td>' +
+        '<td>' + (l.contact || l.email || '') + '</td>' +
+        '<td><span class="pill pill-' + slug(l.temperature) + '">' + (l.temperature || '') + '</span></td>' +
+        '<td data-label="Stage"><span class="pill pill-' + slug(getSalesFunnelStage(l.stage)) + '">' + (l.stage || 'Inquiry Stage') + '</span>' + stageAgeHtml_(l) + '</td>'+
+        '<td>' + (l.location || '') + '</td>' +
+        '<td>' + (l.agent || '') + '</td>' +
+        '<td>' + fmtDate(l.createdAt) + '</td>' +
+        '</tr>';
+    }).join('');
+    startStageAgeTimer_();
+  }
+
+  function renderLeadsOverTimeChart(rows) {
+    if(DASHBOARD_TIMELINE_!==null) rows=DASHBOARD_TIMELINE_;
+    var canvas = document.getElementById('leadsOverTimeChart');
+    if (!canvas || typeof Chart === 'undefined') return;
+    var rangeSelect = document.getElementById('dashboardChartRange');
+    var days = rangeSelect ? (parseInt(rangeSelect.value, 10) || 30) : 30;
+
+    var today = new Date();
+    today.setHours(0, 0, 0, 0);
+    var buckets = [], counts = [];
+    for (var i = days - 1; i >= 0; i--) {
+      var d = new Date(today);
+      d.setDate(d.getDate() - i);
+      buckets.push(d);
+      counts.push(0);
+    }
+    rows.forEach(function (l) {
+      if (!l.lastContact) return;
+      var d = new Date(l.lastContact);
+      if (isNaN(d)) return;
+      d.setHours(0, 0, 0, 0);
+      for (var i = 0; i < buckets.length; i++) {
+        if (d.getTime() === buckets[i].getTime()) { counts[i]+=Number(l.count===undefined?1:l.count); break; }
+      }
+    });
+    var labels = buckets.map(function (d) { return d.toLocaleDateString('en-PH', { month: 'short', day: 'numeric' }); });
+
+    if (charts.leadsOverTimeChart) charts.leadsOverTimeChart.destroy();
+    charts.leadsOverTimeChart = new Chart(canvas, {
+      type: 'line',
+      data: {
+        labels: labels,
+        datasets: [{
+          label: 'New Leads',
+          data: counts,
+          borderColor: '#003090',
+          backgroundColor: 'rgba(0,48,144,0.12)',
+          tension: 0.3,
+          fill: true,
+          pointRadius: 2
+        }]
+      },
+      options: {
+        plugins: { legend: { display: false } },
+        scales: { y: { beginAtZero: true, ticks: { precision: 0 } } }
+      }
+    });
+  }
+
+  /* ===================== AGENTS ===================== */
+  function loadAgentsPage() {
+    var ticket = beginLoad('agents');
+    document.getElementById('agents-tbody').innerHTML = '<tr><td colspan="6" class="empty-state">Loading…</td></tr>';
+    google.script.run.withSuccessHandler(function (res) {
+      if (isStale(ticket)) return;
+      if (!res.ok) { onError(res); showLoadError('agents-tbody', res, 6); return; }
+      AGENTS_FULL = res.data;
+      renderAgents();
+    }).withFailureHandler(function (err) {
+      if (isStale(ticket)) return;
+      onError(err); showLoadError('agents-tbody', err, 6);
+    }).getAllAgents();
+  }
+
+  function renderAgents() {
+    var searchEl = document.getElementById('agents-search');
+    var search = (searchEl ? searchEl.value : '').toLowerCase();
+    var statusFilter = document.getElementById('agents-filter-status').value;
+    var rows = AGENTS_FULL.filter(function (a) {
+      return (!statusFilter || a.status === statusFilter) &&
+        (!search || [a.name, a.team].join(' ').toLowerCase().indexOf(search) > -1);
+    });
+    var tbody = document.getElementById('agents-tbody');
+    if (!rows.length) { tbody.innerHTML = '<tr><td colspan="6"><div class="empty-state"><div class="big">👤</div>No agents found</div></td></tr>'; return; }
+    tbody.innerHTML = rows.map(function (a) {
+      var statusSlug = slug((a.status || '').replace('- Old', '').replace('- New', ''));
+      return '<tr>' +
+        '<td><strong>' + (a.name || '') + '</strong></td>' +
+        '<td>' + (a.role || '') + '</td>' +
+        '<td>' + (a.team || '') + '</td>' +
+        '<td>' + (a.email || '') + '</td>' +
+        '<td>' + (a.contact || '') + '</td>' +
+        '<td><span class="pill pill-' + statusSlug + '">' + (a.status || '') + '</span></td>' +
+        '</tr>';
+    }).join('');
+  }
+
+  /* ===================== ADD AGENT CONTROLLER ===================== */
+  function openAddAgentModal() {
+    setupInputTrappings_();
+    var nameEl = document.getElementById('agent-name');
+    if (nameEl) nameEl.value = '';
+    var roleEl = document.getElementById('agent-role');
+    if (roleEl) roleEl.value = 'Sales Agent';
+    var teamEl = document.getElementById('agent-team');
+    var newTeamWrap = document.getElementById('agent-new-team-wrap');
+    var newTeamEl = document.getElementById('agent-new-team');
+    if (newTeamEl) newTeamEl.value = '';
+    if (newTeamWrap) newTeamWrap.style.display = 'none';
+
+    // Populate team options dynamically from AGENTS_FULL
+    if (teamEl) {
+      var teamsSet = {};
+      teamsSet['Blazing SPARCS - Inhouse'] = true;
+      (AGENTS_FULL || []).forEach(function (a) {
+        if (a && a.team && String(a.team).trim()) teamsSet[String(a.team).trim()] = true;
+      });
+      var html = '';
+      Object.keys(teamsSet).sort().forEach(function (t) {
+        html += '<option value="' + escapeHtml(t) + '">' + escapeHtml(t) + '</option>';
+      });
+      html += '<option value="__NEW_TEAM__">+ Add New Team...</option>';
+      teamEl.innerHTML = html;
+      teamEl.value = 'Blazing SPARCS - Inhouse';
+    }
+
+    var emailEl = document.getElementById('agent-email');
+    if (emailEl) emailEl.value = '';
+    var contactEl = document.getElementById('agent-contact');
+    if (contactEl) contactEl.value = '';
+    var statusEl = document.getElementById('agent-status');
+    if (statusEl) statusEl.value = 'Active - New';
+
+    var btnSave = document.getElementById('btn-save-agent');
+    if (btnSave) {
+      btnSave.disabled = false;
+      btnSave.textContent = 'Save Agent';
+    }
+
+    var modal = document.getElementById('modal-agent');
+    if (modal) modal.classList.add('active');
+  }
+
+  function handleAgentTeamChange() {
+    var teamEl = document.getElementById('agent-team');
+    var newTeamWrap = document.getElementById('agent-new-team-wrap');
+    var newTeamEl = document.getElementById('agent-new-team');
+    if (!teamEl || !newTeamWrap) return;
+    if (teamEl.value === '__NEW_TEAM__') {
+      newTeamWrap.style.display = 'block';
+      if (newTeamEl) newTeamEl.focus();
+    } else {
+      newTeamWrap.style.display = 'none';
+    }
+  }
+
+  function submitAgentModal() {
+    var name = (document.getElementById('agent-name') ? document.getElementById('agent-name').value : '').trim();
+    var role = (document.getElementById('agent-role') ? document.getElementById('agent-role').value : '').trim();
+    var teamSelect = document.getElementById('agent-team') ? document.getElementById('agent-team').value : '';
+    var team = teamSelect;
+    if (teamSelect === '__NEW_TEAM__') {
+      team = (document.getElementById('agent-new-team') ? document.getElementById('agent-new-team').value : '').trim();
+      if (!team) {
+        showToast('Please enter the new team name', true);
+        if (document.getElementById('agent-new-team')) document.getElementById('agent-new-team').focus();
+        return;
+      }
+    }
+    var email = (document.getElementById('agent-email') ? document.getElementById('agent-email').value : '').trim().toLowerCase();
+    var contact = (document.getElementById('agent-contact') ? document.getElementById('agent-contact').value : '').trim();
+    var status = 'Active - New';
+
+    // Strict Validations
+    if (!name) {
+      showToast('Agent name is required', true);
+      if (document.getElementById('agent-name')) document.getElementById('agent-name').focus();
+      return;
+    }
+    if (!role) {
+      showToast('Role is required', true);
+      return;
+    }
+    if (!team) {
+      showToast('Team is required', true);
+      return;
+    }
+    if (!email) {
+      showToast('Email is required', true);
+      if (document.getElementById('agent-email')) document.getElementById('agent-email').focus();
+      return;
+    }
+    if (!isValidEmail(email)) {
+      showToast('Please enter a valid email address (e.g. name@domain.com)', true);
+      if (document.getElementById('agent-email')) document.getElementById('agent-email').focus();
+      return;
+    }
+    if (!contact) {
+      showToast('Contact number is required', true);
+      if (document.getElementById('agent-contact')) document.getElementById('agent-contact').focus();
+      return;
+    }
+    if (!isValidPhone(contact)) {
+      showToast('Contact number must be 11 digits starting with 09 (e.g. 09XXXXXXXXX)', true);
+      if (document.getElementById('agent-contact')) document.getElementById('agent-contact').focus();
+      return;
+    }
+
+    var btnSave = document.getElementById('btn-save-agent');
+    if (btnSave) {
+      btnSave.disabled = true;
+      btnSave.textContent = 'Saving...';
+    }
+
+    var payload = {
+      name: name,
+      role: role,
+      team: team,
+      email: email,
+      contact: contact,
+      status: status
+    };
+
+    google.script.run
+      .withSuccessHandler(function (res) {
+        if (btnSave) {
+          btnSave.disabled = false;
+          btnSave.textContent = 'Save Agent';
+        }
+        if (!res.ok) {
+          onError(res);
+          return;
+        }
+        closeModal('modal-agent');
+        showToast('Agent successfully added!');
+        loadAgentsPage();
+      })
+      .withFailureHandler(function (err) {
+        if (btnSave) {
+          btnSave.disabled = false;
+          btnSave.textContent = 'Save Agent';
+        }
+        onError(err);
+      })
+      .adminAddAgent(CURRENT_USER.email, payload);
+  }
+
+    /* ===================== ADMIN ACCOUNTS CONTROLLER ===================== */
+  var ADMIN_USERS_CACHE = [];
+
+  function loadAdminAccountsPage() {
+    var tbody = document.getElementById('admin-tbody');
+    if (tbody) tbody.innerHTML = '<tr><td colspan="7" class="empty-state"><div class="spinner"></div>Loading accounts...</td></tr>';
+    google.script.run
+      .withSuccessHandler(function (res) {
+        if (!res.ok) {
+          onError(res);
+          if (tbody) tbody.innerHTML = '<tr><td colspan="7"><div class="empty-state" style="color:var(--danger,#e03131)">' + (res.error || 'Failed to load accounts') + '</div></td></tr>';
+          return;
+        }
+        ADMIN_USERS_CACHE = res.data || [];
+        renderAdminAccounts();
+      })
+      .withFailureHandler(function (err) {
+        onError(err);
+        if (tbody) tbody.innerHTML = '<tr><td colspan="7"><div class="empty-state" style="color:var(--danger,#e03131)">Failed to load accounts</div></td></tr>';
+      })
+      .getAllUsers(CURRENT_USER.email);
+  }
+
+  function renderAdminAccounts() {
+    var searchEl = document.getElementById('admin-search');
+    var search = (searchEl ? searchEl.value : '').toLowerCase().trim();
+    var roleFilter = (document.getElementById('admin-filter-role') ? document.getElementById('admin-filter-role').value : '').toLowerCase();
+    var statusFilter = (document.getElementById('admin-filter-status') ? document.getElementById('admin-filter-status').value : '').toLowerCase();
+
+    var filtered = (ADMIN_USERS_CACHE || []).filter(function (u) {
+      if (roleFilter && String(u.role || '').toLowerCase() !== roleFilter) return false;
+      if (statusFilter && String(u.status || '').toLowerCase() !== statusFilter) return false;
+      if (search) {
+        var hay = [u.name, u.username, u.email, u.phone].filter(Boolean).join(' ').toLowerCase();
+        if (hay.indexOf(search) === -1) return false;
+      }
+      return true;
+    });
+
+    var tbody = document.getElementById('admin-tbody');
+    if (!tbody) return;
+    if (!filtered.length) {
+      tbody.innerHTML = '<tr><td colspan="7"><div class="empty-state"><div class="big">🛡️</div>No accounts found matching criteria</div></td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = filtered.map(function (u) {
+      var isSelf = CURRENT_USER && String(CURRENT_USER.email || '').toLowerCase() === String(u.email || '').toLowerCase();
+      var role = String(u.role || 'Agent');
+      var isAdminRole = role.toLowerCase() === 'admin';
+      var rolePill = isAdminRole
+        ? '<span class="pill" style="background:#e0e7ff;color:#3730a3;font-weight:700;">Admin</span>'
+        : '<span class="pill" style="background:#f1f5f9;color:#334155;font-weight:600;">Agent</span>';
+
+      var status = String(u.status || 'active').toLowerCase();
+      var statusClass = status === 'active' ? 'pill-active' : 'pill-inactive';
+
+      return '<tr>' +
+        '<td><strong>' + (u.name || '—') + '</strong>' + (isSelf ? ' <span style="font-size:10px;background:#e0e7ff;color:#3730a3;padding:2px 6px;border-radius:4px;margin-left:4px;font-weight:700;">You</span>' : '') + '</td>' +
+        '<td>' + (u.username || '—') + '</td>' +
+        '<td>' + (u.email || '—') + '</td>' +
+        '<td>' + (u.phone || '—') + '</td>' +
+        '<td>' + rolePill + '</td>' +
+        '<td><span class="pill ' + statusClass + '">' + (u.status || 'active') + '</span></td>' +
+        '<td>' +
+          '<div style="display:flex;gap:6px;">' +
+            '<button class="btn btn-outline" style="padding:4px 9px;font-size:11px;" onclick="openEditAdminModal(\'' + (u.id || '') + '\')">Edit</button>' +
+            (!isSelf ? '<button class="btn btn-outline" style="padding:4px 9px;font-size:11px;color:var(--danger,#e03131);border-color:#fca5a5;" onclick="deleteAdminUser(\'' + (u.id || '') + '\', \'' + (u.name || '').replace(/'/g, "\\'") + '\')">Delete</button>' : '') +
+          '</div>' +
+        '</td>' +
+        '</tr>';
+    }).join('');
+  }
+
+  function openAddAdminModal() {
+    setupInputTrappings_();
+    document.getElementById('user-modal-title').textContent = 'Add Admin Account';
+    document.getElementById('user-id').value = '';
+    document.getElementById('user-name').value = '';
+    if (document.getElementById('user-username')) document.getElementById('user-username').value = '';
+    document.getElementById('user-email').value = '';
+    document.getElementById('user-phone').value = '';
+    document.getElementById('user-role').value = 'Admin';
+    document.getElementById('user-status').value = 'active';
+    document.getElementById('user-pin').value = '';
+    document.getElementById('user-pin').type = 'password';
+    document.getElementById('user-pin-label').textContent = 'PIN (4 digits)';
+    var userPinToggle = document.getElementById('toggle-user-pin');
+    if (userPinToggle) {
+      userPinToggle.innerHTML = EYE_ICON_SVG;
+      userPinToggle.setAttribute('title', 'Show PIN');
+      userPinToggle.setAttribute('aria-label', 'Show PIN');
+    }
+    var btnSave = document.getElementById('btn-save-user');
+    if (btnSave) { btnSave.disabled = false; btnSave.textContent = 'Save User'; }
+    document.getElementById('modal-user').classList.add('active');
+  }
+
+  function openEditAdminModal(id) {
+    setupInputTrappings_();
+    var user = (ADMIN_USERS_CACHE || []).find(function (u) { return u.id === id; });
+    if (!user) { showToast('Account not found', true); return; }
+
+    document.getElementById('user-modal-title').textContent = 'Edit Account: ' + (user.name || '');
+    document.getElementById('user-id').value = user.id || '';
+    document.getElementById('user-name').value = user.name || '';
+    if (document.getElementById('user-username')) document.getElementById('user-username').value = user.username || '';
+    document.getElementById('user-email').value = user.email || '';
+    document.getElementById('user-phone').value = user.phone || '';
+    document.getElementById('user-role').value = user.role || 'Admin';
+    document.getElementById('user-status').value = user.status || 'active';
+    document.getElementById('user-pin').value = '';
+    document.getElementById('user-pin').type = 'password';
+    document.getElementById('user-pin-label').textContent = 'New PIN (leave blank to keep current)';
+    var editPinToggle = document.getElementById('toggle-user-pin');
+    if (editPinToggle) {
+      editPinToggle.innerHTML = EYE_ICON_SVG;
+      editPinToggle.setAttribute('title', 'Show PIN');
+      editPinToggle.setAttribute('aria-label', 'Show PIN');
+    }
+    var btnSave = document.getElementById('btn-save-user');
+    if (btnSave) { btnSave.disabled = false; btnSave.textContent = 'Save User'; }
+    document.getElementById('modal-user').classList.add('active');
+  }
+
+  function deleteAdminUser(id, name) {
+    if (!id) return;
+    if (!confirm('Are you sure you want to delete account: ' + name + '? This action cannot be undone.')) return;
+    google.script.run
+      .withSuccessHandler(function (res) {
+        if (!res.ok) { onError(res); return; }
+        showToast('Account deleted');
+        loadAdminAccountsPage();
+      })
+      .withFailureHandler(onError)
+      .adminDeleteUser(CURRENT_USER.email, id);
+  }
+
+  /* ===================== INPUT TRAPPINGS & VALIDATION HELPERS ===================== */
+  function isValidEmail(email) {
+    if (!email) return false;
+    return /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(String(email).trim());
+  }
+
+  function isValidPhone(phone) {
+    if (!phone) return false;
+    return /^09\d{9}$/.test(String(phone).trim());
+  }
+
+  function attachTitleCaseInput(el) {
+    if (!el || el._trappingAttached) return;
+    el._trappingAttached = true;
+    el.addEventListener('input', function () {
+      var start = el.selectionStart;
+      var end = el.selectionEnd;
+      var original = el.value;
+      // Auto-capitalize first letter of each word as typed without needing CapsLock/Shift
+      var formatted = original.replace(/(^|\s|-)([a-z])/g, function (match, p1, p2) {
+        return p1 + p2.toUpperCase();
+      });
+      if (formatted !== original) {
+        el.value = formatted;
+        el.setSelectionRange(start, end);
+      }
+    });
+    el.addEventListener('blur', function () {
+      if (!el.value) return;
+      el.value = el.value.replace(/\s+/g, ' ').trim().replace(/(^|\s|-)([a-z])/g, function (m, p1, p2) {
+        return p1 + p2.toUpperCase();
+      });
+    });
+  }
+
+  function attachUsernameInput(el) {
+    if (!el || el._trappingAttached) return;
+    el._trappingAttached = true;
+    el.addEventListener('input', function () {
+      var start = el.selectionStart;
+      var end = el.selectionEnd;
+      var original = el.value;
+      var formatted = original.toLowerCase().replace(/[^a-z0-9._-]/g, '');
+      if (formatted !== original) {
+        el.value = formatted;
+        var diff = original.length - formatted.length;
+        el.setSelectionRange(Math.max(0, start - diff), Math.max(0, end - diff));
+      }
+    });
+  }
+
+  function attachEmailInput(el) {
+    if (!el || el._trappingAttached) return;
+    el._trappingAttached = true;
+    el.addEventListener('input', function () {
+      var start = el.selectionStart;
+      var end = el.selectionEnd;
+      var original = el.value;
+      var formatted = original.toLowerCase().replace(/\s/g, '');
+      if (formatted !== original) {
+        el.value = formatted;
+        el.setSelectionRange(start, end);
+      }
+    });
+  }
+
+  function attachPhoneInput(el) {
+    if (!el || el._trappingAttached) return;
+    el._trappingAttached = true;
+    el.addEventListener('input', function () {
+      var raw = el.value.replace(/\D/g, '');
+      if (raw.startsWith('639')) {
+        raw = '09' + raw.slice(3);
+      } else if (raw.length === 1 && raw === '9') {
+        raw = '09';
+      } else if (raw.length >= 2 && !raw.startsWith('09')) {
+        if (raw.startsWith('9')) {
+          raw = '0' + raw;
+        }
+      }
+      if (raw.length > 11) {
+        raw = raw.slice(0, 11);
+      }
+      el.value = raw;
+    });
+  }
+
+  function setupInputTrappings_() {
+    ['user-name', 'agent-name'].forEach(function (id) {
+      attachTitleCaseInput(document.getElementById(id));
+    });
+    attachUsernameInput(document.getElementById('user-username'));
+    ['user-email', 'agent-email'].forEach(function (id) {
+      attachEmailInput(document.getElementById(id));
+    });
+    ['user-phone', 'agent-contact'].forEach(function (id) {
+      attachPhoneInput(document.getElementById(id));
+    });
+  }
+
+  /* ===================== USER ACCOUNT MODAL ===================== */
+  function submitUserModal() {
+    var id = document.getElementById('user-id').value;
+    var data = {
+      name: document.getElementById('user-name').value.trim(),
+      username: document.getElementById('user-username') ? document.getElementById('user-username').value.trim() : '',
+      email: document.getElementById('user-email').value.trim(),
+      phone: document.getElementById('user-phone').value.trim(),
+      role: document.getElementById('user-role').value,
+      status: document.getElementById('user-status').value,
+      pin: document.getElementById('user-pin').value.trim()
+    };
+    if (!data.name) { showToast('Name is required', true); return; }
+    if (data.email && !isValidEmail(data.email)) {
+      showToast('Please enter a valid email address (e.g. name@domain.com)', true);
+      return;
+    }
+    if (data.phone && !isValidPhone(data.phone)) {
+      showToast('Phone number must be 11 digits starting with 09 (e.g. 09XXXXXXXXX)', true);
+      return;
+    }
+    if (!id && !data.pin) { showToast('PIN is required for a new user', true); return; }
+    if (data.pin && data.pin.length !== 4) { showToast('PIN must be 4 digits', true); return; }
+
+    var btnSave = document.getElementById('btn-save-user');
+    if (btnSave) { btnSave.disabled = true; btnSave.textContent = 'Saving...'; }
+
+    if (id) {
+      google.script.run.withSuccessHandler(function (res) {
+        if (btnSave) { btnSave.disabled = false; btnSave.textContent = 'Save User'; }
+        if (!res.ok) { onError(res); return; }
+        closeModal('modal-user');
+        showToast('Account updated');
+        loadAdminAccountsPage();
+      }).withFailureHandler(function (err) {
+        if (btnSave) { btnSave.disabled = false; btnSave.textContent = 'Save User'; }
+        onError(err);
+      }).adminUpdateUser(CURRENT_USER.email, id, data);
+    } else {
+      google.script.run.withSuccessHandler(function (res) {
+        if (btnSave) { btnSave.disabled = false; btnSave.textContent = 'Save User'; }
+        if (!res.ok) { onError(res); return; }
+        closeModal('modal-user');
+        showToast('Account created');
+        loadAdminAccountsPage();
+      }).withFailureHandler(function (err) {
+        if (btnSave) { btnSave.disabled = false; btnSave.textContent = 'Save User'; }
+        onError(err);
+      }).adminAddUser(CURRENT_USER.email, data);
+    }
+  }
+  /* ===================== INIT ===================== */
+
+  /* ================= NOTIFICATIONS ================= */
+
+var CRM_NOTIFICATION_REQUEST = 0;
+var CRM_NOTIFICATION_SIG = '';
+var CRM_CALENDAR_REMINDER_CACHE = [];
+var CRM_CALENDAR_REMINDER_AUTO_SHOWN = Object.create(null);
+var CRM_CALENDAR_REMINDER_REQUEST = 0;
+
+function crmSetNotificationBadge_(count) {
+  count = Math.max(0, Number(count) || 0);
+  var badge = document.getElementById('crm-notification-badge'), btn = document.getElementById('crm-notification-button');
+  if (badge) { badge.hidden = !count; badge.textContent = count > 99 ? '99+' : String(count); }
+  if (btn) btn.setAttribute('aria-label', count ? 'Open notifications, ' + count + ' pending' : 'Open notifications');
+}
+
+// Only items the CRM can reliably track: live transfer requests awaiting my decision + leads needing follow-up.
+// Keyed, so nothing is counted twice; resolved/expired items drop out automatically.
+function crmNotificationItems_() {
+  var items = [], now = Date.now() + (TRANSFER_WATCH.offset || 0), seen = {};
+  (TRANSFER_WATCH.items || []).forEach(function (t) {
+    var k = 't:' + t.requestId;
+    if (t.expiresAtMs > now && !seen[k]) { seen[k] = 1; items.push({ kind: 'transfer', key: k, data: t }); }
+  });
+  (NEEDS_FOLLOWUP_LEADS_CACHE || []).slice().sort(function (a, b) {
+    return (Number(b.daysSinceFollowUp) || 0) - (Number(a.daysSinceFollowUp) || 0);
+  }).forEach(function (f) {
+    var k = 'f:' + f.leadId;
+    if (!seen[k]) { seen[k] = 1; items.push({ kind: 'followup', key: k, data: f }); }
+  });
+  (CRM_CALENDAR_REMINDER_CACHE || []).forEach(function (reminder) {
+    var k = 'c:' + reminder.id;
+    if (!seen[k]) { seen[k] = 1; items.push({ kind: 'calendarReminder', key: k, data: reminder }); }
+  });
+  return items;
+}
+
+function crmNotificationsChanged_() {
+  if (!CURRENT_USER) { crmSetNotificationBadge_(0); return; }
+  var items = crmNotificationItems_();
+  crmSetNotificationBadge_(items.length);
+  var sig = items.map(function (i) { return i.key; }).join('|');
+  if (sig === CRM_NOTIFICATION_SIG) return;
+  CRM_NOTIFICATION_SIG = sig;
+  var dialog = document.getElementById('crm-notifications');
+  if (dialog && dialog.open) crmRenderNotifications_(items);
+}
+
+// Poll reminders from the server; newly fired or still-pending reminders
+// open the notification dialog automatically once per note/reminder/session.
+function crmRefreshCalendarReminders_(showPopup) {
+  if (!CURRENT_USER || !CURRENT_USER.calendarToken) return;
+  var token = CURRENT_USER.calendarToken, session = SESSION_ID;
+  var request = ++CRM_CALENDAR_REMINDER_REQUEST;
+  crmRetryRun_().withSuccessHandler(function (res) {
+    if (request !== CRM_CALENDAR_REMINDER_REQUEST || session !== SESSION_ID || !CURRENT_USER || !res || !res.ok) return;
+    var received = Array.isArray(res.data) ? res.data : [], pendingPopup = [];
+    received.forEach(function (item) {
+      var key = String(item.id || '');
+      if (key && !CRM_CALENDAR_REMINDER_AUTO_SHOWN[key]) pendingPopup.push(item);
+    });
+    CRM_CALENDAR_REMINDER_CACHE = received;
+    crmNotificationsChanged_();
+    if (pendingPopup.length) {
+      var dialog = document.getElementById('crm-notifications');
+      crmRenderNotifications_(crmNotificationItems_());
+      var appVisible = document.getElementById('app-screen').classList.contains('active');
+      if (dialog && !dialog.open && appVisible) {
+        try { dialog.showModal(); }
+        catch (e) { if (typeof showToast === 'function') showToast('You have a calendar reminder. Open the notification bell to view it.'); }
+      }
+      pendingPopup.forEach(function (item) { CRM_CALENDAR_REMINDER_AUTO_SHOWN[String(item.id)] = true; });
+    }
+  }).withFailureHandler(function (err) {
+    try { console.warn('Calendar reminder refresh failed:', err && err.message || err); } catch (ignore) {}
+  }).getAgentCalendarReminderNotifications(token);
+}
+
+// Remove a lead from the follow-up list and recount (activity logged, lead transferred away).
+function crmDropFollowUp_(leadId) {
+  NEEDS_FOLLOWUP_LEADS_CACHE = (NEEDS_FOLLOWUP_LEADS_CACHE || []).filter(function (i) { return String(i.leadId) !== String(leadId); });
+  crmNotificationsChanged_();
+}
+
+// Returning to the tab: recount, refetching only if the data is stale.
+document.addEventListener('visibilitychange', function () {
+  if (document.hidden || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
+  crmRefreshCalendarReminders_(true);
+  if (LEADS_LOADED_AT && Date.now() - LEADS_LOADED_AT < 120000) { crmNotificationsChanged_(); return; }
+  if (typeof LEADS_REFRESHING !== 'undefined' && LEADS_REFRESHING) return;
+  var session = SESSION_ID;
+  fetchLeadsData_(false, function (r) {
+    if (session !== SESSION_ID || !CURRENT_USER) return;
+    applyLeadsPageData_(r);
+    if (document.getElementById('page-leads').classList.contains('active')) { populateLeadFilterOptions(); renderLeads(true); }
+    crmNotificationsChanged_();
+  }, function () {});
+});
+
+function crmRenderNotifications_(items) {
+  items = items || crmNotificationItems_();
+  var list = document.getElementById('crm-notification-list'); if (!list) return;
+  list.replaceChildren();
+  if (!items.length) {
+    var empty = document.createElement('p'); empty.className = 'crm-notification-empty';
+    empty.textContent = 'You’re all caught up. No pending transfer requests or follow-up reminders.';
+    list.appendChild(empty); return;
+  }
+  var transfers = items.filter(function (i) { return i.kind === 'transfer'; }).length;
+  var calendarCount = items.filter(function (i) { return i.kind === 'calendarReminder'; }).length;
+  var summary = document.createElement('p'); summary.className = 'crm-notification-summary';
+  var followupCount = items.filter(function (i) { return i.kind === 'followup'; }).length;
+  summary.textContent = [
+    transfers ? transfers + ' need' + (transfers === 1 ? 's' : '') + ' your decision' : '',
+    followupCount ? followupCount + ' follow-up' + (followupCount === 1 ? '' : 's') : '',
+    calendarCount ? calendarCount + ' calendar reminder' + (calendarCount === 1 ? '' : 's') : ''
+  ].filter(Boolean).join(' · ');
+  list.appendChild(summary);
+
+  items.forEach(function (item) {
+    var d = item.data, card = document.createElement('article');
+    var tag = document.createElement('span'), title = document.createElement('strong'), detail = document.createElement('p');
+    var btn = document.createElement('button'); btn.type = 'button'; btn.className = 'btn btn-outline';
+    tag.className = 'crm-notification-tag';
+    if (item.kind === 'transfer') {
+      card.className = 'crm-notification-item crm-notif-important';
+      tag.textContent = 'Action required';
+      title.textContent = (d.requesterName || d.fromAgent || 'An agent') + ' wants to transfer a lead to you';
+      var until = new Date(d.expiresAtMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      detail.textContent = [d.leadName || d.leadId, d.project, d.houseModel].filter(Boolean).join(' · ') + ' — respond by ' + until;
+      btn.className = 'btn btn-primary'; btn.textContent = 'Review & respond';
+      btn.onclick = function () {
+        var idx = Math.max(0, TRANSFER_WATCH.items.findIndex(function (t) { return t.requestId === d.requestId; }));
+        crmCloseNotifications();           // the modal dialog would otherwise sit above the popup
+        openTransferPopup_(idx);
+      };
+    } else if (item.kind === 'calendarReminder') {
+      card.className = 'crm-notification-item crm-notif-info crm-calendar-reminder-item';
+      tag.textContent = d.reminderType || 'Calendar reminder';
+      title.textContent = 'Your calendar note reminder';
+      detail.textContent = [d.date, d.time, d.text].filter(Boolean).join(' · ');
+
+      // Mark as done button (existing)
+      btn.className = 'btn btn-primary'; btn.textContent = 'Mark as done';
+      btn.onclick = function () { crmMarkCalendarReminderDone_(d.noteId, btn); };
+
+      // View Calendar button (new): closes the popup and opens the Calendar page
+      var viewBtn = document.createElement('button');
+      viewBtn.type = 'button';
+      viewBtn.className = 'btn btn-outline';
+      viewBtn.textContent = 'View Calendar';
+      viewBtn.onclick = function () {
+        crmCloseNotifications();
+        // Remember which day to open once the Calendar page loads.
+        window.CRM_PENDING_CALENDAR_DATE = d.date;
+        var calendarNav = document.querySelector('.nav-item[data-page="calendar"]');
+        if (calendarNav) calendarNav.click();
+      };
+
+      // Wrap both buttons so they sit side by side
+      var actions = document.createElement('div');
+      actions.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;';
+      actions.append(btn, viewBtn);
+      btn = actions;
+    } else {
+      card.className = 'crm-notification-item crm-notif-info';
+      tag.textContent = 'Follow-up';
+      title.textContent = 'Follow up with ' + (d.name || 'Lead');
+      detail.textContent = [d.temperature, d.stage, (Number(d.daysSinceFollowUp) || 0) + ' days since last follow-up',
+        isAdmin() && d.agent ? 'Agent: ' + d.agent : ''].filter(Boolean).join(' · ');
+      var lead = LEADS.filter(function (r) { return String(r.id) === String(d.leadId); })[0];
+      if (!lead) btn = null; else { btn.textContent = 'View lead'; btn.onclick = function () { crmCloseNotifications(); openDetailsModal(lead); }; }
+    }
+    card.append(tag, title, detail); if (btn) card.appendChild(btn);
+    list.appendChild(card);
+  });
+}
+
+function crmResetNotifications() {
+  CRM_NOTIFICATION_REQUEST++; CRM_NOTIFICATION_SIG = '';
+  CRM_CALENDAR_REMINDER_REQUEST++;
+  CRM_CALENDAR_REMINDER_CACHE = [];
+  CRM_CALENDAR_REMINDER_AUTO_SHOWN = Object.create(null);
+  var dialog = document.getElementById('crm-notifications');
+  if (dialog && dialog.open) dialog.close();
+  var list = document.getElementById('crm-notification-list'); if (list) list.replaceChildren();
+  crmSetNotificationBadge_(0);
+}
+
+function crmMarkCalendarReminderDone_(noteId, button) {
+  if (!CURRENT_USER || !CURRENT_USER.calendarToken || !noteId || (button && button.disabled)) return;
+  if (button) button.disabled = true;
+  google.script.run.withSuccessHandler(function (res) {
+    if (!res || !res.ok) {
+      if (button) button.disabled = false;
+      if (typeof showToast === 'function') showToast((res && res.error) || 'Unable to mark the reminder as done.', true);
+      return;
+    }
+    CRM_CALENDAR_REMINDER_CACHE = CRM_CALENDAR_REMINDER_CACHE.filter(function (item) { return String(item.noteId) !== String(noteId); });
+    crmNotificationsChanged_();
+    if (typeof showToast === 'function') showToast('Calendar reminder marked as done');
+    crmRefreshCalendarReminders_(false);
+  }).withFailureHandler(function (err) {
+    if (button) button.disabled = false;
+    if (typeof showToast === 'function') showToast((err && err.message) || 'Unable to mark the reminder as done.', true);
+  }).markAgentCalendarNoteDone(CURRENT_USER.calendarToken, noteId);
+}
+
+function crmOpenNotifications() {
+  if (!CURRENT_USER || !CURRENT_USER.calendarToken) return;
+  var dialog = document.getElementById('crm-notifications');
+  if (!dialog.open) dialog.showModal();
+  crmRefreshCalendarReminders_(false);
+  crmLoadNotifications(false);
+}
+
+function crmCloseNotifications() {
+  document.getElementById('crm-notifications').close();
+  CRM_NOTIFICATION_REQUEST++;
+}
+
+function crmLoadNotifications(force) {
+  if (!CURRENT_USER || !CURRENT_USER.calendarToken) return;
+  crmRefreshCalendarReminders_(false);
+  var status = document.getElementById('crm-notification-status');
+  CRM_NOTIFICATION_SIG = ''; crmNotificationsChanged_();      // render immediately from what's already loaded
+  if (!isAdmin() && typeof refreshPendingTransfers_ === 'function') refreshPendingTransfers_();
+  var stale = !LEADS_LOADED_AT || Date.now() - LEADS_LOADED_AT > 120000;
+  if (force !== true && !stale) { if (status) status.textContent = ''; return; }
+  var request = ++CRM_NOTIFICATION_REQUEST, session = SESSION_ID;
+  if (status) status.textContent = 'Updating…';
+  fetchLeadsData_(force === true, function (res) {
+    if (session !== SESSION_ID || !CURRENT_USER) return;
+    applyLeadsPageData_(res);
+    populateLeadFilterOptions();
+    if (document.getElementById('page-leads').classList.contains('active')) renderLeads(true);
+    crmNotificationsChanged_();
+    if (request === CRM_NOTIFICATION_REQUEST && status) status.textContent = 'Updated ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  }, function () {
+    if (request === CRM_NOTIFICATION_REQUEST && session === SESSION_ID && status) status.textContent = 'Unable to refresh. Showing the last loaded data.';
+  });
+}
+
+/* Close when clicking outside the popup. */
+document.getElementById('crm-notifications')
+  .addEventListener('click', function (event) {
+    if (event.target !== this) return;
+
+    var rect = this.getBoundingClientRect();
+
+    if (
+      event.clientX < rect.left ||
+      event.clientX > rect.right ||
+      event.clientY < rect.top ||
+      event.clientY > rect.bottom
+    ) {
+      crmCloseNotifications();
+    }
+  });
+
+/* Ignore pending responses after closing, including Escape. */
+document.getElementById('crm-notifications')
+  .addEventListener('close', function () {
+    CRM_NOTIFICATION_REQUEST++;
+  });
+
+if (!window.CRM_CALENDAR_REMINDER_POLL) {
+  window.CRM_CALENDAR_REMINDER_POLL = setInterval(function () {
+    if (CURRENT_USER && CURRENT_USER.calendarToken && !document.hidden) crmRefreshCalendarReminders_(true);
+  }, 60000);
+}
+
+try { setupInputTrappings_(); } catch (e) {}
+
+(function tryRestoreSession() {
+  try {
+    var raw = localStorage.getItem('innersparc_user');
+    if (!raw) return;
+    CURRENT_USER = JSON.parse(raw);
+    initializeApp();
+  } catch (error) {
+    console.error('Unable to restore the CRM session:', error);
+    logout();
+    showLoginError('Your saved session could not be loaded. Please sign in again.');
+  }
+})();
+</script>
