@@ -77,6 +77,7 @@ function runExactMirrorBatchLoad() {
     throw new Error('Set SUPABASE_URL and SUPABASE_SERVICE_KEY in Script Properties.');
   }
 
+  var schemaCols = mirrorFetchTableColumns_(url, key);
   var ssId = props.getProperty('AY_SOURCE_SPREADSHEET_ID') || MIRROR_DEFAULT_SPREADSHEET_ID_;
   var ss = SpreadsheetApp.openById(ssId);
   var summary = [];
@@ -93,11 +94,13 @@ function runExactMirrorBatchLoad() {
       return;
     }
 
+    var allowedCols = schemaCols[spec.name] || null;
     var values = sheet.getDataRange().getValues();
     var headers = values[0].map(function (h) { return String(h == null ? '' : h).trim(); });
     var fkMap = MIRROR_FK_PARENT_MAP_[spec.name] || {};
     var rows = [];
     var seenConflictKeys = {};
+    var skippedCols = {};
 
     for (var r = 1; r < values.length; r++) {
       var raw = values[r];
@@ -108,6 +111,10 @@ function runExactMirrorBatchLoad() {
       for (var c = 0; c < headers.length; c++) {
         var col = headers[c];
         if (!col) continue;
+        if (allowedCols && !allowedCols[col]) {
+          skippedCols[col] = true;
+          continue;
+        }
         var val = raw[c];
         if (val instanceof Date) {
           val = isNaN(val.getTime()) ? String(val) : val.toISOString();
@@ -157,11 +164,42 @@ function runExactMirrorBatchLoad() {
       loaded += batch.length;
     }
 
-    summary.push({ tab: spec.name, loaded: loaded, status: 'ok' });
+    var entry = { tab: spec.name, loaded: loaded, status: 'ok' };
+    var extra = Object.keys(skippedCols);
+    if (extra.length) entry.skippedExtraSheetCols = extra;
+    summary.push(entry);
   });
 
   Logger.log(JSON.stringify(summary, null, 2));
   return summary;
+}
+
+function mirrorFetchTableColumns_(baseUrl, serviceKey) {
+  var headers = {
+    apikey: serviceKey,
+    Accept: 'application/openapi+json'
+  };
+  if (serviceKey.indexOf('sb_secret_') !== 0) {
+    headers.Authorization = 'Bearer ' + serviceKey;
+  }
+  var res = UrlFetchApp.fetch(baseUrl + '/rest/v1/', {
+    method: 'get',
+    headers: headers,
+    muteHttpExceptions: true
+  });
+  if (res.getResponseCode() < 200 || res.getResponseCode() >= 300) {
+    return {};
+  }
+  var spec = JSON.parse(res.getContentText() || '{}');
+  var defs = spec.definitions || {};
+  var map = {};
+  Object.keys(defs).forEach(function (tableName) {
+    var props = (defs[tableName] && defs[tableName].properties) || {};
+    var colSet = {};
+    Object.keys(props).forEach(function (col) { colSet[col] = true; });
+    map[tableName] = colSet;
+  });
+  return map;
 }
 
 function mirrorUpsertBatch_(baseUrl, serviceKey, tableName, conflictCol, rows) {
