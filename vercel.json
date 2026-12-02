@@ -1,0 +1,10 @@
+{
+  "functions": {
+    "api/app.js": {
+      "includeFiles": "*.html"
+    }
+  },
+  "rewrites": [
+    { "source": "/", "destination": "/api/app" }
+  ]
+}
