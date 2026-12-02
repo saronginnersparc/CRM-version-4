@@ -122,14 +122,12 @@ async function getLookups() {
     getAgents(),
     sbSelectAll('Project Models', 'select=project,houseModel')
   ]);
-  const projectModels = {};
-  modelRows.forEach(r => {
-    const p = String(r.project || '').trim();
-    const m = String(r.houseModel || '').trim();
-    if (!p) return;
-    if (!projectModels[p]) projectModels[p] = [];
-    if (m && !projectModels[p].includes(m)) projectModels[p].push(m);
-  });
+  const projectModels = modelRows
+    .map(r => ({
+      project: String(r.project || '').trim(),
+      houseModel: String(r.houseModel || '').trim()
+    }))
+    .filter(pm => pm.project);
   return {
     ok: true,
     data: {
