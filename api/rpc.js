@@ -2943,7 +2943,203 @@ async function getMessengerSharedVideo(token, id, conversation, url) {
   }
 }
 
+// ---------- Agents Directory & Admin Accounts (parity with Main Lead Center Code.js) ----------
+async function getAllAgents() {
+  try {
+    const rows = await sbSelectAll('Agents', 'select=*&order=_sheet_row.asc');
+    return { ok: true, data: rows };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function adminAddAgent(adminEmail, data) {
+  try {
+    await requireActiveAdmin(adminEmail);
+    if (!data || !data.name) return { ok: false, error: 'Agent name is required.' };
+    const name = String(data.name).trim();
+    const role = String(data.role || 'Sales Agent').trim();
+    const team = String(data.team || 'Blazing SPARCS - Inhouse').trim();
+    const email = String(data.email || '').trim().toLowerCase();
+    const contact = String(data.contact || '').trim();
+    const status = String(data.status || 'Active - New').trim();
+    const birthDate = data.birthDate ? String(data.birthDate).trim() : '';
+    const dateJoined = data.dateJoined ? String(data.dateJoined).trim() : new Date().toISOString().split('T')[0];
+
+    const existing = await sbSelectAll('Agents', 'select=name');
+    if (existing.some(r => String(r.name || '').trim().toLowerCase() === name.toLowerCase())) {
+      return { ok: false, error: `An agent with name "${name}" already exists.` };
+    }
+
+    const row = { _sheet_row: Date.now(), name, role, team, email, contact, birthDate, dateJoined, status };
+    await sbFetch('Agents', { method: 'POST', body: [row] });
+    invalidateMemo('lookups:');
+    return { ok: true, data: { name, role, team, email, contact, birthDate, dateJoined, status } };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function getAllUsers(adminEmail) {
+  try {
+    await requireActiveAdmin(adminEmail);
+    const [admins, agents] = await Promise.all([
+      sbSelectAll('Admin_Accounts', 'select=id,name,email,username,phone,status,createdAt,_sheet_row&order=_sheet_row.asc'),
+      sbSelectAll('Agent_Accounts', 'select=id,name,email,username,phone,status,createdAt,_sheet_row&order=_sheet_row.asc')
+    ]);
+    const combined = admins.map(a => Object.assign({}, a, { role: 'Admin' }))
+      .concat(agents.map(a => Object.assign({}, a, { role: 'Agent' })));
+    combined.reverse();
+    return { ok: true, data: combined };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function adminAddUser(adminEmail, data) {
+  try {
+    await requireActiveAdmin(adminEmail);
+    if (!data || !data.name || !data.pin) return { ok: false, error: 'Name and PIN are required.' };
+
+    const role = String(data.role || 'Agent').trim().toLowerCase() === 'admin' ? 'Admin' : 'Agent';
+    const targetTable = role === 'Admin' ? 'Admin_Accounts' : 'Agent_Accounts';
+    const [admins, agents] = await Promise.all([
+      sbSelectAll('Admin_Accounts', 'select=email,name'),
+      sbSelectAll('Agent_Accounts', 'select=email,name')
+    ]);
+    const all = admins.concat(agents);
+    const emailLower = String(data.email || '').trim().toLowerCase();
+    const nameLower = String(data.name || '').trim().toLowerCase();
+
+    if (emailLower && all.some(u => String(u.email || '').trim().toLowerCase() === emailLower)) {
+      return { ok: false, error: 'A user with that email already exists.' };
+    }
+    if (all.some(u => String(u.name || '').trim().toLowerCase() === nameLower)) {
+      return { ok: false, error: 'A user with that name already exists.' };
+    }
+
+    const prefix = role === 'Admin' ? 'AD' : 'AG';
+    const id = prefix + Date.now();
+    const row = {
+      _sheet_row: Date.now(),
+      id,
+      name: String(data.name || '').trim(),
+      email: String(data.email || '').trim(),
+      username: String(data.username || '').trim(),
+      phone: String(data.phone || '').trim(),
+      pin: String(data.pin),
+      role,
+      status: String(data.status || 'active'),
+      createdAt: new Date().toISOString().split('T')[0]
+    };
+    await sbFetch(targetTable, { method: 'POST', body: [row] });
+    invalidateMemo('acct:');
+    invalidateMemo('lookups:');
+    return { ok: true, id };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function adminUpdateUser(adminEmail, id, data) {
+  try {
+    await requireActiveAdmin(adminEmail);
+    const [admins, agents] = await Promise.all([
+      sbSelectAll('Admin_Accounts', 'select=*'),
+      sbSelectAll('Agent_Accounts', 'select=*')
+    ]);
+    let found = admins.find(u => String(u.id) === String(id));
+    let currentRole = found ? 'Admin' : null;
+    if (!found) {
+      found = agents.find(u => String(u.id) === String(id));
+      currentRole = found ? 'Agent' : null;
+    }
+    if (!found) return { ok: false, error: 'User not found.' };
+
+    const activeAdminCount = admins.filter(a => String(a.status || 'active').trim().toLowerCase() === 'active').length;
+    const currentEmail = String(found.email || '').trim().toLowerCase();
+    const isSelf = currentEmail === String(adminEmail || '').trim().toLowerCase();
+    const input = data || {};
+    const newRole = input.role ? (String(input.role).trim().toLowerCase() === 'admin' ? 'Admin' : 'Agent') : currentRole;
+    const newStatus = (input.status !== undefined && input.status !== '') ? String(input.status) : String(found.status || 'active');
+
+    if (isSelf && ((currentRole === 'Admin' && newRole !== 'Admin') || (currentRole === 'Admin' && newStatus.toLowerCase() !== 'active')) && activeAdminCount <= 1) {
+      return { ok: false, error: 'You are the only active admin — cannot remove your own admin access.' };
+    }
+
+    const updated = {
+      name: (input.name !== undefined && input.name !== '') ? String(input.name).trim() : found.name,
+      email: (input.email !== undefined && input.email !== '') ? String(input.email).trim() : found.email,
+      username: input.username !== undefined ? String(input.username).trim() : (found.username || ''),
+      phone: (input.phone !== undefined && input.phone !== '') ? String(input.phone).trim() : found.phone,
+      status: newStatus,
+      role: newRole,
+      db_updated_at: new Date().toISOString()
+    };
+    if (input.pin) updated.pin = String(input.pin);
+
+    const currentTable = currentRole === 'Admin' ? 'Admin_Accounts' : 'Agent_Accounts';
+    if (newRole === currentRole) {
+      await sbFetch(`${currentTable}?id=eq.${encodeURIComponent(String(id))}`, { method: 'PATCH', body: updated });
+    } else {
+      const destTable = newRole === 'Admin' ? 'Admin_Accounts' : 'Agent_Accounts';
+      const moved = Object.assign({
+        _sheet_row: Date.now(),
+        id: found.id,
+        pin: updated.pin || found.pin,
+        createdAt: found.createdAt || new Date().toISOString().split('T')[0]
+      }, updated);
+      await sbFetch(destTable, { method: 'POST', body: [moved] });
+      await sbFetch(`${currentTable}?id=eq.${encodeURIComponent(String(id))}`, { method: 'DELETE' });
+    }
+
+    invalidateMemo('acct:');
+    invalidateMemo('lookups:');
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function adminDeleteUser(adminEmail, id) {
+  try {
+    await requireActiveAdmin(adminEmail);
+    const [admins, agents] = await Promise.all([
+      sbSelectAll('Admin_Accounts', 'select=id,email,status'),
+      sbSelectAll('Agent_Accounts', 'select=id,email,status')
+    ]);
+    let found = admins.find(u => String(u.id) === String(id));
+    let role = found ? 'Admin' : null;
+    if (!found) {
+      found = agents.find(u => String(u.id) === String(id));
+      role = found ? 'Agent' : null;
+    }
+    if (!found) return { ok: false, error: 'User not found.' };
+
+    const activeAdminCount = admins.filter(a => String(a.status || 'active').trim().toLowerCase() === 'active').length;
+    const isSelf = String(found.email || '').trim().toLowerCase() === String(adminEmail || '').trim().toLowerCase();
+    if (role === 'Admin' && activeAdminCount <= 1) {
+      return { ok: false, error: 'Cannot delete the only active admin account.' };
+    }
+    if (isSelf) return { ok: false, error: 'You cannot delete your own account while logged in.' };
+
+    const table = role === 'Admin' ? 'Admin_Accounts' : 'Agent_Accounts';
+    await sbFetch(`${table}?id=eq.${encodeURIComponent(String(id))}`, { method: 'DELETE' });
+    invalidateMemo('acct:');
+    invalidateMemo('lookups:');
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
 const HANDLERS = {
+  getAllAgents,
+  adminAddAgent,
+  getAllUsers,
+  adminAddUser,
+  adminUpdateUser,
+  adminDeleteUser,
   getMessengerWorkspace,
   getMessengerRevision,
   getMessengerConversations,
