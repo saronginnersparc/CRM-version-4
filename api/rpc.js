@@ -964,10 +964,14 @@ async function callBuyerPortalWebApp(action, payload) {
     return JSON.parse(text);
   } catch (e) {
     const titleMatch = text.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    const snippet = (titleMatch ? titleMatch[1] : text.replace(/<[^>]+>/g, ' '))
+    const title = titleMatch ? titleMatch[1].replace(/\s+/g, ' ').trim() : '';
+    const bodyText = text
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
       .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 120);
+      .trim();
+    const snippet = (title && title.toLowerCase() !== 'error' ? `${title}: ${bodyText}` : bodyText || title).slice(0, 180);
     return {
       ok: false,
       error: `Buyer Portal Web App returned non-JSON response (${res.status})${snippet ? ': ' + snippet : '.'}`
