@@ -117,10 +117,59 @@ async function getAgents() {
   return { ok: true, data: active };
 }
 
+function parseTcpNumber(v) {
+  if (typeof v === 'number') return isFinite(v) && v > 0 ? v : null;
+  const s = String(v == null ? '' : v).trim().toLowerCase().replace(/₱|,|\s|php/g, '');
+  const m = s.match(/^([0-9]*\.?[0-9]+)(m|k)?$/);
+  if (!m) return null;
+  let n = parseFloat(m[1]);
+  if (m[2] === 'm') n *= 1e6;
+  else if (m[2] === 'k') n *= 1e3;
+  return n > 0 ? n : null;
+}
+
+async function fetchProjectTcpRanges() {
+  const sheetId = String(process.env.PROJECTS_SPREADSHEET_ID || '1AH9T6_yPCBSzziHhNb8isGWpjgqoVSBPn8P1Hr3R6dI').trim();
+  const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=out:json&headers=1&gid=0`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Projects sheet HTTP ${res.status}`);
+  const text = await res.text();
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end < 0) throw new Error('Unexpected Projects sheet response');
+  const json = JSON.parse(text.slice(start, end + 1));
+  if (json.status !== 'ok' || !json.table) throw new Error('Projects sheet query failed');
+
+  const cols = (json.table.cols || []).map(c => String(c.label || c.id || '').trim());
+  const iProj = cols.findIndex(c => /project|development/i.test(c));
+  const iMin = cols.findIndex(c => /min.*tcp|tcp.*min|\bmin\b/i.test(c));
+  const iMax = cols.findIndex(c => /max.*tcp|tcp.*max|\bmax\b/i.test(c));
+  if (iProj < 0) return [];
+
+  const byKey = {};
+  const order = [];
+  (json.table.rows || []).forEach(r => {
+    const cells = r.c || [];
+    const name = cells[iProj] && cells[iProj].v != null ? String(cells[iProj].v).trim() : '';
+    if (!name) return;
+    const key = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (!byKey[key]) {
+      byKey[key] = { project: name, min: null, max: null };
+      order.push(key);
+    }
+    const minVal = iMin >= 0 && cells[iMin] ? parseTcpNumber(cells[iMin].v) : null;
+    const maxVal = iMax >= 0 && cells[iMax] ? parseTcpNumber(cells[iMax].v) : null;
+    if (minVal !== null && (byKey[key].min === null || minVal < byKey[key].min)) byKey[key].min = minVal;
+    if (maxVal !== null && (byKey[key].max === null || maxVal > byKey[key].max)) byKey[key].max = maxVal;
+  });
+  return order.map(k => byKey[k]);
+}
+
 async function getLookups() {
-  const [agentsRes, modelRows] = await Promise.all([
+  const [agentsRes, modelRows, projectTcpRes] = await Promise.all([
     getAgents(),
-    sbSelectAll('Project Models', 'select=project,houseModel')
+    sbSelectAll('Project Models', 'select=project,houseModel'),
+    fetchProjectTcpRanges().then(data => ({ ok: true, data })).catch(() => ({ ok: false, data: [] }))
   ]);
   const projectModels = modelRows
     .map(r => ({
@@ -133,8 +182,8 @@ async function getLookups() {
     data: {
       agents: agentsRes.data,
       projectModels,
-      projectTcp: [],
-      projectTcpOk: true
+      projectTcp: projectTcpRes.data,
+      projectTcpOk: projectTcpRes.ok
     }
   };
 }
