@@ -1439,26 +1439,48 @@ async function getPostWorkspace(token) {
   const admin = session.role === 'admin';
   const [postRows, admins, agents, allPages] = await Promise.all([
     sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.desc'),
-    sbSelectAll('Admin_Accounts', 'select=email,name'),
-    sbSelectAll('Agent_Accounts', 'select=email,name,status'),
+    getCachedAdminAccounts(),
+    getCachedAgentsAccounts(),
     loadAllFacebookPages()
   ]);
 
   const nameByEmail = {};
-  agents.forEach(a => { nameByEmail[String(a.email || '').trim().toLowerCase()] = String(a.name || '').trim(); });
-  admins.forEach(a => { nameByEmail[String(a.email || '').trim().toLowerCase()] = String(a.name || '').trim(); });
+  const roleByEmail = {};
+  agents.forEach(a => {
+    const em = String(a.email || '').trim().toLowerCase();
+    if (!em) return;
+    nameByEmail[em] = String(a.name || '').trim();
+    roleByEmail[em] = 'Agent';
+  });
+  admins.forEach(a => {
+    const em = String(a.email || '').trim().toLowerCase();
+    if (!em) return;
+    nameByEmail[em] = String(a.name || '').trim();
+    roleByEmail[em] = 'Admin';
+  });
 
   const history = [];
   postRows.forEach(r => {
     try {
       let job = r.submission;
+      if (job == null || (typeof job === 'string' && !job.trim())) return;
       for (let d = 0; d < 3 && typeof job === 'string'; d++) {
-        job = JSON.parse(job || '{}');
+        job = JSON.parse(job);
       }
-      if (!job || typeof job !== 'object' || Array.isArray(job) || job.archivedAt || job.__type === 'facebook-page-config') return;
+      if (!job || typeof job !== 'object' || Array.isArray(job) || job.archivedAt || job.__type) return;
+      const hasJobData = Boolean(
+        job.key ||
+        job.email ||
+        job.createdAt ||
+        job.message ||
+        (Array.isArray(job.results) && job.results.length > 0)
+      );
+      if (!hasJobData) return;
+
       const jobEmail = String(job.email || '').trim().toLowerCase();
       if (admin || jobEmail === session.email) {
         job.publisherName = job.publisherName || nameByEmail[jobEmail] || job.email || 'Unknown account';
+        job.publisherRole = job.publisherRole || roleByEmail[jobEmail] || '';
         if (!Array.isArray(job.results)) job.results = [];
         history.push(job);
       }
