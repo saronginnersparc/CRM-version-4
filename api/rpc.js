@@ -3696,12 +3696,136 @@ async function inboxAuthorizedRecord(token, page, conversationId, user) {
   return { customer, lead };
 }
 
+const DEFAULT_MESSENGER_TAGS = [
+  { name: 'Inquiry', color: '#2563eb' },
+  { name: 'Follow Up', color: '#d97706' },
+  { name: 'Urgent', color: '#dc2626' },
+  { name: 'Site Tripping', color: '#059669' },
+  { name: 'Reserved', color: '#7c3aed' }
+];
+
+function parseLeadTagsFromNotes(notes) {
+  const m = String(notes || '').match(/(?:^|\n)Messenger Tags:\s*(\[[^\n]*\])(?:\r?\n|$)/);
+  if (!m) return [];
+  try {
+    const arr = JSON.parse(m[1]);
+    if (!Array.isArray(arr)) return [];
+    const seen = new Set();
+    return arr.map(t => String(t || '').trim()).filter(t => t && !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase()));
+  } catch (ignore) {
+    return [];
+  }
+}
+
+function writeLeadTagsToNotes(notes, tags) {
+  const clean = [];
+  const seen = new Set();
+  (Array.isArray(tags) ? tags : []).forEach(t => {
+    const s = String(t || '').trim().slice(0, 32);
+    if (s && !seen.has(s.toLowerCase())) {
+      seen.add(s.toLowerCase());
+      clean.push(s);
+    }
+  });
+  const lines = String(notes || '').split(/\r?\n/).filter(l => !/^Messenger Tags:\s*/.test(l));
+  if (clean.length) lines.push(`Messenger Tags: ${JSON.stringify(clean)}`);
+  return lines.join('\n').trim();
+}
+
+async function loadMessengerTagDefinitions_() {
+  try {
+    const rows = await sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.desc');
+    for (let i = 0; i < rows.length; i++) {
+      const cfg = parsePostJsonCell(rows[i].submission);
+      if (cfg && cfg.__type === 'messenger-tag-definitions' && Array.isArray(cfg.tags)) {
+        return { tags: cfg.tags, _sheet_row: rows[i]._sheet_row };
+      }
+    }
+  } catch (ignore) {}
+  return { tags: DEFAULT_MESSENGER_TAGS.slice(), _sheet_row: null };
+}
+
+async function getMessengerTags(token) {
+  try {
+    await inboxVerifyUser(token);
+    const { tags } = await loadMessengerTagDefinitions_();
+    return { ok: true, tags };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function saveMessengerTagDefinition(token, actionOrTag, maybeTag) {
+  try {
+    await inboxVerifyUser(token);
+    const isRemove = actionOrTag === 'remove' || (actionOrTag && actionOrTag.remove === true);
+    const input = typeof actionOrTag === 'string' ? (maybeTag || {}) : (actionOrTag || {});
+    const name = String(input.name || maybeTag || '').trim().slice(0, 32);
+    if (!name) throw new Error('Tag name is required.');
+    const rawColor = String(input.color || '#2563eb').trim();
+    const color = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor : '#2563eb';
+
+    const current = await loadMessengerTagDefinitions_();
+    let tags = (current.tags || []).slice();
+    const key = name.toLowerCase();
+    const idx = tags.findIndex(t => String((t && t.name) || '').trim().toLowerCase() === key);
+
+    if (isRemove) {
+      tags = tags.filter((_, i) => i !== idx);
+    } else if (idx >= 0) {
+      tags[idx] = { name, color };
+    } else {
+      if (tags.length >= 30) throw new Error('Maximum of 30 custom tags reached.');
+      tags.push({ name, color });
+    }
+
+    const payload = {
+      __type: 'messenger-tag-definitions',
+      archivedAt: '__config__',
+      tags,
+      updatedAt: new Date().toISOString()
+    };
+    if (current._sheet_row) {
+      await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(current._sheet_row))}`, {
+        method: 'PATCH',
+        body: { submission: JSON.stringify(payload), db_updated_at: payload.updatedAt }
+      });
+    } else {
+      await sbFetch('Facebook_Post_Log', {
+        method: 'POST',
+        body: [{ _sheet_row: Date.now(), submission: JSON.stringify(payload) }]
+      });
+    }
+    return { ok: true, tags };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function setConversationTags(token, id, conversation, tags) {
+  try {
+    const { user, page } = await inboxGetPageForUser(token, id);
+    const record = await inboxAuthorizedRecord(token, page, conversation, user);
+    const nextNotes = writeLeadTagsToNotes(record.lead.notes, tags);
+    const cleanTags = parseLeadTagsFromNotes(nextNotes);
+    await sbFetch(`GMerged_Leads?id=eq.${encodeURIComponent(record.lead.id)}`, {
+      method: 'PATCH',
+      body: { notes: nextNotes, db_updated_at: new Date().toISOString() }
+    });
+    const updatedLead = Object.assign({}, record.lead, { notes: nextNotes });
+    return { ok: true, tags: cleanTags, lead: await inboxLeadPayload(user, updatedLead) };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
 async function inboxLeadPayload(user, lead) {
   return {
     id: lead.id,
     agent: lead.agent || '',
     automatic: true,
     canEdit: await inboxCanEditLead(user, lead),
+    tags: parseLeadTagsFromNotes(lead.notes),
     data: lead
   };
 }
@@ -3735,6 +3859,18 @@ async function getMessengerConversations(token, id, cursor) {
     const cursorParam = cur ? `&after=${encodeURIComponent(cur)}` : '';
     const fields = 'id,participants,updated_time,snippet,messages.limit(100){from,created_time}';
     const body = await inboxGraph(page, `${page.id}/conversations?platform=messenger&limit=25&fields=${encodeURIComponent(fields)}${cursorParam}`);
+    const prefix = `messenger-import:messenger-${page.id}-`;
+    const leadRows = await sbSelectAll(
+      'GMerged_Leads',
+      `select=createRequestId,notes&createRequestId=like.${encodeURIComponent(prefix + '%')}`
+    ).catch(() => []);
+    const tagsByCustomerId = {};
+    leadRows.forEach(r => {
+      const req = String(r.createRequestId || '');
+      if (req.startsWith(prefix)) {
+        tagsByCustomerId[req.slice(prefix.length)] = parseLeadTagsFromNotes(r.notes);
+      }
+    });
     const now = Date.now();
     const items = (body.data || [])
       .filter(c => {
@@ -3748,7 +3884,10 @@ async function getMessengerConversations(token, id, cursor) {
           const n = Date.parse(m.created_time);
           return m.from && String(m.from.id) === String(customer.id) && n <= now && n > t ? n : t;
         }, 0);
-        const out = Object.assign({}, c, { lastCustomerAt });
+        const out = Object.assign({}, c, {
+          lastCustomerAt,
+          tags: tagsByCustomerId[String(customer.id)] || []
+        });
         delete out.messages;
         return out;
       });
@@ -4561,6 +4700,9 @@ const HANDLERS = {
   getMessengerRevision,
   getMessengerConversations,
   importMessengerPageLeads,
+  getMessengerTags,
+  saveMessengerTagDefinition,
+  setConversationTags,
   getMessengerMessages,
   getMessengerLeadOptions,
   getMessengerCustomerProfile,
