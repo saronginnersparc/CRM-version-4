@@ -12053,6 +12053,15 @@ function handleBuyerPortalBridgePost_(e) {
       return bridgeJsonOutput_(Object.assign({ ok: Boolean(dpTerm && dpTerm.success) }, dpTerm || {}));
     }
 
+    if (action === 'transferToSpreadsheetDatabase') {
+      return bridgeJsonOutput_(transferToSpreadsheetDatabase(
+        payload.adminEmail,
+        payload.retentionMode,
+        payload.customValue,
+        payload.backupSpreadsheetId
+      ));
+    }
+
     return bridgeJsonOutput_({ ok: false, error: 'Unknown bridge action: ' + action });
   } catch (err) {
     return bridgeJsonOutput_({ ok: false, error: String(err && err.message ? err.message : err) });

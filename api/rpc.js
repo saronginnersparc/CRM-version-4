@@ -2271,33 +2271,44 @@ async function previewDatabaseArchive(adminEmail, retentionMode, customValue) {
   const tableMap = {};
   ((stats && stats.tables) || []).forEach(t => { tableMap[t.table_name] = t; });
 
-  const tables = [];
-  let totalEligible = 0;
-  let estimatedFreedMb = 0;
-
-  for (const spec of DB_ARCHIVABLE_TABLES) {
+  const tables = await Promise.all(DB_ARCHIVABLE_TABLES.map(async spec => {
     const cols = Array.from(new Set([spec.pk, ...spec.dateCols]));
     const rows = await sbSelectAll(spec.name, `select=${cols.map(encodeURIComponent).join(',')}`);
     let eligible = 0;
+    let minMs = Infinity;
+    let maxMs = -Infinity;
     rows.forEach(r => {
       const d = dbPickDate(r, spec.dateCols);
-      if (d && d.getTime() < cutoffMs) eligible++;
+      if (d && d.getTime() < cutoffMs) {
+        eligible++;
+        const ms = d.getTime();
+        if (ms < minMs) minMs = ms;
+        if (ms > maxMs) maxMs = ms;
+      }
     });
     const st = tableMap[spec.name] || { row_count: rows.length, size_mb: 0 };
     const denom = Math.max(rows.length, Number(st.row_count) || 0, 1);
     const estMb = Number(((eligible / denom) * (Number(st.size_mb) || 0)).toFixed(3));
-    totalEligible += eligible;
-    estimatedFreedMb += estMb;
-    tables.push({
+    return {
       tableName: spec.name,
       totalRows: rows.length,
       eligibleRows: eligible,
-      estimatedFreedMb: estMb
-    });
-  }
+      estimatedFreedMb: estMb,
+      oldestDate: isFinite(minMs) ? new Date(minMs).toISOString().slice(0, 10) : '',
+      newestDate: isFinite(maxMs) ? new Date(maxMs).toISOString().slice(0, 10) : ''
+    };
+  }));
+
+  let totalEligible = 0;
+  let estimatedFreedMb = 0;
+  tables.forEach(t => {
+    totalEligible += t.eligibleRows;
+    estimatedFreedMb += t.estimatedFreedMb;
+  });
 
   return {
     ok: true,
+    previewOnly: true,
     cutoffIso: cutoff.toISOString(),
     totalEligible,
     estimatedFreedMb: Number(estimatedFreedMb.toFixed(2)),
@@ -2305,12 +2316,19 @@ async function previewDatabaseArchive(adminEmail, retentionMode, customValue) {
   };
 }
 
-async function transferToSpreadsheetDatabase(adminEmail) {
+async function transferToSpreadsheetDatabase(adminEmail, retentionMode, customValue) {
   await requireActiveAdmin(adminEmail);
-  return {
-    ok: false,
-    error: 'Direct Google Sheet writes run from the Apps Script copy project (19GjTvNBBY4xYpOMLWbuSBjKIletUpMjjCOiWj8VNd7cbtl8y23wkPMju). Storage stats and archive preview are live here on Vercel.'
-  };
+  const sheetId = String(
+    process.env.BACKUP_SPREADSHEET_ID ||
+    process.env.AY_SOURCE_SPREADSHEET_ID ||
+    '1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc'
+  ).trim();
+  return callBuyerPortalWebApp('transferToSpreadsheetDatabase', {
+    adminEmail: String(adminEmail || ''),
+    retentionMode,
+    customValue,
+    backupSpreadsheetId: sheetId
+  });
 }
 
 // ---------- Aftersales steps + Downpayment (parity with Main Lead Center Code.js) ----------

@@ -126,14 +126,19 @@
           return;
         }
         var rowsHtml = (res.tables || []).filter(function (t) { return t.eligibleRows > 0; }).map(function (t) {
+          var rangeStr = (t.oldestDate && t.newestDate)
+            ? (t.oldestDate === t.newestDate ? t.oldestDate : (t.oldestDate + ' → ' + t.newestDate))
+            : '—';
           return '<tr><td><code>' + dbEsc_(t.tableName) + '</code></td>' +
             '<td style="text-align:right;">' + t.eligibleRows.toLocaleString() + ' / ' + t.totalRows.toLocaleString() + '</td>' +
+            '<td style="text-align:right;">' + dbEsc_(rangeStr) + '</td>' +
             '<td style="text-align:right;">~' + t.estimatedFreedMb.toFixed(2) + ' MB</td></tr>';
         }).join('');
         box.innerHTML = '<div style="padding:12px;border:1px solid #e2e8f0;border-radius:10px;background:#f8fafc;">' +
-          '<div style="font-weight:700;font-size:13.5px;margin-bottom:8px;">Cutoff: ' + dbEsc_(res.cutoffIso.slice(0, 10)) +
+          '<div style="font-weight:700;font-size:13.5px;margin-bottom:4px;">Cutoff Date: ' + dbEsc_(res.cutoffIso.slice(0, 10)) +
           ' — Eligible: ' + res.totalEligible.toLocaleString() + ' rows (~' + res.estimatedFreedMb.toFixed(2) + ' MB)</div>' +
-          (rowsHtml ? '<table class="crm-table" style="width:100%;"><thead><tr><th>Table</th><th style="text-align:right;">Eligible / Total</th><th style="text-align:right;">Est. Freed</th></tr></thead><tbody>' + rowsHtml + '</tbody></table>' : '<div style="font-size:13px;color:var(--text-muted);">No records older than this cutoff.</div>') +
+          '<div style="font-size:12px;color:var(--text-muted);margin-bottom:8px;">Preview only — no records have been transferred or deleted from Supabase yet.</div>' +
+          (rowsHtml ? '<table class="crm-table" style="width:100%;"><thead><tr><th>Table</th><th style="text-align:right;">Eligible / Total</th><th style="text-align:right;">Eligible Dates</th><th style="text-align:right;">Est. Freed</th></tr></thead><tbody>' + rowsHtml + '</tbody></table>' : '<div style="font-size:13px;color:var(--text-muted);">No records older than this cutoff.</div>') +
         '</div>';
       })
       .withFailureHandler(function (err) {
