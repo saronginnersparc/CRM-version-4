@@ -12073,6 +12073,26 @@ function handleBuyerPortalBridgePost_(e) {
       ));
     }
 
+    if (action === 'sendBridgeEmailBatch') {
+      var msgs = Array.isArray(payload.messages) ? payload.messages : [];
+      var replyTo = String(payload.replyTo || '').trim();
+      var sendResults = [];
+      for (var mi = 0; mi < msgs.length; mi++) {
+        var m = msgs[mi] || {};
+        try {
+          if (typeof ec_sendUtf8_ === 'function') {
+            ec_sendUtf8_(m.to, m.subject, m.plain || '', m.html || '', replyTo);
+          } else {
+            MailApp.sendEmail({ to: m.to, subject: m.subject, body: m.plain || '', htmlBody: m.html || '', replyTo: replyTo || undefined });
+          }
+          sendResults.push({ to: m.to, ok: true });
+        } catch (sendErr) {
+          sendResults.push({ to: m.to, ok: false, error: String(sendErr && sendErr.message ? sendErr.message : sendErr) });
+        }
+      }
+      return bridgeJsonOutput_({ ok: true, results: sendResults });
+    }
+
     return bridgeJsonOutput_({ ok: false, error: 'Unknown bridge action: ' + action });
   } catch (err) {
     return bridgeJsonOutput_({ ok: false, error: String(err && err.message ? err.message : err) });

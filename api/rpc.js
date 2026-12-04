@@ -1377,6 +1377,444 @@ async function ec_getCampaign(userEmail, campaignId) {
   return { ok: true, campaign: ecMapCampaignRow(row, true) };
 }
 
+async function ecRequireActor(userEmail) {
+  const emailLower = String(userEmail || '').trim().toLowerCase();
+  if (!emailLower) throw new Error('Not authorized.');
+  const [admins, agents] = await Promise.all([getCachedAdminAccounts(), getCachedAgentsAccounts()]);
+  const isAdmin = admins.some(a => String(a.email || '').trim().toLowerCase() === emailLower && String(a.status || 'active').trim().toLowerCase() === 'active');
+  if (isAdmin) return { email: emailLower, isAdmin: true };
+  const isAgent = agents.some(a => String(a.email || '').trim().toLowerCase() === emailLower && String(a.status || 'active').trim().toLowerCase() === 'active');
+  if (isAgent) return { email: emailLower, isAdmin: false };
+  throw new Error('Not authorized.');
+}
+
+async function ecAllAccounts(keepBoth) {
+  const [admins, agents] = await Promise.all([getCachedAdminAccounts(), getCachedAgentsAccounts()]);
+  const out = [];
+  const seen = new Set();
+  [[admins, 'Admin'], [agents, 'Agent']].forEach(([rows, role]) => {
+    rows.forEach(r => {
+      const email = String(r.email || '').trim().toLowerCase();
+      if (!email || !email.includes('@')) return;
+      if (String(r.status || 'active').trim().toLowerCase() !== 'active') return;
+      const key = keepBoth ? `${email}|${role.toLowerCase()}` : email;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({ email, name: String(r.name || email).trim(), role });
+    });
+  });
+  return out;
+}
+
+async function ecBuyerContacts(email, isAdmin) {
+  const leads = await getLeadsForRole(email, isAdmin);
+  const contacts = new Map();
+  const add = (address, name) => {
+    const addr = String(address || '').trim().toLowerCase();
+    if (!/^[^\s@;,]+@[^\s@;,]+\.[^\s@;,]+$/.test(addr)) return;
+    const label = String(name || '').trim();
+    if (!contacts.has(addr) || (label && contacts.get(addr).name === addr)) {
+      contacts.set(addr, { email: addr, name: label || addr, role: 'Buyer / Client' });
+    }
+  };
+  leads.forEach(l => add(l.email, l.name));
+  const threads = await sbSelectAll('Client Email Threads', 'select=Lead ID,Lead Name,Client Email,Agent Email').catch(() => []);
+  const emailLower = String(email || '').trim().toLowerCase();
+  threads.forEach(row => {
+    const leadId = String(row['Lead ID'] || '').trim();
+    if (!leadId || leadId.startsWith('CMP-')) return;
+    if (isAdmin || String(row['Agent Email'] || '').trim().toLowerCase() === emailLower) {
+      add(row['Client Email'], row['Lead Name']);
+    }
+  });
+  return Array.from(contacts.values()).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+async function ecLandingContacts(email, isAdmin, selectedMap) {
+  const agent = isAdmin ? '' : await getAgentNameByEmail(email);
+  if (!isAdmin && !agent) return [];
+  const rows = await sbSelectAll('Landing_Page_Leads', 'select=*').catch(() => []);
+  const out = [];
+  rows.forEach(r => {
+    const owners = String(r.agent || '').split(',').map(s => s.trim().toLowerCase());
+    if (!isAdmin && !owners.includes(agent)) return;
+    const addr = String(r.email || '').trim().toLowerCase();
+    if (!/^[^\s@;,<>]+@[^\s@;,<>]+\.[^\s@;,<>]+$/.test(addr)) return;
+    const id = String(r.id || '');
+    if (selectedMap && !selectedMap.has(id)) return;
+    const tok = `${id}|${addr}`;
+    out.push({ token: tok, name: String(r.name || '').trim(), email: addr, role: String(r.leadSourcePage || r['Lead Source Page'] || '').trim() });
+  });
+  return out;
+}
+
+function ecParseManual(val) {
+  const valid = [];
+  const seen = new Set();
+  String(val || '').split(/[\s,;]+/).forEach(p => {
+    const e = p.trim().toLowerCase();
+    if (e && /^[^\s@;,<>]+@[^\s@;,<>]+\.[^\s@;,<>]+$/.test(e) && !seen.has(e)) {
+      seen.add(e);
+      valid.push(e);
+    }
+  });
+  return { valid };
+}
+
+async function ecResolveRecipients(mode, value, email, buyerAdmin) {
+  const m = String(mode || 'all');
+  if (m === 'manual') {
+    return ecParseManual(value).valid.map(e => ({ email: e, name: '', role: 'Buyer' }));
+  }
+  if (m === 'buyers') {
+    const wanted = new Set(ecParseManual(value).valid);
+    return (await ecBuyerContacts(email, buyerAdmin)).filter(u => wanted.has(u.email));
+  }
+  if (m === 'landing') {
+    const selected = new Map();
+    String(value || '').split(';').forEach(tok => {
+      const t = tok.trim();
+      if (t.includes('|')) selected.set(t.split('|')[0], t);
+    });
+    if (!selected.size) return [];
+    const seen = new Set();
+    return (await ecLandingContacts(email, buyerAdmin, selected)).filter(c => {
+      if (seen.has(c.email)) return false;
+      seen.add(c.email);
+      return true;
+    });
+  }
+  if (m === 'role') {
+    const want = String(value || '').trim().toLowerCase();
+    return (await ecAllAccounts(true)).filter(u => u.role.toLowerCase() === want);
+  }
+  if (m === 'specific') {
+    const exact = new Set();
+    const bare = new Set();
+    const used = new Set();
+    String(value || '').split(';').forEach(t => {
+      const s = t.trim().toLowerCase();
+      if (!s) return;
+      if (s.includes('|')) exact.add(s); else bare.add(s);
+    });
+    return (await ecAllAccounts(true)).filter(u => {
+      if (used.has(u.email)) return false;
+      if (exact.has(`${u.email}|${u.role.toLowerCase()}`) || bare.has(u.email)) {
+        used.add(u.email);
+        return true;
+      }
+      return false;
+    });
+  }
+  return ecAllAccounts(false);
+}
+
+function ecEscHtml(v) {
+  return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function ecBuildEmailHtml(c, recipientName) {
+  const greet = String(c.greeting || 'Hi {name},').replace(/\{name\}/gi, ecEscHtml(recipientName || 'there'));
+  return `<div style="font-family:Arial,Helvetica,sans-serif;color:#1e293b;max-width:600px;margin:0 auto;padding:20px;">` +
+    (c.headline ? `<h2 style="margin:0 0 12px;color:#123a8c;">${ecEscHtml(c.headline)}</h2>` : '') +
+    `<p style="margin:0 0 12px;">${greet}</p>` +
+    `<div>${String(c.bodyHtml || '')}</div>` +
+    (c.signoff ? `<p style="margin:18px 0 0;color:#475569;">${ecEscHtml(c.signoff).replace(/\n/g, '<br>')}</p>` : '') +
+    `</div>`;
+}
+
+function ecHtmlToPlain(html) {
+  return String(html || '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n\n').replace(/<[^>]+>/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+async function ec_listRecipients(userEmail) {
+  try {
+    await ecRequireActor(userEmail);
+    return { ok: true, users: await ecAllAccounts(true), testMode: false };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function ec_listBuyerRecipients(email, token) {
+  try {
+    const s = verifySession(token);
+    if (String(s.email).toLowerCase() !== String(email || '').trim().toLowerCase()) throw new Error('Not authorized.');
+    return { ok: true, users: await ecBuyerContacts(s.email, s.role === 'admin') };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function ec_listLandingRecipients(email, token) {
+  try {
+    const s = verifySession(token);
+    if (String(s.email).toLowerCase() !== String(email || '').trim().toLowerCase()) throw new Error('Not authorized.');
+    return { ok: true, users: await ecLandingContacts(s.email, s.role === 'admin') };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function ec_previewRecipients(userEmail, mode, value, token) {
+  try {
+    const actor = await ecRequireActor(userEmail);
+    let buyerAdmin = actor.isAdmin;
+    if (token && ['buyers', 'landing'].includes(String(mode || ''))) {
+      buyerAdmin = verifySession(token).role === 'admin';
+    }
+    const list = await ecResolveRecipients(mode, value, userEmail, buyerAdmin);
+    return { ok: true, count: list.length, testMode: false };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+function ecValidatePayload(p, needBody) {
+  const input = p || {};
+  if (!String(input.subject || '').trim()) return 'Subject is required.';
+  if (needBody && !ecHtmlToPlain(input.bodyHtml)) return 'The message body is empty.';
+  return '';
+}
+
+function ecBuildCampaignRecord(userEmail, p) {
+  const input = p || {};
+  const id = String(input.campaignId || '').trim() || ('EC-' + Date.now());
+  return {
+    'Campaign ID': id,
+    'Created At': String(input.createdAt || new Date().toISOString()),
+    'Created By': String(userEmail || '').trim().toLowerCase(),
+    Subject: String(input.subject || '').trim(),
+    'Recipient Mode': String(input.recipientMode || 'all'),
+    'Recipient Value': String(input.recipientValue || ''),
+    Headline: String(input.headline || '').trim(),
+    Greeting: String(input.greeting || '').trim(),
+    'Body HTML': String(input.bodyHtml || ''),
+    Signoff: String(input.signoff || '').trim(),
+    Status: String(input.status || 'Draft'),
+    'Scheduled For': String(input.scheduledFor || ''),
+    'Sent At': String(input.sentAt || ''),
+    'Recipient Count': String(input.recipientCount || 0),
+    'Success Count': String(input.successCount || 0),
+    'Failure Count': String(input.failureCount || 0)
+  };
+}
+
+async function ecUpsertCampaign(rec) {
+  const id = rec['Campaign ID'];
+  const existing = await sbSelectAll('Email Campaigns', `select=Campaign ID&Campaign ID=eq.${encodeURIComponent(id)}`);
+  if (existing.length) {
+    await sbFetch(`Email%20Campaigns?Campaign%20ID=eq.${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: Object.assign({}, rec, { db_updated_at: new Date().toISOString() })
+    });
+  } else {
+    await sbFetch('Email Campaigns', {
+      method: 'POST',
+      body: [Object.assign({ _sheet_row: Date.now() }, rec)]
+    });
+  }
+}
+
+async function ec_saveDraft(userEmail, payload) {
+  try {
+    await ecRequireActor(userEmail);
+    const bad = ecValidatePayload(payload, false);
+    if (bad) return { ok: false, error: bad };
+    const rec = ecBuildCampaignRecord(userEmail, Object.assign({}, payload, { status: 'Draft' }));
+    await ecUpsertCampaign(rec);
+    return { ok: true, campaignId: rec['Campaign ID'], status: 'Draft' };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function ec_sendTestEmail(userEmail, payload) {
+  try {
+    const actor = await ecRequireActor(userEmail);
+    const bad = ecValidatePayload(payload, true);
+    if (bad) return { ok: false, error: bad };
+    const c = {
+      subject: String(payload.subject || '').trim(),
+      headline: String(payload.headline || '').trim(),
+      greeting: String(payload.greeting || '').trim(),
+      bodyHtml: String(payload.bodyHtml || ''),
+      signoff: String(payload.signoff || '').trim()
+    };
+    const [admins, agents] = await Promise.all([getCachedAdminAccounts(), getCachedAgentsAccounts()]);
+    const me = admins.concat(agents).find(a => String(a.email || '').trim().toLowerCase() === actor.email);
+    const name = (me && me.name) || actor.email;
+    const html = ecBuildEmailHtml(c, name);
+    const plain = ecHtmlToPlain(html);
+    const res = await callBuyerPortalWebApp('sendBridgeEmailBatch', {
+      replyTo: actor.email,
+      messages: [{ to: actor.email, subject: '[TEST] ' + c.subject, html, plain }]
+    });
+    if (!res || !res.ok) return { ok: false, error: (res && res.error) || 'Failed to send test email.' };
+    return { ok: true, sentTo: actor.email };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function ec_sendCampaign(userEmail, payload, token) {
+  try {
+    const actor = await ecRequireActor(userEmail);
+    const bad = ecValidatePayload(payload, true);
+    if (bad) return { ok: false, error: bad };
+    let buyerAdmin = actor.isAdmin;
+    if (token && ['buyers', 'landing'].includes(String(payload.recipientMode || ''))) {
+      buyerAdmin = verifySession(token).role === 'admin';
+    }
+    const recipients = await ecResolveRecipients(payload.recipientMode, payload.recipientValue, userEmail, buyerAdmin);
+    if (!recipients.length) return { ok: false, error: 'No valid recipients matched that audience. Nothing was sent.' };
+
+    const rec = ecBuildCampaignRecord(userEmail, Object.assign({}, payload, {
+      status: 'Sending',
+      recipientCount: recipients.length
+    }));
+    await ecUpsertCampaign(rec);
+
+    const c = {
+      subject: rec.Subject,
+      headline: rec.Headline,
+      greeting: rec.Greeting,
+      bodyHtml: rec['Body HTML'],
+      signoff: rec.Signoff
+    };
+    const messages = recipients.map(r => {
+      const html = ecBuildEmailHtml(c, r.name || r.email);
+      return { to: r.email, displayName: r.name || '', subject: c.subject, html, plain: ecHtmlToPlain(html) };
+    });
+
+    const bridgeRes = await callBuyerPortalWebApp('sendBridgeEmailBatch', { replyTo: actor.email, messages });
+    if (!bridgeRes || !bridgeRes.ok) {
+      rec.Status = 'Failed';
+      await ecUpsertCampaign(rec).catch(() => {});
+      return { ok: false, error: (bridgeRes && bridgeRes.error) || 'Failed to send email campaign via bridge.' };
+    }
+
+    const results = Array.isArray(bridgeRes.results) ? bridgeRes.results : messages.map(m => ({ to: m.to, ok: true }));
+    let sent = 0;
+    let failed = 0;
+    const nowIso = new Date().toISOString();
+    const logRows = results.map((res, idx) => {
+      if (res.ok) sent++; else failed++;
+      return {
+        _sheet_row: Date.now() + idx,
+        Timestamp: nowIso,
+        'Campaign ID': rec['Campaign ID'],
+        Email: res.to || (messages[idx] && messages[idx].to) || '',
+        'Display Name': (messages[idx] && messages[idx].displayName) || '',
+        Status: res.ok ? 'Sent' : 'Failed',
+        Error: res.error || '',
+        'Tracking ID': '',
+        'Opened At': '',
+        'Open Count': '0',
+        'Last Opened At': ''
+      };
+    });
+    if (logRows.length) {
+      await sbFetch('Email Send Log', { method: 'POST', body: logRows }).catch(() => {});
+    }
+
+    rec.Status = failed === 0 ? 'Sent' : (sent > 0 ? 'Partially Sent' : 'Failed');
+    rec['Sent At'] = nowIso;
+    rec['Success Count'] = String(sent);
+    rec['Failure Count'] = String(failed);
+    await ecUpsertCampaign(rec);
+
+    return { ok: true, campaignId: rec['Campaign ID'], status: rec.Status, total: recipients.length, sent, failed };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function ec_scheduleCampaign(userEmail, payload, scheduledForIso) {
+  try {
+    await ecRequireActor(userEmail);
+    const bad = ecValidatePayload(payload, true);
+    if (bad) return { ok: false, error: bad };
+    const when = new Date(scheduledForIso);
+    if (isNaN(when.getTime())) return { ok: false, error: 'Please choose a valid send date/time.' };
+    if (when.getTime() <= Date.now() + 60000) return { ok: false, error: 'Please choose a time at least a minute in the future.' };
+    const rec = ecBuildCampaignRecord(userEmail, Object.assign({}, payload, {
+      status: 'Scheduled',
+      scheduledFor: when.toISOString()
+    }));
+    await ecUpsertCampaign(rec);
+    return { ok: true, campaignId: rec['Campaign ID'], scheduledFor: when.toISOString(), warning: '' };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function ec_cancelSchedule(userEmail, campaignId) {
+  try {
+    const actor = await ecRequireActor(userEmail);
+    const id = String(campaignId || '').trim();
+    const rows = await sbSelectAll('Email Campaigns', `select=*&Campaign ID=eq.${encodeURIComponent(id)}`);
+    const row = rows[0];
+    if (!row) return { ok: false, error: 'That email could not be found.' };
+    if (String(row.Status || '') !== 'Scheduled') return { ok: false, error: 'Only a scheduled email can be canceled.' };
+    if (String(row['Created By'] || '').trim().toLowerCase() !== actor.email) return { ok: false, error: 'That email could not be found.' };
+    await sbFetch(`Email%20Campaigns?Campaign%20ID=eq.${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: { Status: 'Draft', 'Scheduled For': '', db_updated_at: new Date().toISOString() }
+    });
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function ec_deleteCampaigns(userEmail, ids) {
+  try {
+    const actor = await ecRequireActor(userEmail);
+    if (!Array.isArray(ids) || !ids.length) return { ok: false, error: 'Nothing selected.' };
+    const rows = await sbSelectAll('Email Campaigns', 'select=Campaign ID,Created By,Status');
+    const deletable = rows
+      .filter(r => ids.includes(String(r['Campaign ID'] || '').trim()) &&
+        String(r['Created By'] || '').trim().toLowerCase() === actor.email &&
+        ['Draft', 'Sent', 'Partially Sent', 'Failed'].includes(String(r.Status || '')))
+      .map(r => String(r['Campaign ID']).trim());
+
+    for (const id of deletable) {
+      await sbFetch(`Email%20Open%20Log?Campaign%20ID=eq.${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
+      await sbFetch(`Email%20Send%20Log?Campaign%20ID=eq.${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
+      await sbFetch(`Email%20Campaigns?Campaign%20ID=eq.${encodeURIComponent(id)}`, { method: 'DELETE' });
+    }
+    return { ok: true, deleted: deletable.length };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function ec_getCampaignLog(userEmail, campaignId) {
+  try {
+    const actor = await ecRequireActor(userEmail);
+    const id = String(campaignId || '').trim();
+    const campaigns = await sbSelectAll('Email Campaigns', `select=Campaign ID,Created By&Campaign ID=eq.${encodeURIComponent(id)}`);
+    if (!campaigns[0] || String(campaigns[0]['Created By'] || '').trim().toLowerCase() !== actor.email) {
+      return { ok: false, error: 'That email could not be found.' };
+    }
+    const logs = await sbSelectAll('Email Send Log', `select=*&Campaign ID=eq.${encodeURIComponent(id)}&order=_sheet_row.desc`);
+    const mapped = logs.map(r => ({
+      timestamp: String(r.Timestamp || ''),
+      email: String(r.Email || ''),
+      displayName: String(r['Display Name'] || ''),
+      status: String(r.Status || ''),
+      error: String(r.Error || ''),
+      openedAt: String(r['Opened At'] || ''),
+      openCount: Number(r['Open Count']) || 0,
+      lastOpenedAt: String(r['Last Opened At'] || '')
+    }));
+    return { ok: true, log: mapped };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
 async function loadAllFacebookPages() {
   return memoRead('fbPages:all', 15000, async () => {
     const defaultVersion = String(process.env.FACEBOOK_API_VERSION || 'v26.0').trim() || 'v26.0';
@@ -3641,6 +4079,17 @@ const HANDLERS = {
   getLeadReportData,
   ec_listCampaigns,
   ec_getCampaign,
+  ec_listRecipients,
+  ec_listBuyerRecipients,
+  ec_listLandingRecipients,
+  ec_previewRecipients,
+  ec_saveDraft,
+  ec_sendTestEmail,
+  ec_sendCampaign,
+  ec_scheduleCampaign,
+  ec_cancelSchedule,
+  ec_deleteCampaigns,
+  ec_getCampaignLog,
   getPostWorkspace,
   getFacebookPagePicture,
   getPostAssignmentAgents,
