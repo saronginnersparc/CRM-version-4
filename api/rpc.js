@@ -172,8 +172,28 @@ async function getAgentNameByEmail(email) {
   return found ? String(found.name || '').trim().toLowerCase() : '';
 }
 
+function normalizeLeadFromDb(row) {
+  if (!row || typeof row !== 'object') return row;
+  const out = Object.assign({}, row);
+  if (out.leadSourcePage === undefined && out['Lead Source Page'] !== undefined) {
+    out.leadSourcePage = out['Lead Source Page'];
+  }
+  return out;
+}
+
+function toDbLeadRow(data) {
+  const out = Object.assign({}, data || {});
+  if (Object.prototype.hasOwnProperty.call(out, 'leadSourcePage')) {
+    if (out['Lead Source Page'] === undefined) {
+      out['Lead Source Page'] = out.leadSourcePage;
+    }
+    delete out.leadSourcePage;
+  }
+  return out;
+}
+
 async function getLeadsForRole(email, isAdmin) {
-  const all = await sbSelectAll('GMerged_Leads', 'select=*&order=db_created_at.asc,id.asc');
+  const all = (await sbSelectAll('GMerged_Leads', 'select=*&order=db_created_at.asc,id.asc')).map(normalizeLeadFromDb);
   if (isAdmin) return all;
   const agentName = await getAgentNameByEmail(email);
   if (!agentName) return [];
@@ -181,7 +201,7 @@ async function getLeadsForRole(email, isAdmin) {
 }
 
 async function getUnassignedLeadsForRole(email, isAdmin) {
-  const all = await sbSelectAll('GMerged_Leads', 'select=*&order=db_created_at.asc,id.asc');
+  const all = (await sbSelectAll('GMerged_Leads', 'select=*&order=db_created_at.asc,id.asc')).map(normalizeLeadFromDb);
   return all.filter(r => {
     const a = String(r.agent || '').trim().toLowerCase();
     return a === '' || a === 'unassigned';
@@ -334,7 +354,8 @@ async function addLeadForSession(token, data) {
   if (reqId) {
     const dup = await sbSelectAll('GMerged_Leads', `select=*&createRequestId=eq.${encodeURIComponent(reqId)}`);
     if (dup.length > 0) {
-      return { ok: true, id: dup[0].id, data: dup[0], deduplicated: true };
+      const normalizedDup = normalizeLeadFromDb(dup[0]);
+      return { ok: true, id: normalizedDup.id, data: normalizedDup, lead: normalizedDup, deduplicated: true };
     }
   }
 
@@ -350,16 +371,18 @@ async function addLeadForSession(token, data) {
     originalAgent: String(payload.originalAgent || payload.agent || '')
   });
 
-  await sbFetch('GMerged_Leads', { method: 'POST', body: [row] });
+  const dbRow = toDbLeadRow(row);
+  await sbFetch('GMerged_Leads', { method: 'POST', body: [dbRow] });
   await addLeadActivity(session.email, id, 'Note', `Lead created (${row.stage})`).catch(() => {});
   await ensureAftersalesForClosedLead(row).catch(() => {});
 
-  return { ok: true, id, data: row };
+  const normalizedRow = normalizeLeadFromDb(row);
+  return { ok: true, id, data: normalizedRow, lead: normalizedRow };
 }
 
 async function updateLead(userEmail, id, data) {
   if (!id) return { ok: false, error: 'Lead ID is required.' };
-  const patch = Object.assign({}, data || {}, { db_updated_at: new Date().toISOString() });
+  const patch = toDbLeadRow(Object.assign({}, data || {}, { db_updated_at: new Date().toISOString() }));
   delete patch.id;
   await sbFetch(`GMerged_Leads?id=eq.${encodeURIComponent(String(id))}`, {
     method: 'PATCH',
@@ -402,7 +425,7 @@ async function createLead(userEmail, data) {
     id,
     createdAt: (data && data.createdAt) || new Date().toISOString()
   });
-  await sbFetch('GMerged_Leads', { method: 'POST', body: [row] });
+  await sbFetch('GMerged_Leads', { method: 'POST', body: [toDbLeadRow(row)] });
   await ensureAftersalesForClosedLead(row).catch(() => {});
   return { ok: true, id };
 }
