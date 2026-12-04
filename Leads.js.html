@@ -334,7 +334,7 @@
 
   function renderLeadsTableHeader() {
     var admin = isAdmin();
-    var headers = ['Name', 'Email', 'Phone', 'Temperature', 'Stage', 'Purchase Budget', 'Projected Commission', 'Source', 'Lead Source Page', 'Date Added'];
+    var headers = ['Name', 'Temperature', 'Stage', 'Purchase Budget', 'Source', 'Lead Source Page', 'Date Added'];
     if (admin) headers.push('Agent');
     var headRow = document.getElementById('leads-header-row');
     if (!headRow) return;
@@ -342,10 +342,9 @@
   }
 
   function leadsTableColspan_() {
-    // Agent: Name, Email, Phone, Temperature, Stage, Budget, Potential Income, Source,
-    //        Lead Source Page, Date Added (10) + action column = 11
-    // Admin: same 10 + Agent (11) + action column = 12
-    return isAdmin() ? 12 : 11;
+    // Agent: Name, Temperature, Stage, Purchase Budget, Source, Lead Source Page, Date Added (7) + action = 8
+    // Admin: same 7 + Agent (8) + action = 9
+    return isAdmin() ? 9 : 8;
   }
 
   function showLeadsSkeleton_() {
@@ -966,15 +965,11 @@
         (admin ? '<button type="button" class="icon-btn-action danger" title="Delete" data-tooltip="Delete" ' +
           'onclick="removeLead(\'' + safeId + '\')">' + ICON_TRASH + '</button>' : '') +
         '</div>';
-      var potentialIncome = calculatePotentialIncome(l.budget);
       var row = '<tr>' +
         '<td><div class="lead-name-cell">' + leadActivityDotHtml_(l) + '<strong>' + (l.name || '') + '</strong>' + (l._archived ? ' <span class="pill" style="background:#eef3ff;color:#222689;font-size:10px;padding:1px 6px;">Archived</span>' : '') + '</div></td>' +
-        '<td data-label="Email" title="' + (l.email || '').replace(/"/g, '&quot;') + '">' + (l.email || '') + '</td>' +
-        '<td data-label="Phone">' + (l.contact || '') + '</td>' +
         '<td data-label="Temperature"><span class="pill pill-' + slug(l.temperature) + '">' + (l.temperature || '') + '</span></td>' +
         '<td data-label="Stage"><span class="pill pill-' + slug(getSalesFunnelStage(l.stage)) + '">' + getSalesFunnelStage(l.stage) + '</span>' + stageAgeHtml_(l) + '</td>' +
         '<td data-label="Purchase Budget">' + fmtMoney(l.budget) + '</td>' +
-        '<td data-label="Projected Commission">' + fmtMoney(potentialIncome) + '</td>' +
         '<td data-label="Source">' + (l.source || '') + '</td>' +
         '<td data-label="Lead Source Page">' + leadEscHtml_(leadSourcePageText_(l.leadSourcePage)) + '</td>' +
         '<td data-label="Date Added">' + fmtDate(l.createdAt) + '</td>';
