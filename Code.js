@@ -12038,6 +12038,21 @@ function handleBuyerPortalBridgePost_(e) {
       return bridgeJsonOutput_(Object.assign({ ok: Boolean(revRes && revRes.success) }, revRes || {}));
     }
 
+    if (action === 'approveDownpaymentMonth') {
+      var dpApp = BuyerPortal.crmApproveDownpaymentMonth(ref, Number(payload.monthIndex));
+      return bridgeJsonOutput_(Object.assign({ ok: Boolean(dpApp && dpApp.success) }, dpApp || {}));
+    }
+
+    if (action === 'requestDownpaymentMonthRevision') {
+      var dpRev = BuyerPortal.crmRequestDownpaymentMonthRevision(ref, Number(payload.monthIndex), String(payload.reason || '').trim());
+      return bridgeJsonOutput_(Object.assign({ ok: Boolean(dpRev && dpRev.success) }, dpRev || {}));
+    }
+
+    if (action === 'updateDownpaymentTerm') {
+      var dpTerm = BuyerPortal.crmUpdateDownpaymentTerm(ref, Number(payload.newTerm));
+      return bridgeJsonOutput_(Object.assign({ ok: Boolean(dpTerm && dpTerm.success) }, dpTerm || {}));
+    }
+
     return bridgeJsonOutput_({ ok: false, error: 'Unknown bridge action: ' + action });
   } catch (err) {
     return bridgeJsonOutput_({ ok: false, error: String(err && err.message ? err.message : err) });

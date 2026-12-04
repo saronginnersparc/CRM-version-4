@@ -20,16 +20,34 @@ async function sbFetch(pathAndQuery, options = {}) {
   if (!SUPABASE_KEY.startsWith('sb_secret_')) {
     headers.Authorization = `Bearer ${SUPABASE_KEY}`;
   }
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/${pathAndQuery}`, {
-    method: options.method || 'GET',
-    headers,
-    body: options.body ? JSON.stringify(options.body) : undefined
-  });
-  const text = await res.text();
-  if (!res.ok) {
+  let body = options.body;
+  const method = options.method || 'GET';
+  const dropped = [];
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/${pathAndQuery}`, {
+      method,
+      headers,
+      body: body ? JSON.stringify(body) : undefined
+    });
+    const text = await res.text();
+    if (res.ok) {
+      if (dropped.length) console.warn(`[sbFetch] ${pathAndQuery.split('?')[0]}: dropped unknown columns (run supabase_schema_parity.sql): ${dropped.join(', ')}`);
+      return text ? JSON.parse(text) : null;
+    }
+    // PGRST204 = column missing in Supabase table. Drop that key and retry instead of failing the whole save.
+    if (res.status === 400 && body && /PGRST204/.test(text)) {
+      const m = text.match(/Could not find the '([^']+)' column/);
+      if (m) {
+        const col = m[1];
+        const strip = o => { if (o && typeof o === 'object') delete o[col]; };
+        if (Array.isArray(body)) body.forEach(strip); else strip(body);
+        dropped.push(col);
+        continue;
+      }
+    }
     throw new Error(`Supabase ${res.status}: ${text}`);
   }
-  return text ? JSON.parse(text) : null;
+  throw new Error('Supabase request failed after dropping unknown columns: ' + dropped.join(', '));
 }
 
 async function sbSelectAll(table, query = 'select=*') {
@@ -172,23 +190,33 @@ async function getAgentNameByEmail(email) {
   return found ? String(found.name || '').trim().toLowerCase() : '';
 }
 
+// App field name -> exact Master Sheet / Supabase column header (spaced / title-case headers).
+const LEAD_DB_COLUMN_ALIASES = {
+  leadSourcePage: 'Lead Source Page',
+  sourceSheet: 'Source Sheet',
+  companyNameChat: 'Company Name (Chat)',
+  jobTitleChat: 'Job Title (Chat)'
+};
+
 function normalizeLeadFromDb(row) {
   if (!row || typeof row !== 'object') return row;
   const out = Object.assign({}, row);
-  if (out.leadSourcePage === undefined && out['Lead Source Page'] !== undefined) {
-    out.leadSourcePage = out['Lead Source Page'];
-  }
+  Object.keys(LEAD_DB_COLUMN_ALIASES).forEach(appKey => {
+    const dbKey = LEAD_DB_COLUMN_ALIASES[appKey];
+    if (out[appKey] === undefined && out[dbKey] !== undefined) out[appKey] = out[dbKey];
+  });
   return out;
 }
 
 function toDbLeadRow(data) {
   const out = Object.assign({}, data || {});
-  if (Object.prototype.hasOwnProperty.call(out, 'leadSourcePage')) {
-    if (out['Lead Source Page'] === undefined) {
-      out['Lead Source Page'] = out.leadSourcePage;
+  Object.keys(LEAD_DB_COLUMN_ALIASES).forEach(appKey => {
+    const dbKey = LEAD_DB_COLUMN_ALIASES[appKey];
+    if (Object.prototype.hasOwnProperty.call(out, appKey)) {
+      if (out[dbKey] === undefined) out[dbKey] = out[appKey];
+      delete out[appKey];
     }
-    delete out.leadSourcePage;
-  }
+  });
   return out;
 }
 
@@ -1682,7 +1710,121 @@ async function transferToSpreadsheetDatabase(adminEmail) {
   };
 }
 
+// ---------- Aftersales steps + Downpayment (parity with Main Lead Center Code.js) ----------
+async function resolveAftersalesActor(userEmail, userRole) {
+  const emailLower = String(userEmail || '').trim().toLowerCase();
+  let role = String(userRole || '').trim().toLowerCase();
+  if (!emailLower) return { ok: false, error: 'User email is required.' };
+  const admins = await sbSelectAll('Admin_Accounts', 'select=email,status');
+  const isAdmin = admins.some(a => String(a.email || '').trim().toLowerCase() === emailLower &&
+    String(a.status || 'active').trim().toLowerCase() === 'active');
+  if (isAdmin && (role === 'admin' || !role)) return { ok: true, role: 'admin', agentName: '' };
+  const agents = await sbSelectAll('Agent_Accounts', 'select=email,name,status');
+  const agent = agents.find(a => String(a.email || '').trim().toLowerCase() === emailLower &&
+    String(a.status || 'active').trim().toLowerCase() === 'active');
+  if (agent && (role === 'agent' || !role)) {
+    return { ok: true, role: 'agent', agentName: String(agent.name || '').trim().toLowerCase() };
+  }
+  return { ok: false, error: 'Admin or Agent access required.' };
+}
+
+async function canAccessAftersalesClientRef(actor, clientRef) {
+  if (actor.role === 'admin') return true;
+  const ref = String(clientRef || '').trim().toUpperCase();
+  const rows = await sbSelectAll('Aftersales_Tracker', `select=agent,clientReferenceCode&clientReferenceCode=eq.${encodeURIComponent(ref)}`);
+  return rows.some(r => String(r.agent || '').trim().toLowerCase() === actor.agentName);
+}
+
+async function getAftersalesCaseById(userEmail, userRole, caseId) {
+  const actor = await resolveAftersalesActor(userEmail, userRole);
+  if (!actor.ok) return actor;
+  const id = String(caseId || '').trim();
+  if (!id) return { ok: false, error: 'Case ID is required.' };
+  const list = await getMyAftersalesCases(userEmail, actor.role);
+  if (!list.ok) return list;
+  const found = (list.data || []).find(c => String(c.id) === id);
+  if (!found) return { ok: false, error: 'Aftersales case not found.' };
+  return { ok: true, data: found };
+}
+
+async function updateAftersalesStep(userEmail, caseId, stepNumber, status, notes) {
+  const actor = await resolveAftersalesActor(userEmail, '');
+  if (!actor.ok) return { ok: false, error: 'Not authorized.' };
+  const step = Number(stepNumber);
+  if (!Number.isInteger(step) || step < 1 || step > 6) return { ok: false, error: 'Invalid step number. Must be from 1 to 6.' };
+  const st = String(status || '').trim();
+  if (!['Not Started', 'In Progress', 'Completed'].includes(st)) return { ok: false, error: 'Invalid status.' };
+
+  const rows = await sbSelectAll('Aftersales_Tracker', `select=*&id=eq.${encodeURIComponent(String(caseId || ''))}`);
+  const c = rows[0];
+  if (!c) return { ok: false, error: 'Aftersales case not found.' };
+  if (actor.role === 'agent' && String(c.agent || '').trim().toLowerCase() !== actor.agentName) {
+    return { ok: false, error: 'You can only update your own Aftersales cases.' };
+  }
+
+  const today = new Date().toISOString().split('T')[0];
+  const patch = {
+    [`step${step}Status`]: st,
+    [`step${step}Date`]: st === 'Completed' ? today : (c[`step${step}Date`] || ''),
+    [`step${step}Notes`]: String(notes || '').trim(),
+    db_updated_at: new Date().toISOString()
+  };
+  const merged = Object.assign({}, c, patch);
+  let allDone = true;
+  let current = 6;
+  for (let i = 1; i <= 6; i++) {
+    if (String(merged[`step${i}Status`] || '') !== 'Completed') { allDone = false; if (i < current) current = i; }
+  }
+  patch.currentStep = allDone ? 6 : current;
+  patch.overallStatus = allDone ? 'Completed' : 'In Progress';
+  await sbFetch(`Aftersales_Tracker?id=eq.${encodeURIComponent(String(caseId))}`, { method: 'PATCH', body: patch });
+  return { ok: true, data: Object.assign({}, merged, patch) };
+}
+
+async function approveDownpaymentMonthForCRM(userEmail, userRole, clientRef, monthIndex) {
+  const actor = await resolveAftersalesActor(userEmail, userRole);
+  if (!actor.ok) return actor;
+  const ref = String(clientRef || '').trim().toUpperCase();
+  const idx = Number(monthIndex);
+  if (!ref) return { ok: false, error: 'Client Reference Code is required.' };
+  if (!Number.isInteger(idx) || idx < 1) return { ok: false, error: 'Invalid downpayment month.' };
+  if (!(await canAccessAftersalesClientRef(actor, ref))) return { ok: false, error: 'You do not have access to this Buyer Portal account.' };
+  const res = await callBuyerPortalWebApp('approveDownpaymentMonth', { userEmail, userRole: actor.role, clientRef: ref, monthIndex: idx });
+  return normalizeBuyerPortalResponse(res, 'Buyer Portal could not approve this downpayment month.');
+}
+
+async function requestDownpaymentMonthRevisionForCRM(userEmail, userRole, clientRef, monthIndex, reason) {
+  const actor = await resolveAftersalesActor(userEmail, userRole);
+  if (!actor.ok) return actor;
+  const ref = String(clientRef || '').trim().toUpperCase();
+  const idx = Number(monthIndex);
+  const why = String(reason || '').trim();
+  if (!ref) return { ok: false, error: 'Client Reference Code is required.' };
+  if (!Number.isInteger(idx) || idx < 1) return { ok: false, error: 'Invalid downpayment month.' };
+  if (!why) return { ok: false, error: 'Revision reason is required.' };
+  if (!(await canAccessAftersalesClientRef(actor, ref))) return { ok: false, error: 'You do not have access to this Buyer Portal account.' };
+  const res = await callBuyerPortalWebApp('requestDownpaymentMonthRevision', { userEmail, userRole: actor.role, clientRef: ref, monthIndex: idx, reason: why });
+  return normalizeBuyerPortalResponse(res, 'Buyer Portal could not request a downpayment revision.');
+}
+
+async function updateDownpaymentTermForCRM(userEmail, userRole, clientRef, newTerm) {
+  const actor = await resolveAftersalesActor(userEmail, userRole);
+  if (!actor.ok) return actor;
+  const ref = String(clientRef || '').trim().toUpperCase();
+  const term = Number(newTerm);
+  if (!ref) return { ok: false, error: 'Client Reference Code is required.' };
+  if (!Number.isInteger(term) || term < 1 || term > 36) return { ok: false, error: 'Invalid downpayment term.' };
+  if (!(await canAccessAftersalesClientRef(actor, ref))) return { ok: false, error: 'Not authorized to access this buyer.' };
+  const res = await callBuyerPortalWebApp('updateDownpaymentTerm', { userEmail, userRole: actor.role, clientRef: ref, newTerm: term });
+  return normalizeBuyerPortalResponse(res, 'Unable to update Downpayment Term.');
+}
+
 const HANDLERS = {
+  getAftersalesCaseById,
+  updateAftersalesStep,
+  approveDownpaymentMonthForCRM,
+  requestDownpaymentMonthRevisionForCRM,
+  updateDownpaymentTermForCRM,
   loginWithPin,
   getAgents,
   getLookups,
