@@ -37,7 +37,16 @@ const RPC_BRIDGE_SCRIPT = `<script>
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ method: String(prop), args: args })
           })
-          .then(function (r) { return r.json(); })
+          .then(function (r) {
+            return r.text().then(function (txt) {
+              try {
+                return JSON.parse(txt);
+              } catch (parseErr) {
+                var preview = String(txt || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+                throw new Error('Server returned non-JSON (HTTP ' + r.status + ')' + (preview ? ': ' + preview : ''));
+              }
+            });
+          })
           .then(function (payload) {
             if (payload && payload.__rpcError) {
               if (typeof failFn === 'function') failFn(new Error(payload.__rpcError), userObj);

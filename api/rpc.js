@@ -97,7 +97,7 @@ function invalidateMemo(prefix) {
 // Writes to these tables are queued by sbFetch, then flushed AFTER the RPC response is sent so the UI stays fast.
 const MIRROR_TABLES = { GMerged_Leads: 'id', Aftersales_Tracker: 'id', Lead_Activities: '_sheet_row' };
 const MIRROR_SYNC_ORDER = [['GMerged_Leads', 'id'], ['Aftersales_Tracker', 'id'], ['Lead_Activities', '_sheet_row']];
-const MIRROR_SYNC_CHUNK = 500;
+const MIRROR_SYNC_CHUNK = 100;
 const MIRROR_PENDING = { pks: new Map(), filters: new Map() };
 
 function backupSheetId() {
@@ -1379,12 +1379,17 @@ async function callBuyerPortalWebApp(action, payload) {
   const bodyObj = Object.assign({ action }, payload || {});
   if (bridgeSecret) bodyObj.bridgeSecret = bridgeSecret;
 
-  const res = await fetch(webAppUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    redirect: 'follow',
-    body: JSON.stringify(bodyObj)
-  });
+  let res;
+  try {
+    res = await fetch(webAppUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      redirect: 'follow',
+      body: JSON.stringify(bodyObj)
+    });
+  } catch (netErr) {
+    return { ok: false, retryable: true, error: `Bridge network error: ${String((netErr && netErr.message) || netErr).slice(0, 120)}` };
+  }
   if (action !== 'getBuyerCaseData') invalidateMemo('bpTab:');
   const text = await res.text();
   try {
@@ -1398,10 +1403,11 @@ async function callBuyerPortalWebApp(action, payload) {
       .replace(/<[^>]+>/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-    const snippet = (title && title.toLowerCase() !== 'error' ? `${title}: ${bodyText}` : bodyText || title).slice(0, 180);
+    const snippet = (title && title.toLowerCase() !== 'error' ? `${title}: ${bodyText}` : bodyText || title || text).slice(0, 120);
     return {
       ok: false,
-      error: `Buyer Portal Web App returned non-JSON response (${res.status})${snippet ? ': ' + snippet : '.'}`
+      retryable: res.status >= 500 || res.status === 429,
+      error: `Bridge returned non-JSON (HTTP ${res.status})${snippet ? ': ' + snippet : '.'}`
     };
   }
 }
