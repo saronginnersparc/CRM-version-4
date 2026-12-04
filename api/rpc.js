@@ -162,7 +162,7 @@ async function flushBackupMirror() {
 }
 
 async function getMirrorTableCounts_() {
-  return memoRead('mirrorCounts:all', 20000, async () => {
+  return memoRead('mirrorCounts:all', 60000, async () => {
     const counts = {};
     await Promise.all(MIRROR_SYNC_ORDER.map(async ([table, pk]) => {
       try {
@@ -237,7 +237,7 @@ async function syncToBackupSpreadsheet(token, tableIndex, offset) {
 // Big tables are read in full by many RPCs (Leads, Dashboard, Unassigned, Aftersales eligibility).
 // Cache unfiltered scans briefly and share one in-flight scan between concurrent requests.
 const SB_CACHED_TABLES = new Set(['GMerged_Leads', 'Aftersales_Tracker']);
-const SB_READ_TTL_MS = 10000;
+const SB_READ_TTL_MS = 60000;
 const SB_PAGE_CONCURRENCY = 6;
 
 async function sbSelectAllUncached(table, query) {
@@ -452,8 +452,10 @@ function isInactiveLead(row) {
   return st === 'inactive' || st === 'archived' || st === 'deleted';
 }
 
+const LEAD_LIST_SELECT = 'select=id,name,contact,email,temperature,source,stage,budget,employment,financing,salaryRange,civilStatus,location,property,agent,lastContact,notes,dpPaid,dpProgress,createdAt,created_time,inbox_url,lead_status,followUpDate,createRequestId,stageEnteredAt,originalAgent,db_created_at,%22Lead%20Source%20Page%22,%22Source%20Sheet%22';
+
 async function getLeadsForRole(email, isAdmin) {
-  const all = (await sbSelectAll('GMerged_Leads', 'select=*&order=db_created_at.asc,id.asc'))
+  const all = (await sbSelectAll('GMerged_Leads', `${LEAD_LIST_SELECT}&order=db_created_at.asc,id.asc`))
     .map(normalizeLeadFromDb)
     .filter(r => !isInactiveLead(r));
   if (isAdmin) return all;
@@ -464,7 +466,7 @@ async function getLeadsForRole(email, isAdmin) {
 
 async function getUnassignedLeadsForRole(email, isAdmin) {
   // Filter at the database so only unassigned rows cross the network (JS filter below stays as a safety net).
-  const all = (await sbSelectAll('GMerged_Leads', 'select=*&or=(agent.is.null,agent.eq.,agent.ilike.*unassigned*)&order=db_created_at.asc,id.asc'))
+  const all = (await sbSelectAll('GMerged_Leads', `${LEAD_LIST_SELECT}&or=(agent.is.null,agent.eq.,agent.ilike.*unassigned*)&order=db_created_at.asc,id.asc`))
     .map(normalizeLeadFromDb)
     .filter(r => !isInactiveLead(r));
   return all.filter(r => {
@@ -686,7 +688,7 @@ async function getLeadsPageDataForSession(token) {
   const session = verifySession(token);
   const isAdmin = session.role === 'admin';
   const [allRaw, agentName, lookups] = await Promise.all([
-    sbSelectAll('GMerged_Leads', 'select=*&order=db_created_at.asc,id.asc'),
+    sbSelectAll('GMerged_Leads', `${LEAD_LIST_SELECT}&order=db_created_at.asc,id.asc`),
     isAdmin ? Promise.resolve('') : getAgentNameByEmail(session.email),
     getLookups()
   ]);
