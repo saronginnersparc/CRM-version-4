@@ -285,6 +285,78 @@ async function addLeadActivity(userEmail, leadId, type, description) {
   return { ok: true, id };
 }
 
+function isClosedStage(stage) {
+  const s = String(stage || '').trim().toLowerCase();
+  return s === 'closed sale' || s === 'closed sales';
+}
+
+async function ensureAftersalesForClosedLead(lead) {
+  if (!lead || !lead.id || !isClosedStage(lead.stage)) return null;
+  const existing = await sbSelectAll('Aftersales_Tracker', `select=id,leadId&leadId=eq.${encodeURIComponent(String(lead.id))}`);
+  if (existing.length > 0) return existing[0];
+
+  const asId = 'AS-' + Date.now();
+  const row = {
+    id: asId,
+    leadId: String(lead.id),
+    buyerName: String(lead.name || ''),
+    project: String(lead.location || ''),
+    houseModel: String(lead.property || ''),
+    agent: String(lead.agent || ''),
+    clientReferenceCode: '',
+    currentStep: 'Requirement Stage',
+    overallStatus: 'Active',
+    portalStageLabel: 'Not linked',
+    createdAt: new Date().toISOString()
+  };
+  await sbFetch('Aftersales_Tracker', { method: 'POST', body: [row] });
+  return row;
+}
+
+async function getAgentDisplayNameByEmail(email) {
+  const rows = await sbSelectAll('Agent_Accounts', 'select=email,name');
+  const found = rows.find(r => String(r.email || '').trim().toLowerCase() === String(email || '').trim().toLowerCase());
+  return found ? String(found.name || '').trim() : '';
+}
+
+async function addLeadForSession(token, data) {
+  const session = verifySession(token);
+  const isAdmin = session.role === 'admin';
+  const payload = Object.assign({}, data || {});
+
+  if (!isAdmin) {
+    const owner = await getAgentDisplayNameByEmail(session.email);
+    if (!owner) return { ok: false, error: 'Your agent account has no name. Ask an admin to update your account.' };
+    payload.agent = owner;
+  }
+
+  const reqId = String(payload.createRequestId || '').trim();
+  if (reqId) {
+    const dup = await sbSelectAll('GMerged_Leads', `select=*&createRequestId=eq.${encodeURIComponent(reqId)}`);
+    if (dup.length > 0) {
+      return { ok: true, id: dup[0].id, data: dup[0], deduplicated: true };
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const today = nowIso.split('T')[0];
+  const id = String(payload.id || ('LEAD-' + Date.now()));
+  const row = Object.assign({}, payload, {
+    id,
+    stage: String(payload.stage || 'Inquiry Stage').trim() || 'Inquiry Stage',
+    temperature: String(payload.temperature || 'Cold').trim() || 'Cold',
+    createdAt: String(payload.createdAt || today),
+    stageEnteredAt: String(payload.stageEnteredAt || nowIso),
+    originalAgent: String(payload.originalAgent || payload.agent || '')
+  });
+
+  await sbFetch('GMerged_Leads', { method: 'POST', body: [row] });
+  await addLeadActivity(session.email, id, 'Note', `Lead created (${row.stage})`).catch(() => {});
+  await ensureAftersalesForClosedLead(row).catch(() => {});
+
+  return { ok: true, id, data: row };
+}
+
 async function updateLead(userEmail, id, data) {
   if (!id) return { ok: false, error: 'Lead ID is required.' };
   const patch = Object.assign({}, data || {}, { db_updated_at: new Date().toISOString() });
@@ -293,7 +365,35 @@ async function updateLead(userEmail, id, data) {
     method: 'PATCH',
     body: patch
   });
+
+  if (isClosedStage(patch.stage)) {
+    const rows = await sbSelectAll('GMerged_Leads', `select=*&id=eq.${encodeURIComponent(String(id))}`);
+    if (rows[0]) await ensureAftersalesForClosedLead(rows[0]).catch(() => {});
+  }
   return { ok: true };
+}
+
+async function updateLeadForSession(token, id, data) {
+  const session = verifySession(token);
+  return updateLead(session.email, id, data);
+}
+
+async function deleteLead(userEmail, id) {
+  if (!id) return { ok: false, error: 'Lead ID is required.' };
+  await sbFetch(`GMerged_Leads?id=eq.${encodeURIComponent(String(id))}`, { method: 'DELETE' });
+  return { ok: true };
+}
+
+async function claimLeadForSession(token, leadId) {
+  const session = verifySession(token);
+  const owner = await getAgentDisplayNameByEmail(session.email);
+  if (!owner) return { ok: false, error: 'Your agent account has no name.' };
+  await sbFetch(`GMerged_Leads?id=eq.${encodeURIComponent(String(leadId))}`, {
+    method: 'PATCH',
+    body: { agent: owner, db_updated_at: new Date().toISOString() }
+  });
+  await addLeadActivity(session.email, leadId, 'Note', `Lead claimed by ${owner}`).catch(() => {});
+  return { ok: true, agent: owner };
 }
 
 async function createLead(userEmail, data) {
@@ -303,6 +403,7 @@ async function createLead(userEmail, data) {
     createdAt: (data && data.createdAt) || new Date().toISOString()
   });
   await sbFetch('GMerged_Leads', { method: 'POST', body: [row] });
+  await ensureAftersalesForClosedLead(row).catch(() => {});
   return { ok: true, id };
 }
 
@@ -1058,7 +1159,11 @@ const HANDLERS = {
   },
   getLeadActivities,
   addLeadActivity,
+  addLeadForSession,
   updateLead,
+  updateLeadForSession,
+  deleteLead,
+  claimLeadForSession,
   createLead,
   getMyAftersalesCases,
   getBuyerPortalCaseDataForCRM,
