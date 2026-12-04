@@ -531,4 +531,24 @@ ALTER TABLE public."Sparky Knowledge"
   ADD COLUMN IF NOT EXISTS db_created_at timestamptz DEFAULT now(),
   ADD COLUMN IF NOT EXISTS db_updated_at timestamptz DEFAULT now();
 
+-- ===== FB_Page_Access =====
+CREATE TABLE IF NOT EXISTS public."FB_Page_Access" (
+  page_id text PRIMARY KEY,
+  page_name text,
+  assigned_agents jsonb NOT NULL DEFAULT '[]'::jsonb,
+  updated_at timestamptz DEFAULT now(),
+  updated_by text
+);
+ALTER TABLE public."FB_Page_Access" ENABLE ROW LEVEL SECURITY;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'FB_Page_Access' AND policyname = 'service_role_all_fb_page_access'
+  ) THEN
+    CREATE POLICY service_role_all_fb_page_access ON public."FB_Page_Access"
+      FOR ALL TO service_role USING (true) WITH CHECK (true);
+  END IF;
+END $$;
+GRANT ALL ON TABLE public."FB_Page_Access" TO service_role;
+
 NOTIFY pgrst, 'reload schema';

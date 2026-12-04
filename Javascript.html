@@ -1748,6 +1748,10 @@
 
   /* ===================== AGENTS ===================== */
   function loadAgentsPage() {
+    var toggleBtn = document.getElementById('btn-toggle-fb-access');
+    if (toggleBtn) toggleBtn.style.display = isAdmin() ? '' : 'none';
+    var card = document.getElementById('fb-page-access-card');
+    if (card && !isAdmin()) card.style.display = 'none';
     var ticket = beginLoad('agents');
     document.getElementById('agents-tbody').innerHTML = '<tr><td colspan="6" class="empty-state">Loading…</td></tr>';
     google.script.run.withSuccessHandler(function (res) {
@@ -1759,6 +1763,142 @@
       if (isStale(ticket)) return;
       onError(err); showLoadError('agents-tbody', err, 6);
     }).getAllAgents();
+  }
+
+  var FB_ACCESS_STATE_ = { pages: [], agents: [], map: {} };
+
+  function toggleFbPageAccessPanel() {
+    if (!isAdmin()) return;
+    var card = document.getElementById('fb-page-access-card');
+    if (!card) return;
+    var opening = card.style.display === 'none';
+    card.style.display = opening ? '' : 'none';
+    if (opening) loadFbPageAccessMatrix();
+  }
+
+  function loadFbPageAccessMatrix() {
+    var box = document.getElementById('fb-access-matrix');
+    var status = document.getElementById('fb-access-status');
+    if (!box) return;
+    box.innerHTML = '<div style="padding:16px;font-size:13px;color:var(--text-muted);">Loading Facebook Pages and Agents…</div>';
+    if (status) status.textContent = '';
+    google.script.run.withSuccessHandler(function (res) {
+      if (!res || !res.ok) {
+        box.innerHTML = '<div style="padding:16px;color:#b91c1c;font-size:13px;">' + escapeHtml((res && res.error) || 'Failed to load matrix.') + '</div>';
+        return;
+      }
+      FB_ACCESS_STATE_.pages = res.pages || [];
+      FB_ACCESS_STATE_.agents = res.agents || [];
+      FB_ACCESS_STATE_.map = {};
+      FB_ACCESS_STATE_.pages.forEach(function (p) {
+        FB_ACCESS_STATE_.map[p.id] = new Set((p.agentEmails || []).map(function (e) { return String(e).toLowerCase(); }));
+      });
+      if (status) {
+        status.innerHTML = res.tableReady === false
+          ? '<span style="color:#b45309;">Note: <code>FB_Page_Access</code> table not yet created in Supabase. Run <code>supabase_schema_parity.sql</code> in Supabase SQL Editor before saving.</span>'
+          : (FB_ACCESS_STATE_.pages.length + ' Facebook Page(s) · ' + FB_ACCESS_STATE_.agents.length + ' Agent(s)');
+      }
+      renderFbPageAccessMatrix();
+    }).withFailureHandler(function (err) {
+      box.innerHTML = '<div style="padding:16px;color:#b91c1c;font-size:13px;">' + escapeHtml((err && err.message) || String(err)) + '</div>';
+    }).getBulkPageAccessMatrix(CURRENT_USER && CURRENT_USER.calendarToken);
+  }
+
+  function renderFbPageAccessMatrix() {
+    var box = document.getElementById('fb-access-matrix');
+    if (!box) return;
+    var q = (document.getElementById('fb-access-search') ? document.getElementById('fb-access-search').value : '').trim().toLowerCase();
+    var pages = FB_ACCESS_STATE_.pages.filter(function (p) {
+      return !q || String(p.name || '').toLowerCase().indexOf(q) > -1 || String(p.id || '').indexOf(q) > -1;
+    });
+    var agents = FB_ACCESS_STATE_.agents.filter(function (a) {
+      return !q || String(a.name || '').toLowerCase().indexOf(q) > -1 || String(a.email || '').toLowerCase().indexOf(q) > -1 || pages.length > 0;
+    });
+    if (!FB_ACCESS_STATE_.pages.length) {
+      box.innerHTML = '<div style="padding:16px;font-size:13px;color:var(--text-muted);">No Facebook Pages connected yet. Connect Pages in Post → Manage Pages.</div>';
+      return;
+    }
+    var listToRender = pages.length ? pages : FB_ACCESS_STATE_.pages;
+    box.innerHTML = listToRender.map(function (p) {
+      var set = FB_ACCESS_STATE_.map[p.id] || new Set();
+      var checks = agents.map(function (a) {
+        var checked = set.has(a.email) ? ' checked' : '';
+        return '<label style="display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border:1px solid #e5e7eb;border-radius:8px;font-size:12px;background:#fafbff;cursor:pointer;">' +
+          '<input type="checkbox" data-page-id="' + escapeHtml(p.id) + '" data-agent-email="' + escapeHtml(a.email) + '"' + checked + ' onchange="onFbAccessCheckChange(this)">' +
+          '<span>' + escapeHtml(a.name || a.email) + '</span></label>';
+      }).join('');
+      return '<div style="padding:12px 14px;border-bottom:1px solid #eef0f6;">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">' +
+          '<div><strong>' + escapeHtml(p.name) + '</strong> <span style="font-size:11px;color:var(--text-muted);">(' + set.size + ' assigned)</span></div>' +
+          '<div style="display:flex;gap:6px;">' +
+            '<button type="button" class="btn btn-outline" style="padding:4px 8px;font-size:11px;" onclick="bulkTogglePageAccess(\'' + escapeHtml(p.id) + '\',true)">Select All</button>' +
+            '<button type="button" class="btn btn-outline" style="padding:4px 8px;font-size:11px;" onclick="bulkTogglePageAccess(\'' + escapeHtml(p.id) + '\',false)">Clear</button>' +
+          '</div>' +
+        '</div>' +
+        '<div style="display:flex;flex-wrap:wrap;gap:6px;">' + checks + '</div>' +
+      '</div>';
+    }).join('');
+  }
+
+  function onFbAccessCheckChange(el) {
+    var pid = el.getAttribute('data-page-id');
+    var email = String(el.getAttribute('data-agent-email') || '').toLowerCase();
+    if (!FB_ACCESS_STATE_.map[pid]) FB_ACCESS_STATE_.map[pid] = new Set();
+    if (el.checked) FB_ACCESS_STATE_.map[pid].add(email);
+    else FB_ACCESS_STATE_.map[pid].delete(email);
+    renderFbPageAccessMatrix();
+  }
+
+  function bulkTogglePageAccess(pageId, selectAll) {
+    var set = FB_ACCESS_STATE_.map[pageId] || new Set();
+    if (selectAll) {
+      FB_ACCESS_STATE_.agents.forEach(function (a) { set.add(a.email); });
+    } else {
+      set.clear();
+    }
+    FB_ACCESS_STATE_.map[pageId] = set;
+    renderFbPageAccessMatrix();
+  }
+
+  function bulkToggleAllFbAccess(selectAll) {
+    FB_ACCESS_STATE_.pages.forEach(function (p) {
+      var set = new Set();
+      if (selectAll) FB_ACCESS_STATE_.agents.forEach(function (a) { set.add(a.email); });
+      FB_ACCESS_STATE_.map[p.id] = set;
+    });
+    renderFbPageAccessMatrix();
+  }
+
+  function saveFbPageAccessMatrix() {
+    if (!isAdmin()) return;
+    var btn = document.getElementById('fb-access-save-btn');
+    var status = document.getElementById('fb-access-status');
+    var payload = FB_ACCESS_STATE_.pages.map(function (p) {
+      return {
+        pageId: p.id,
+        pageName: p.name,
+        agentEmails: Array.from(FB_ACCESS_STATE_.map[p.id] || [])
+      };
+    });
+    if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+    if (status) status.textContent = 'Saving to Supabase & Backup Spreadsheet…';
+    google.script.run.withSuccessHandler(function (res) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Save All Page Assignments'; }
+      if (!res || !res.ok) {
+        var msg = (res && res.error) || 'Failed to save page assignments.';
+        if (status) status.innerHTML = '<span style="color:#b91c1c;">' + escapeHtml(msg) + '</span>';
+        showToast(msg, true);
+        return;
+      }
+      var note = 'Saved ' + res.count + ' page(s) to Supabase' + (res.bridgeSynced ? ' & Backup Spreadsheet.' : ' (Backup Sheet warning: ' + (res.bridgeError || 'pending') + ').');
+      if (status) status.textContent = note;
+      showToast(note);
+    }).withFailureHandler(function (err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Save All Page Assignments'; }
+      var msg = (err && err.message) || String(err);
+      if (status) status.innerHTML = '<span style="color:#b91c1c;">' + escapeHtml(msg) + '</span>';
+      showToast(msg, true);
+    }).saveBulkPageAccessMatrix(CURRENT_USER && CURRENT_USER.calendarToken, payload);
   }
 
   function renderAgents() {

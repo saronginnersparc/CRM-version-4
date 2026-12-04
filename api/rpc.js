@@ -2140,8 +2140,42 @@ async function ec_getCampaignLog(userEmail, campaignId) {
   }
 }
 
+async function loadFbPageAccessMap() {
+  return memoRead('fbPageAccess:all', 60000, async () => {
+    try {
+      const rows = await sbSelectAll('FB_Page_Access', 'select=page_id,page_name,assigned_agents,updated_at,updated_by');
+      const map = new Map();
+      (rows || []).forEach(r => {
+        const id = String((r && r.page_id) || '').trim();
+        if (!id) return;
+        let arr = r.assigned_agents;
+        if (typeof arr === 'string') {
+          try { arr = JSON.parse(arr); } catch (ignore) { arr = []; }
+        }
+        const emails = Array.isArray(arr)
+          ? arr.map(e => String(e || '').trim().toLowerCase()).filter(Boolean)
+          : [];
+        map.set(id, {
+          page_id: id,
+          page_name: String(r.page_name || '').trim(),
+          assigned_agents: Array.from(new Set(emails)),
+          updated_at: String(r.updated_at || ''),
+          updated_by: String(r.updated_by || '')
+        });
+      });
+      return { ok: true, missingTable: false, map };
+    } catch (err) {
+      const msg = String((err && err.message) || err || '');
+      if (/PGRST205|42P01|does not exist|Could not find the table/i.test(msg)) {
+        return { ok: false, missingTable: true, map: new Map() };
+      }
+      return { ok: false, missingTable: false, map: new Map() };
+    }
+  });
+}
+
 async function loadAllFacebookPages() {
-  return memoRead('fbPages:all', 15000, async () => {
+  return memoRead('fbPages:all', 60000, async () => {
     const defaultVersion = String(process.env.FACEBOOK_API_VERSION || 'v26.0').trim() || 'v26.0';
     const byId = new Map();
 
@@ -2170,8 +2204,11 @@ async function loadAllFacebookPages() {
       }
     } catch (ignore) {}
 
-    // 2. UI-managed Pages persisted in existing Facebook_Post_Log table (scales to 50+ pages)
-    const rows = await sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.asc').catch(() => []);
+    // 2. UI-managed Pages persisted in existing Facebook_Post_Log table + dedicated FB_Page_Access table
+    const [rows, accessState] = await Promise.all([
+      sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.asc').catch(() => []),
+      loadFbPageAccessMap()
+    ]);
     rows.forEach(r => {
       try {
         const cfg = JSON.parse(r.submission || '{}');
@@ -2193,8 +2230,125 @@ async function loadAllFacebookPages() {
       } catch (ignore) {}
     });
 
+    // Enforce FB_Page_Access when an entry exists for a page (legacy fallback otherwise)
+    if (accessState && accessState.map && accessState.map.size) {
+      byId.forEach((p, id) => {
+        const entry = accessState.map.get(id);
+        if (entry) {
+          p.agentEmails = entry.assigned_agents.slice();
+        }
+      });
+    }
+
     return Array.from(byId.values());
   });
+}
+
+async function getBulkPageAccessMatrix(token) {
+  try {
+    const session = verifySession(token);
+    if (session.role !== 'admin') throw new Error('Only admins can manage FB Page access.');
+    const [pages, agents, accessState] = await Promise.all([
+      loadAllFacebookPages(),
+      getCachedAgentsAccounts(),
+      loadFbPageAccessMap()
+    ]);
+    const activeAgents = (agents || [])
+      .filter(a => String(a.email || '').trim())
+      .map(a => ({
+        name: String(a.name || '').trim(),
+        email: String(a.email || '').trim().toLowerCase(),
+        team: String(a.team || '').trim(),
+        status: String(a.status || '').trim()
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return {
+      ok: true,
+      tableReady: !(accessState && accessState.missingTable),
+      pages: pages.map(p => ({
+        id: p.id,
+        name: p.name,
+        agentEmails: Array.isArray(p.agentEmails) ? p.agentEmails : []
+      })),
+      agents: activeAgents
+    };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+async function saveBulkPageAccessMatrix(token, assignments) {
+  try {
+    const session = verifySession(token);
+    if (session.role !== 'admin') throw new Error('Only admins can manage FB Page access.');
+    const allPages = await loadAllFacebookPages();
+    const nameById = new Map(allPages.map(p => [String(p.id), p.name]));
+
+    let list = [];
+    if (Array.isArray(assignments)) {
+      list = assignments;
+    } else if (assignments && typeof assignments === 'object') {
+      list = Object.keys(assignments).map(pageId => ({
+        pageId,
+        pageName: nameById.get(String(pageId)) || '',
+        agentEmails: assignments[pageId]
+      }));
+    }
+
+    const nowIso = new Date().toISOString();
+    const updatedBy = String(session.email || '').trim().toLowerCase();
+    const rows = [];
+    list.forEach(item => {
+      const pid = String((item && (item.pageId || item.page_id)) || '').trim();
+      if (!pid) return;
+      const rawEmails = Array.isArray(item.agentEmails || item.assigned_agents)
+        ? (item.agentEmails || item.assigned_agents)
+        : [];
+      const uniqueEmails = Array.from(new Set(
+        rawEmails.map(e => String(e || '').trim().toLowerCase()).filter(Boolean)
+      ));
+      rows.push({
+        page_id: pid,
+        page_name: String((item && (item.pageName || item.page_name)) || nameById.get(pid) || '').trim(),
+        assigned_agents: uniqueEmails,
+        updated_at: nowIso,
+        updated_by: updatedBy
+      });
+    });
+
+    if (!rows.length) return { ok: true, count: 0, bridgeSynced: true };
+
+    try {
+      await sbFetch('FB_Page_Access?on_conflict=page_id', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
+        body: rows
+      });
+    } catch (sbErr) {
+      const msg = String((sbErr && sbErr.message) || sbErr || '');
+      if (/PGRST205|42P01|does not exist|Could not find the table/i.test(msg)) {
+        throw new Error('Supabase table FB_Page_Access does not exist yet. Run supabase_schema_parity.sql in Supabase SQL Editor first.');
+      }
+      throw sbErr;
+    }
+
+    invalidateMemo('fbPageAccess:');
+    invalidateMemo('fbPages:');
+
+    const bridgeRes = await callBuyerPortalWebApp('upsertFbPageAccess', {
+      backupSpreadsheetId: backupSheetId(),
+      rows
+    }).catch(err => ({ ok: false, error: String((err && err.message) || err) }));
+
+    return {
+      ok: true,
+      count: rows.length,
+      bridgeSynced: !!(bridgeRes && bridgeRes.ok),
+      bridgeError: bridgeRes && !bridgeRes.ok ? (bridgeRes.error || 'Bridge sync failed') : ''
+    };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
 }
 
 async function getPostWorkspace(token) {
@@ -4786,7 +4940,9 @@ const HANDLERS = {
   previewDatabaseArchive,
   transferToSpreadsheetDatabase,
   syncToBackupSpreadsheet,
-  searchArchivedRecords
+  searchArchivedRecords,
+  getBulkPageAccessMatrix,
+  saveBulkPageAccessMatrix
 };
 
 module.exports = async function handler(req, res) {
