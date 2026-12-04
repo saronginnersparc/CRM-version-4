@@ -1225,6 +1225,169 @@ async function sendForceTransferReminderEmail() {
   return { ok: true };
 }
 
+// ---------- Agent Calendar Notes (stored in Facebook_Post_Log, 60s cached) ----------
+async function loadAllCalendarNotes_() {
+  return memoRead('calNotes:all', 60000, async () => {
+    const rows = await sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.desc').catch(() => []);
+    const list = [];
+    rows.forEach(r => {
+      const cfg = parsePostJsonCell(r.submission);
+      if (cfg && cfg.__type === 'agent-calendar-note' && cfg.id) {
+        list.push(Object.assign({}, cfg, { _sheet_row: r._sheet_row }));
+      }
+    });
+    return list;
+  });
+}
+
+async function getAgentCalendarNotes(token, month) {
+  try {
+    const session = verifySession(token);
+    const email = String(session.email || '').trim().toLowerCase();
+    const m = String(month || '').trim();
+    if (!/^\d{4}-\d{2}$/.test(m)) throw new Error('Invalid month format (expected YYYY-MM).');
+    const all = await loadAllCalendarNotes_();
+    const notes = {};
+    all.forEach(n => {
+      if (String(n.email || '').trim().toLowerCase() !== email) return;
+      const date = String(n.date || '').trim();
+      if (date.slice(0, 7) !== m) return;
+      if (!notes[date]) notes[date] = [];
+      notes[date].push({
+        id: String(n.id),
+        text: String(n.text || ''),
+        time: String(n.time || ''),
+        createdAt: Number(n.createdAt) || 0,
+        updatedAt: Number(n.updatedAt) || 0,
+        doneAt: Number(n.doneAt) || 0
+      });
+    });
+    Object.keys(notes).forEach(d => {
+      notes[d].sort((a, b) => b.updatedAt - a.updatedAt);
+    });
+    return { ok: true, notes };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+async function getAgentCalendarActivities(token, month) {
+  try {
+    verifySession(token);
+    const m = String(month || '').trim();
+    if (!/^\d{4}-\d{2}$/.test(m)) throw new Error('Invalid month format (expected YYYY-MM).');
+    return { ok: true, notes: {} };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+async function saveAgentCalendarNote(token, date, note, noteId, remove, time) {
+  try {
+    const session = verifySession(token);
+    const email = String(session.email || '').trim().toLowerCase();
+    const d = String(date || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) throw new Error('Invalid date format.');
+    const all = await loadAllCalendarNotes_();
+    const existing = noteId
+      ? all.find(n => String(n.id) === String(noteId) && String(n.email || '').trim().toLowerCase() === email)
+      : null;
+
+    if (remove) {
+      if (existing && existing._sheet_row) {
+        await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(existing._sheet_row))}`, {
+          method: 'DELETE'
+        });
+        invalidateMemo('calNotes:');
+      }
+      return { ok: true, removed: true };
+    }
+
+    const text = String(note || '').trim();
+    if (!text) throw new Error('Note text is required.');
+    const now = Date.now();
+    const id = existing ? String(existing.id) : ('CAL-' + now + '-' + Math.floor(Math.random() * 1000));
+    const payload = {
+      __type: 'agent-calendar-note',
+      archivedAt: '__calendar__',
+      id,
+      email,
+      date: d,
+      text,
+      time: String(time || '').trim(),
+      createdAt: existing ? (Number(existing.createdAt) || now) : now,
+      updatedAt: now,
+      doneAt: existing ? (Number(existing.doneAt) || 0) : 0
+    };
+
+    if (existing && existing._sheet_row) {
+      await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(existing._sheet_row))}`, {
+        method: 'PATCH',
+        body: { submission: JSON.stringify(payload), db_updated_at: new Date().toISOString() }
+      });
+    } else {
+      await sbFetch('Facebook_Post_Log', {
+        method: 'POST',
+        body: [{ _sheet_row: now, submission: JSON.stringify(payload) }]
+      });
+    }
+    invalidateMemo('calNotes:');
+    return {
+      ok: true,
+      note: {
+        id: payload.id,
+        text: payload.text,
+        time: payload.time,
+        createdAt: payload.createdAt,
+        updatedAt: payload.updatedAt,
+        doneAt: payload.doneAt
+      }
+    };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+async function markAgentCalendarNoteDone(token, noteId) {
+  try {
+    const session = verifySession(token);
+    const email = String(session.email || '').trim().toLowerCase();
+    const all = await loadAllCalendarNotes_();
+    const existing = all.find(n => String(n.id) === String(noteId) && String(n.email || '').trim().toLowerCase() === email);
+    if (!existing || !existing._sheet_row) throw new Error('Calendar note not found.');
+    const doneAt = existing.doneAt ? 0 : Date.now();
+    const payload = Object.assign({}, existing, { doneAt, updatedAt: Date.now() });
+    delete payload._sheet_row;
+    await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(existing._sheet_row))}`, {
+      method: 'PATCH',
+      body: { submission: JSON.stringify(payload), db_updated_at: new Date().toISOString() }
+    });
+    invalidateMemo('calNotes:');
+    return { ok: true, doneAt };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+async function getAgentCalendarMonthSummary(token) {
+  try {
+    const session = verifySession(token);
+    const email = String(session.email || '').trim().toLowerCase();
+    const all = await loadAllCalendarNotes_();
+    const months = {};
+    all.forEach(n => {
+      if (String(n.email || '').trim().toLowerCase() !== email) return;
+      const m = String(n.date || '').slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(m)) {
+        months[m] = (months[m] || 0) + 1;
+      }
+    });
+    return { ok: true, months };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
 async function createLead(userEmail, data) {
   const id = String((data && data.id) || ('LEAD-' + Date.now()));
   const row = Object.assign({}, data || {}, {
@@ -5176,6 +5339,11 @@ const HANDLERS = {
   forceTransferLead,
   manualTransferLead,
   sendForceTransferReminderEmail,
+  getAgentCalendarNotes,
+  getAgentCalendarActivities,
+  saveAgentCalendarNote,
+  markAgentCalendarNoteDone,
+  getAgentCalendarMonthSummary,
   createLead,
   getMyAftersalesCases,
   getEligibleLeadsForAftersales,
