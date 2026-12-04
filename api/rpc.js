@@ -1841,7 +1841,11 @@ async function getDatabaseStorageOverview(adminEmail) {
   await requireActiveAdmin(adminEmail);
   const stats = await sbFetch('rpc/get_supabase_storage_stats', { method: 'POST', body: {} });
   const match = SUPABASE_URL.match(/^https:\/\/([a-z0-9-]+)\.supabase\.co$/);
-  const sheetId = String(process.env.AY_SOURCE_SPREADSHEET_ID || '').trim();
+  const sheetId = String(
+    process.env.BACKUP_SPREADSHEET_ID ||
+    process.env.AY_SOURCE_SPREADSHEET_ID ||
+    '1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc'
+  ).trim();
   return {
     ok: true,
     projectRef: match ? match[1] : 'supabase',
