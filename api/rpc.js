@@ -12,6 +12,18 @@ function assertSupabase() {
 }
 
 async function sbFetch(pathAndQuery, options = {}) {
+  const mutating = String(options.method || 'GET').toUpperCase() !== 'GET';
+  if (!mutating) return sbFetchInner(pathAndQuery, options);
+  // Any write invalidates cached full-table reads of that table (clean cache invalidation on writes).
+  const tableName = decodeURIComponent(String(pathAndQuery).split('?')[0]);
+  try {
+    return await sbFetchInner(pathAndQuery, options);
+  } finally {
+    invalidateMemo(`sb:${tableName}:`);
+  }
+}
+
+async function sbFetchInner(pathAndQuery, options = {}) {
   assertSupabase();
   const headers = Object.assign({
     apikey: SUPABASE_KEY,
@@ -32,7 +44,9 @@ async function sbFetch(pathAndQuery, options = {}) {
     const text = await res.text();
     if (res.ok) {
       if (dropped.length) console.warn(`[sbFetch] ${pathAndQuery.split('?')[0]}: dropped unknown columns (run supabase_schema_parity.sql): ${dropped.join(', ')}`);
-      return text ? JSON.parse(text) : null;
+      const parsed = text ? JSON.parse(text) : null;
+      if (options.withMeta) return { data: parsed, contentRange: res.headers.get('content-range') || '' };
+      return parsed;
     }
     // PGRST204 = column missing in Supabase table. Drop that key and retry instead of failing the whole save.
     if (res.status === 400 && body && /PGRST204/.test(text)) {
@@ -77,15 +91,47 @@ function invalidateMemo(prefix) {
   }
 }
 
-async function sbSelectAll(table, query = 'select=*') {
-  const rows = [];
-  for (let offset = 0; ; offset += 1000) {
-    const page = await sbFetch(`${encodeURIComponent(table)}?${query}&limit=1000&offset=${offset}`);
-    if (!Array.isArray(page) || page.length === 0) break;
-    rows.push(...page);
-    if (page.length < 1000) break;
+// Big tables are read in full by many RPCs (Leads, Dashboard, Unassigned, Aftersales eligibility).
+// Cache unfiltered scans briefly and share one in-flight scan between concurrent requests.
+const SB_CACHED_TABLES = new Set(['GMerged_Leads', 'Aftersales_Tracker']);
+const SB_READ_TTL_MS = 10000;
+const SB_PAGE_CONCURRENCY = 6;
+
+async function sbSelectAllUncached(table, query) {
+  const base = `${encodeURIComponent(table)}?${query}&limit=1000`;
+  // First page also returns the exact total (Content-Range) so the rest can be fetched in parallel.
+  const first = await sbFetch(`${base}&offset=0`, { headers: { Prefer: 'count=exact' }, withMeta: true });
+  const rows = Array.isArray(first.data) ? first.data.slice() : [];
+  if (rows.length < 1000) return rows;
+
+  const m = String(first.contentRange || '').match(/\/(\d+)$/);
+  const total = m ? Number(m[1]) : NaN;
+  if (!isFinite(total)) {
+    for (let offset = 1000; ; offset += 1000) {
+      const page = await sbFetch(`${base}&offset=${offset}`);
+      if (!Array.isArray(page) || page.length === 0) break;
+      rows.push(...page);
+      if (page.length < 1000) break;
+    }
+    return rows;
+  }
+
+  const offsets = [];
+  for (let offset = 1000; offset < total; offset += 1000) offsets.push(offset);
+  for (let i = 0; i < offsets.length; i += SB_PAGE_CONCURRENCY) {
+    const batch = offsets.slice(i, i + SB_PAGE_CONCURRENCY);
+    const pages = await Promise.all(batch.map(offset => sbFetch(`${base}&offset=${offset}`)));
+    pages.forEach(page => { if (Array.isArray(page)) rows.push(...page); });
   }
   return rows;
+}
+
+async function sbSelectAll(table, query = 'select=*') {
+  const filtered = /(^|&)[a-zA-Z_]+=(eq|neq|like|ilike|in|gt|gte|lt|lte)\./.test(query);
+  if (!SB_CACHED_TABLES.has(table) || filtered) return sbSelectAllUncached(table, query);
+  const rows = await memoRead(`sb:${table}:${query}`, SB_READ_TTL_MS, () => sbSelectAllUncached(table, query));
+  // Callers get their own row objects so in-place edits never leak into the cache.
+  return rows.map(r => Object.assign({}, r));
 }
 
 // HMAC-signed session token (stateless, works across Vercel serverless invocations)
@@ -274,7 +320,8 @@ async function getLeadsForRole(email, isAdmin) {
 }
 
 async function getUnassignedLeadsForRole(email, isAdmin) {
-  const all = (await sbSelectAll('GMerged_Leads', 'select=*&order=db_created_at.asc,id.asc'))
+  // Filter at the database so only unassigned rows cross the network (JS filter below stays as a safety net).
+  const all = (await sbSelectAll('GMerged_Leads', 'select=*&or=(agent.is.null,agent.eq.,agent.ilike.*unassigned*)&order=db_created_at.asc,id.asc'))
     .map(normalizeLeadFromDb)
     .filter(r => !isInactiveLead(r));
   return all.filter(r => {
