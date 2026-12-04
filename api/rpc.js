@@ -3361,10 +3361,91 @@ async function inboxCustomer(page, conversationId) {
   return customers[0];
 }
 
-async function inboxFindOrEnsureLead(page, customer, conversationId) {
+function isBlankLeadContactValue(val) {
+  const s = String(val == null ? '' : val).trim();
+  return !s || s === '—' || s === '-' || s.toLowerCase() === 'n/a';
+}
+
+function normalizeExtractedPhone(raw) {
+  const text = String(raw || '').trim();
+  if (!text || /,/.test(text)) return '';
+  if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(text) || /^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}$/.test(text)) return '';
+  const digits = text.replace(/\D/g, '');
+  if (digits.length < 7 || digits.length > 15) return '';
+  if (/^(\d)\1+$/.test(digits)) return '';
+  if (!/[+\s\-().]/.test(text) && /00000$/.test(digits) && !/^09\d{9}$/.test(digits)) return '';
+
+  if (/^639\d{9}$/.test(digits)) return '0' + digits.slice(2);
+  if (/^09\d{9}$/.test(digits)) return digits;
+  if (/^9\d{9}$/.test(digits)) return '0' + digits;
+
+  if (text.startsWith('+')) return '+' + digits;
+  if (digits.length >= 10 || /[\s\-().]/.test(text)) return digits;
+  return '';
+}
+
+function extractContactInfoFromMessages_(messages, pageId) {
+  const pid = String(pageId || '');
+  const list = Array.isArray(messages) ? messages.slice() : [];
+  list.sort((a, b) => (Date.parse((a && a.created_time) || 0) || 0) - (Date.parse((b && b.created_time) || 0) || 0));
+
+  let latestPhone = '';
+  let latestEmail = '';
+  const emailRe = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+  const phoneRe = /(?:\+?\d[\d\s\-().]{6,18}\d)/g;
+
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i];
+    if (!m || !m.from || String(m.from.id || '') === pid) continue;
+    const text = String(m.message || '');
+    if (!text) continue;
+
+    const emails = text.match(emailRe);
+    if (emails) {
+      for (let j = 0; j < emails.length; j++) {
+        const em = emails[j].trim();
+        if (em.length <= 254 && !/^[=+\-@]/.test(em)) {
+          latestEmail = em;
+        }
+      }
+    }
+
+    const phones = text.match(phoneRe);
+    if (phones) {
+      for (let j = 0; j < phones.length; j++) {
+        const ph = normalizeExtractedPhone(phones[j]);
+        if (ph) latestPhone = ph;
+      }
+    }
+  }
+  return { contact: latestPhone, email: latestEmail };
+}
+
+async function syncLeadContactFromMessages_(lead, messages, pageId) {
+  if (!lead || !lead.id) return lead;
+  const needContact = isBlankLeadContactValue(lead.contact);
+  const needEmail = isBlankLeadContactValue(lead.email);
+  if (!needContact && !needEmail) return lead;
+
+  const extracted = extractContactInfoFromMessages_(messages, pageId);
+  const patch = {};
+  if (needContact && extracted.contact) patch.contact = extracted.contact;
+  if (needEmail && extracted.email) patch.email = extracted.email;
+  if (!Object.keys(patch).length) return lead;
+
+  patch.db_updated_at = new Date().toISOString();
+  await sbFetch(`GMerged_Leads?id=eq.${encodeURIComponent(lead.id)}`, {
+    method: 'PATCH',
+    body: patch
+  }).catch(() => {});
+  return Object.assign({}, lead, patch);
+}
+
+async function inboxFindOrEnsureLead(page, customer, conversationId, extractedContact) {
   const key = `messenger-${page.id}-${String(customer.id)}`;
   const reqId = `messenger-import:${key}`;
   const leadId = `PM-${page.id}-${String(customer.id)}`;
+  const extra = extractedContact && typeof extractedContact === 'object' ? extractedContact : {};
 
   let rows = await sbSelectAll('GMerged_Leads', `select=*&createRequestId=eq.${encodeURIComponent(reqId)}`);
   if (!rows.length) {
@@ -3373,13 +3454,23 @@ async function inboxFindOrEnsureLead(page, customer, conversationId) {
 
   if (rows.length) {
     const lead = normalizeLeadFromDb(rows[0]);
+    const patch = {};
     if (lead.name === 'Facebook customer' && customer.name && customer.name !== 'Facebook customer') {
-      const safeName = String(customer.name).replace(/^[=+@-]/, v => "'" + v);
+      patch.name = String(customer.name).replace(/^[=+@-]/, v => "'" + v);
+    }
+    if (isBlankLeadContactValue(lead.contact) && extra.contact) {
+      patch.contact = extra.contact;
+    }
+    if (isBlankLeadContactValue(lead.email) && extra.email) {
+      patch.email = extra.email;
+    }
+    if (Object.keys(patch).length) {
+      patch.db_updated_at = new Date().toISOString();
       await sbFetch(`GMerged_Leads?id=eq.${encodeURIComponent(lead.id)}`, {
         method: 'PATCH',
-        body: { name: safeName, db_updated_at: new Date().toISOString() }
+        body: patch
       }).catch(() => {});
-      lead.name = safeName;
+      Object.assign(lead, patch);
     }
     return lead;
   }
@@ -3390,7 +3481,8 @@ async function inboxFindOrEnsureLead(page, customer, conversationId) {
     id: leadId,
     name: String(customer.name || 'Facebook customer').replace(/^[=+@-]/, v => "'" + v),
     agent: '',
-    email: '',
+    contact: extra.contact || '',
+    email: extra.email || '',
     source: 'Facebook Messenger',
     leadSourcePage: String(page.name || '').replace(/^[=+@-]/, v => "'" + v),
     stage: 'Inquiry Stage',
@@ -3496,6 +3588,114 @@ async function getMessengerConversations(token, id, cursor) {
   }
 }
 
+async function getMessengerHistoryCheckpoint_(pageId) {
+  const pid = String(pageId || '');
+  try {
+    const rows = await sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.desc');
+    for (let i = 0; i < rows.length; i++) {
+      const cfg = parsePostJsonCell(rows[i].submission);
+      if (cfg && cfg.__type === 'messenger-history-checkpoint' && String(cfg.pageId || '') === pid) {
+        return Object.assign({ cursor: '', processed: 0, saved: 0, done: false }, cfg, { _sheet_row: rows[i]._sheet_row });
+      }
+    }
+  } catch (ignore) {}
+  return { cursor: '', processed: 0, saved: 0, done: false };
+}
+
+async function saveMessengerHistoryCheckpoint_(pageId, state) {
+  const payload = {
+    __type: 'messenger-history-checkpoint',
+    pageId: String(pageId || ''),
+    cursor: String(state.cursor || ''),
+    processed: Number(state.processed) || 0,
+    saved: Number(state.saved) || 0,
+    done: !!state.done,
+    archivedAt: '__checkpoint__',
+    updatedAt: new Date().toISOString()
+  };
+  if (state._sheet_row) {
+    await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(state._sheet_row))}`, {
+      method: 'PATCH',
+      body: { submission: JSON.stringify(payload), db_updated_at: payload.updatedAt }
+    });
+    return Object.assign({}, payload, { _sheet_row: state._sheet_row });
+  }
+  const rowId = Date.now();
+  await sbFetch('Facebook_Post_Log', {
+    method: 'POST',
+    body: [{ _sheet_row: rowId, submission: JSON.stringify(payload) }]
+  });
+  return Object.assign({}, payload, { _sheet_row: rowId });
+}
+
+async function importMessengerPageLeads(token, id, restart) {
+  try {
+    const { user, page } = await inboxGetPageForUser(token, id);
+    if (!user.admin) throw new Error('Only admins can import all Page leads.');
+
+    let state = await getMessengerHistoryCheckpoint_(page.id);
+    if (restart === true) {
+      state = Object.assign({}, state, { cursor: '', processed: 0, saved: 0, done: false });
+    }
+    if (state.done) {
+      return { ok: true, pageId: page.id, processed: state.processed, saved: state.saved, done: true };
+    }
+
+    const cur = String(state.cursor || '');
+    const cursorParam = cur ? `&after=${encodeURIComponent(cur)}` : '';
+    const fields = 'id,participants,messages.limit(50){from,message,created_time}';
+    const body = await inboxGraph(page, `${page.id}/conversations?platform=messenger&limit=25&fields=${encodeURIComponent(fields)}${cursorParam}`);
+
+    const entries = [];
+    (body.data || []).forEach(thread => {
+      const people = (thread.participants && thread.participants.data) || [];
+      if (!people.some(p => String(p.id) === String(page.id))) return;
+      const customers = people.filter(p => String(p.id) !== String(page.id));
+      if (customers.length !== 1) return;
+      const msgs = (thread.messages && thread.messages.data) || [];
+      const extracted = extractContactInfoFromMessages_(msgs, page.id);
+      entries.push({
+        customer: { id: String(customers[0].id), name: customers[0].name || 'Facebook customer' },
+        conversationId: String(thread.id || ''),
+        extracted
+      });
+    });
+
+    const next = (body.paging && body.paging.next && body.paging.cursors && body.paging.cursors.after) || '';
+    if (next && next === cur) {
+      throw new Error('Facebook returned the same history cursor. Retry or start a new scan.');
+    }
+
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      await inboxFindOrEnsureLead(page, entry.customer, entry.conversationId, entry.extracted);
+    }
+
+    const prefix = `messenger-import:messenger-${page.id}-%`;
+    const savedRows = await sbSelectAll('GMerged_Leads', `select=id&createRequestId=like.${encodeURIComponent(prefix)}`).catch(() => []);
+    const saved = savedRows.length;
+    const processed = (Number(state.processed) || 0) + entries.length;
+    const done = !next;
+
+    await saveMessengerHistoryCheckpoint_(page.id, {
+      _sheet_row: state._sheet_row,
+      cursor: next,
+      processed,
+      saved,
+      done
+    });
+
+    return { ok: true, pageId: page.id, processed, saved, done };
+  } catch (e) {
+    const msg = String((e && e.message) || e || 'Import failed.');
+    return {
+      ok: false,
+      error: msg,
+      retryable: /lock|still running|temporar|rate limit|too many|try again|timeout|fetch/i.test(msg)
+    };
+  }
+}
+
 async function getMessengerMessages(token, id, conversation, cursor) {
   try {
     const { user, page } = await inboxGetPageForUser(token, id);
@@ -3514,11 +3714,13 @@ async function getMessengerMessages(token, id, conversation, cursor) {
         if (i === variants.length - 1 || !err.messengerRejected || !/code 100\)/.test(err.message)) throw err;
       }
     }
+    const items = body.data || [];
+    const updatedLead = await syncLeadContactFromMessages_(record.lead, items, page.id);
     const nextCursor = (body.paging && body.paging.next && body.paging.cursors && body.paging.cursors.after) || '';
     return {
       ok: true,
-      lead: await inboxLeadPayload(user, record.lead),
-      items: body.data || [],
+      lead: await inboxLeadPayload(user, updatedLead),
+      items,
       cursor: nextCursor
     };
   } catch (e) {
@@ -4187,6 +4389,7 @@ const HANDLERS = {
   getMessengerWorkspace,
   getMessengerRevision,
   getMessengerConversations,
+  importMessengerPageLeads,
   getMessengerMessages,
   getMessengerLeadOptions,
   getMessengerCustomerProfile,
