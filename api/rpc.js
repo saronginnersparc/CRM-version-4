@@ -1036,21 +1036,51 @@ async function addLeadForSession(token, data) {
 
 async function updateLead(userEmail, id, data) {
   if (!id) return { ok: false, error: 'Lead ID is required.' };
+  const leadId = String(id);
   const patch = toDbLeadRow(Object.assign({}, data || {}, { db_updated_at: new Date().toISOString() }));
   delete patch.id;
-  await sbFetch(`GMerged_Leads?id=eq.${encodeURIComponent(String(id))}`, {
+
+  const updatedRows = await sbFetch(`GMerged_Leads?id=eq.${encodeURIComponent(leadId)}`, {
     method: 'PATCH',
+    headers: { Prefer: 'return=representation' },
     body: patch
   });
+  const savedLead = Array.isArray(updatedRows) && updatedRows[0]
+    ? normalizeLeadFromDb(updatedRows[0])
+    : normalizeLeadFromDb(Object.assign({ id: leadId }, data || {}));
 
-  let aftersalesSync = null;
   if (isClosedStage(patch.stage)) {
-    const rows = await sbSelectAll('GMerged_Leads', `select=*&id=eq.${encodeURIComponent(String(id))}`);
-    if (rows[0]) {
-      aftersalesSync = await ensureAftersalesForClosedLead(rows[0], userEmail).catch(e => ({ ok: false, error: e.message }));
+    // Fast exact-ID check & insert in Aftersales_Tracker (limit=1, no full-table scan)
+    const existingAs = await sbFetch(
+      `Aftersales_Tracker?select=id,leadId,clientReferenceCode&leadId=eq.${encodeURIComponent(leadId)}&limit=1`
+    ).catch(() => []);
+    if (!Array.isArray(existingAs) || !existingAs.length) {
+      await sbFetch('Aftersales_Tracker', {
+        method: 'POST',
+        body: [{
+          id: 'AS-' + Date.now(),
+          leadId,
+          buyerName: String(savedLead.name || ''),
+          project: String(savedLead.location || ''),
+          houseModel: String(savedLead.property || ''),
+          agent: String(savedLead.agent || ''),
+          clientReferenceCode: '',
+          currentStep: 'Requirement Stage',
+          overallStatus: 'In Progress',
+          portalStageLabel: 'Not linked',
+          createdAt: new Date().toISOString()
+        }]
+      }).catch(err => console.warn('[updateLead] Aftersales_Tracker insert failed:', err && err.message));
     }
+    // Defer slow Buyer Portal / bridge sync so Save Changes returns immediately
+    const bgTask = ensureAftersalesForClosedLead(savedLead, userEmail)
+      .catch(err => console.warn('[updateLead] background Buyer Portal sync failed:', err && err.message));
+    const ctx = globalThis[Symbol.for('@vercel/request-context')];
+    const waitUntil = ctx && typeof ctx.get === 'function' && ctx.get() && ctx.get().waitUntil;
+    if (typeof waitUntil === 'function') waitUntil(bgTask);
   }
-  return { ok: true, aftersalesSync };
+
+  return { ok: true, lead: savedLead, aftersalesSync: null };
 }
 
 async function updateLeadForSession(token, id, data) {
@@ -5094,7 +5124,7 @@ module.exports = async function handler(req, res) {
       const ctx = globalThis[Symbol.for('@vercel/request-context')];
       const waitUntil = ctx && typeof ctx.get === 'function' && ctx.get() && ctx.get().waitUntil;
       if (typeof waitUntil === 'function') waitUntil(pendingMirror);
-      else await pendingMirror;
+      else pendingMirror.catch(() => {});
     }
   } catch (err) {
     const msg = String(err && err.message ? err.message : err);
