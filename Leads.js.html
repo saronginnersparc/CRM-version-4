@@ -338,7 +338,7 @@
     if (admin) headers.push('Agent');
     var headRow = document.getElementById('leads-header-row');
     if (!headRow) return;
-    headRow.innerHTML = headers.map(function (h) { return '<th>' + h + '</th>'; }).join('') + '<th></th>';
+    headRow.innerHTML = headers.map(function (h) { return '<th>' + h + '</th>'; }).join('') + '<th style="text-align:center;">Actions</th>';
   }
 
   function leadsTableColspan_() {
@@ -950,20 +950,9 @@
       CURRENT_RENDERED_LEADS[l.id] = l;
       var safeId = String(l.id).replace(/'/g, "\\'");
       var mtLabel = isLeadUnassigned_(l) ? 'Claim Lead' : 'Manual Transfer';
-      var lostAction = canEditLead_(l)
-        ? '<button type="button" class="icon-btn-action danger" title="Lost Sales" data-tooltip="Lost Sales" aria-label="Mark as Lost Sales" ' +
-          'onclick="markLeadLostSales_(\'' + safeId + '\')">' + ICON_LOST + '</button>'
-        : '';
-      var actionBtns = '<div class="row-actions">' +
-        '<button type="button" class="icon-btn-action" title="Details" data-tooltip="Details" ' +
-          'onclick="openDetailsModalById(\'' + safeId + '\')">' + ICON_EYE + '</button>' +
-        lostAction +
-        (admin ? '<button type="button" class="icon-btn-action" title="Force Transfer" data-tooltip="Force Transfer" ' +
-          'onclick="openForceTransferModalById(\'' + safeId + '\')">' + ICON_TRANSFER + '</button>' : '') +
-        (!admin ? '<button type="button" class="icon-btn-action" title="' + mtLabel + '" data-tooltip="' + mtLabel + '" ' +
-          'onclick="openManualTransferModalById(\'' + safeId + '\')">' + ICON_TRANSFER + '</button>' : '') +
-        (admin ? '<button type="button" class="icon-btn-action danger" title="Delete" data-tooltip="Delete" ' +
-          'onclick="removeLead(\'' + safeId + '\')">' + ICON_TRASH + '</button>' : '') +
+      var actionBtns = '<div class="row-actions" style="justify-content:center;">' +
+        '<button type="button" class="icon-btn-action lead-actions-trigger" title="Actions" aria-label="Actions" ' +
+          'onclick="openLeadRowActionsMenu(event, \'' + safeId + '\')">&#8942;</button>' +
         '</div>';
       var row = '<tr>' +
         '<td><div class="lead-name-cell">' + leadActivityDotHtml_(l) + '<strong>' + (l.name || '') + '</strong>' + (l._archived ? ' <span class="pill" style="background:#eef3ff;color:#222689;font-size:10px;padding:1px 6px;">Archived</span>' : '') + '</div></td>' +
@@ -980,6 +969,55 @@
 
     renderLeadsPagination_(total, pages, start, pageRows.length);
     startStageAgeTimer_();
+  }
+
+  function closeLeadRowActionsMenu() {
+    var menu = document.getElementById('lead-row-actions-menu');
+    if (menu) menu.hidden = true;
+  }
+
+  function openLeadRowActionsMenu(ev, leadId) {
+    if (ev && ev.stopPropagation) ev.stopPropagation();
+    var l = CURRENT_RENDERED_LEADS[leadId];
+    if (!l) return;
+    var menu = document.getElementById('lead-row-actions-menu');
+    if (!menu) {
+      menu = document.createElement('div');
+      menu.id = 'lead-row-actions-menu';
+      menu.className = 'lead-actions-menu';
+      menu.hidden = true;
+      document.body.appendChild(menu);
+      document.addEventListener('click', closeLeadRowActionsMenu);
+      window.addEventListener('scroll', closeLeadRowActionsMenu, true);
+      window.addEventListener('resize', closeLeadRowActionsMenu);
+    }
+    var admin = isAdmin();
+    var safeId = String(l.id).replace(/'/g, "\\'");
+    var mtLabel = isLeadUnassigned_(l) ? 'Claim Lead' : 'Manual Transfer';
+    var items = [
+      '<button type="button" onclick="closeLeadRowActionsMenu();openDetailsModalById(\'' + safeId + '\')">View details</button>',
+      admin
+        ? '<button type="button" onclick="closeLeadRowActionsMenu();openForceTransferModalById(\'' + safeId + '\')">Force Transfer</button>'
+        : '<button type="button" onclick="closeLeadRowActionsMenu();openManualTransferModalById(\'' + safeId + '\')">' + mtLabel + '</button>'
+    ];
+    if (canEditLead_(l)) {
+      items.push('<button type="button" onclick="closeLeadRowActionsMenu();markLeadLostSales_(\'' + safeId + '\')">Lost Sales</button>');
+    }
+    if (admin) {
+      items.push('<button type="button" class="danger" onclick="closeLeadRowActionsMenu();removeLead(\'' + safeId + '\')">Delete</button>');
+    }
+    menu.innerHTML = items.join('');
+    menu.hidden = false;
+
+    var rect = ev.currentTarget.getBoundingClientRect();
+    var mw = menu.offsetWidth || 168;
+    var mh = menu.offsetHeight || 140;
+    var left = Math.max(8, Math.min(window.innerWidth - mw - 8, rect.right - mw));
+    var top = (rect.bottom + 4 + mh > window.innerHeight - 8)
+      ? Math.max(8, rect.top - mh - 4)
+      : rect.bottom + 4;
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
   }
 
   function leadsPageList_(cur, pages) {
