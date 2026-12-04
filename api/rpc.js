@@ -307,12 +307,71 @@ async function addLeadActivity(userEmail, leadId, type, description) {
 
 function isClosedStage(stage) {
   const s = String(stage || '').trim().toLowerCase();
-  return s === 'closed sale' || s === 'closed sales';
+  return (
+    s === 'closed sale' ||
+    s === 'closed sales' ||
+    s === 'closed won' ||
+    s === 'closed' ||
+    s === 'converted' ||
+    s === 'sold'
+  );
 }
 
-async function ensureAftersalesForClosedLead(lead, userEmail) {
+function generateBuyerReference(lead, usedRefs) {
+  function normalize(value) {
+    return String(value || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+  }
+
+  const project = normalize(lead && lead.location);
+  const fullName = String((lead && lead.name) || '').trim();
+  if (!project || !fullName) {
+    throw new Error('Aftersales saved. Add buyer name and project, then save the lead again to create the Buyer Portal account.');
+  }
+
+  const nameParts = fullName.split(/\s+/);
+  const lastName = normalize(
+    (lead && (lead.lastName || lead.lastname)) ||
+    (fullName.indexOf(',') >= 0 ? fullName.split(',')[0] : nameParts[nameParts.length - 1])
+  );
+  if (!lastName) {
+    throw new Error('Valid buyer last name is required.');
+  }
+
+  const used = new Set((usedRefs || []).map(v => String(v || '').trim().toUpperCase()).filter(Boolean));
+  const base = `${project}-${lastName}`;
+  if (!used.has(base)) return base;
+  let counter = 2;
+  while (used.has(`${base}-${counter}`)) counter++;
+  return `${base}-${counter}`;
+}
+
+async function collectUsedBuyerReferences() {
+  const used = [];
+  const [asRows, leadRows, buyerRows] = await Promise.all([
+    sbSelectAll('Aftersales_Tracker', 'select=clientReferenceCode').catch(() => []),
+    sbSelectAll('GMerged_Leads', 'select=clientReferenceCode').catch(() => []),
+    BUYER_PORTAL_SHEET_ID ? readBuyerPortalTab('Buyers').catch(() => []) : Promise.resolve([])
+  ]);
+  asRows.forEach(r => { if (r && r.clientReferenceCode) used.push(r.clientReferenceCode); });
+  leadRows.forEach(r => { if (r && r.clientReferenceCode) used.push(r.clientReferenceCode); });
+  buyerRows.forEach(r => {
+    const ref = r && (r.ClientReferenceCode || r.ClientRef || r.clientReferenceCode);
+    if (ref) used.push(ref);
+  });
+  return used;
+}
+
+async function ensureAftersalesForClosedLead(leadInput, userEmail, explicitClientRef) {
+  const lead = normalizeLeadFromDb(leadInput);
   if (!lead || !lead.id || !isClosedStage(lead.stage)) return null;
-  const existing = await sbSelectAll('Aftersales_Tracker', `select=id,leadId,clientReferenceCode&leadId=eq.${encodeURIComponent(String(lead.id))}`);
+
+  const existing = await sbSelectAll('Aftersales_Tracker', `select=*&leadId=eq.${encodeURIComponent(String(lead.id))}`);
   let row = existing[0];
 
   if (!row) {
@@ -326,48 +385,105 @@ async function ensureAftersalesForClosedLead(lead, userEmail) {
       agent: String(lead.agent || ''),
       clientReferenceCode: '',
       currentStep: 'Requirement Stage',
-      overallStatus: 'Active',
+      overallStatus: 'In Progress',
       portalStageLabel: 'Not linked',
       createdAt: new Date().toISOString()
     };
     await sbFetch('Aftersales_Tracker', { method: 'POST', body: [row] });
   }
 
-  if (String(row.clientReferenceCode || '').trim()) {
-    return { ok: true, clientReferenceCode: row.clientReferenceCode };
+  let clientRef = String(row.clientReferenceCode || explicitClientRef || '').trim().toUpperCase();
+  if (row.clientReferenceCode && explicitClientRef && String(row.clientReferenceCode).trim().toUpperCase() !== String(explicitClientRef).trim().toUpperCase()) {
+    return { ok: false, error: 'This case is already linked to another Buyer Portal account.' };
   }
 
-  const autoRef = ('BP-' + String(lead.id).replace(/[^A-Za-z0-9]/g, '').slice(-8)).toUpperCase();
-  const portalRes = await callBuyerPortalWebApp('createBuyerAccount', {
-    userEmail: String(userEmail || ''),
-    clientRef: autoRef,
-    fullName: String(lead.name || ''),
-    email: String(lead.email || ''),
-    phone: String(lead.contact || ''),
-    project: String(lead.location || ''),
-    houseModel: String(lead.property || ''),
-    unitBlockLot: String(lead.unitBlockLot || 'TBD'),
-    agentInCharge: String(lead.agent || '')
-  });
+  // If already linked in Aftersales_Tracker, verify Buyer Portal account exists (or create if missing)
+  let existingBuyer = null;
+  if (clientRef && BUYER_PORTAL_SHEET_ID) {
+    const buyers = await readBuyerPortalTab('Buyers').catch(() => []);
+    existingBuyer = buyers.find(b => String(b.ClientReferenceCode || '').trim().toUpperCase() === clientRef) || null;
+  }
 
-  if (!portalRes || (!portalRes.ok && !portalRes.success)) {
+  if (clientRef && existingBuyer) {
     return {
-      ok: false,
-      error: (portalRes && portalRes.error) || 'Failed to auto-create Buyer Portal account.'
+      ok: true,
+      skipped: true,
+      existing: true,
+      portalLinked: true,
+      id: row.id,
+      aftersalesCaseId: row.id,
+      clientReferenceCode: clientRef
     };
   }
 
-  const savedRef = String(portalRes.clientRef || portalRes.clientReferenceCode || autoRef).trim().toUpperCase();
+  if (!String(lead.name || '').trim() || !String(lead.location || '').trim()) {
+    return {
+      ok: false,
+      error: 'Aftersales saved. Add buyer name and project, then save the lead again to create the Buyer Portal account.'
+    };
+  }
+
+  if (!clientRef) {
+    const usedRefs = await collectUsedBuyerReferences();
+    clientRef = generateBuyerReference(lead, usedRefs);
+  }
+
+  // Persist generated clientReferenceCode before calling Buyer Portal
   await sbFetch(`Aftersales_Tracker?leadId=eq.${encodeURIComponent(String(lead.id))}`, {
     method: 'PATCH',
     body: {
-      clientReferenceCode: savedRef,
-      portalStageLabel: 'Requirement Stage',
+      clientReferenceCode: clientRef,
+      db_updated_at: new Date().toISOString()
+    }
+  }).catch(() => {});
+
+  let accountCreated = false;
+  if (!existingBuyer) {
+    const portalRes = await callBuyerPortalWebApp('createBuyerAccount', {
+      userEmail: String(userEmail || ''),
+      clientRef,
+      password: '123456',
+      fullName: String(lead.name || ''),
+      email: String(lead.email || ''),
+      phone: String(lead.contact || ''),
+      project: String(lead.location || ''),
+      houseModel: String(lead.property || ''),
+      unitBlockLot: String(lead.unitBlockLot || ''),
+      agentInCharge: String(lead.agent || ''),
+      targetTurnover: ''
+    });
+
+    if (!portalRes || (!portalRes.ok && !portalRes.success && !portalRes.alreadyExists)) {
+      return {
+        ok: false,
+        error: (portalRes && (portalRes.error || portalRes.message)) || 'Buyer Portal creation failed. Save the lead again to retry.'
+      };
+    }
+    accountCreated = portalRes.alreadyExists !== true;
+    clientRef = String(portalRes.clientRef || portalRes.clientReferenceCode || clientRef).trim().toUpperCase();
+  }
+
+  // Best-effort milestone initialization (if Web App exposes a separate action)
+  await callBuyerPortalWebApp('ensureBuyerMilestones', { clientRef }).catch(() => {});
+
+  await sbFetch(`Aftersales_Tracker?leadId=eq.${encodeURIComponent(String(lead.id))}`, {
+    method: 'PATCH',
+    body: {
+      clientReferenceCode: clientRef,
+      portalStageLabel: 'Requirements',
+      overallStatus: 'In Progress',
       db_updated_at: new Date().toISOString()
     }
   });
 
-  return { ok: true, clientReferenceCode: savedRef };
+  return {
+    ok: true,
+    id: row.id,
+    aftersalesCaseId: row.id,
+    clientReferenceCode: clientRef,
+    portalLinked: true,
+    portalAccountCreated: accountCreated
+  };
 }
 
 async function getAgentDisplayNameByEmail(email) {
@@ -466,9 +582,19 @@ async function createLead(userEmail, data) {
     createdAt: (data && data.createdAt) || new Date().toISOString()
   });
   await sbFetch('GMerged_Leads', { method: 'POST', body: [toDbLeadRow(row)] });
-  await ensureAftersalesForClosedLead(row).catch(() => {});
-  return { ok: true, id };
+  const aftersalesSync = await ensureAftersalesForClosedLead(row, userEmail).catch(e => ({ ok: false, error: e.message }));
+  return { ok: true, id, aftersalesSync };
 }
+
+const BP_STAGE_LABELS = {
+  'requirements-submission': 'Requirements',
+  'downpayment': 'Downpayment',
+  'loan-application': 'Housing Loan Application',
+  'housing-loan-application': 'Housing Loan Application',
+  'loan-take-out': 'Loan Take Out',
+  'house-inspection': 'House Inspection',
+  'house-turnover': 'House Turnover'
+};
 
 async function getMyAftersalesCases(userEmail, userRole) {
   const role = String(userRole || '').trim().toLowerCase();
@@ -500,16 +626,118 @@ async function getMyAftersalesCases(userEmail, userRole) {
   if (role !== 'admin') {
     cases = cases.filter(c => String(c.agent || '').trim().toLowerCase() === agentName);
   }
-  cases = cases
-    .filter(c => c.buyerPortalDeleted !== true && String(c.buyerPortalDeleted || '').toLowerCase() !== 'true')
-    .map(c => {
-      if (!String(c.clientReferenceCode || '').trim() && !c.portalStageLabel) {
-        c.portalStageLabel = 'Not linked';
-      }
+  cases = cases.filter(c => c.buyerPortalDeleted !== true && String(c.buyerPortalDeleted || '').toLowerCase() !== 'true');
+
+  // Enrich linked cases with live Buyer Portal status & current milestone
+  const hasLinked = cases.some(c => String(c.clientReferenceCode || '').trim());
+  let buyersByRef = {};
+  let milestonesByRef = {};
+  let portalSyncOk = true;
+
+  if (hasLinked && BUYER_PORTAL_SHEET_ID) {
+    try {
+      const [buyers, milestoneRows] = await Promise.all([
+        readBuyerPortalTab('Buyers'),
+        readBuyerPortalTab('MilestoneStatus')
+      ]);
+      buyers.forEach(b => {
+        const ref = String(b.ClientReferenceCode || '').trim().toUpperCase();
+        if (ref) buyersByRef[ref] = b;
+      });
+      milestoneRows.forEach(m => {
+        const ref = String(m.ClientReferenceCode || '').trim().toUpperCase();
+        if (!ref) return;
+        if (!milestonesByRef[ref]) milestonesByRef[ref] = [];
+        milestonesByRef[ref].push({
+          id: String(m.MilestoneId || '').trim(),
+          status: String(m.Status || '').trim().toUpperCase(),
+          title: String(m.Title || '').trim()
+        });
+      });
+    } catch (e) {
+      portalSyncOk = false;
+    }
+  }
+
+  cases = cases.map(c => {
+    const ref = String(c.clientReferenceCode || '').trim().toUpperCase();
+    if (!ref) {
+      c.portalStageId = '';
+      c.portalStageLabel = 'Not linked';
+      c.accountStatus = 'INACTIVE';
       return c;
-    });
+    }
+
+    if (!portalSyncOk) {
+      c.portalStageId = c.portalStageId || '';
+      c.portalStageLabel = c.portalStageLabel || 'Requirements';
+      c.accountStatus = 'UNKNOWN';
+      c.portalSyncFailed = true;
+      return c;
+    }
+
+    const buyer = buyersByRef[ref];
+    if (!buyer) {
+      c.portalStageId = '';
+      c.portalStageLabel = c.portalStageLabel || 'Requirements';
+      c.accountStatus = 'INACTIVE';
+      return c;
+    }
+
+    if (buyer.Project) c.project = buyer.Project;
+    if (buyer.AgentInCharge) c.agent = buyer.AgentInCharge;
+    c.accountStatus = String(buyer.AccountStatus || 'ACTIVE').toUpperCase();
+
+    const ms = milestonesByRef[ref] || [];
+    const currentMilestone = ms.find(m => m.status !== 'APPROVED' && m.status !== 'COMPLETED');
+    if (!currentMilestone && ms.length > 0) {
+      c.portalStageId = 'completed';
+      c.portalStageLabel = 'Completed';
+    } else if (currentMilestone) {
+      c.portalStageId = currentMilestone.id || '';
+      c.portalStageLabel = BP_STAGE_LABELS[currentMilestone.id] || currentMilestone.title || 'Requirements';
+    } else {
+      c.portalStageId = 'requirements-submission';
+      c.portalStageLabel = 'Requirements';
+    }
+    return c;
+  });
 
   return { ok: true, data: cases };
+}
+
+async function getEligibleLeadsForAftersales(userEmail) {
+  const emailLower = String(userEmail || '').trim().toLowerCase();
+  const admins = await sbSelectAll('Admin_Accounts', 'select=email,status');
+  const isAdmin = admins.some(a =>
+    String(a.email || '').trim().toLowerCase() === emailLower &&
+    String(a.status || 'active').trim().toLowerCase() === 'active'
+  );
+  let agentName = '';
+  if (!isAdmin) {
+    agentName = await getAgentNameByEmail(userEmail);
+    if (!agentName) return { ok: true, data: [] };
+  }
+
+  const [leads, cases] = await Promise.all([
+    sbSelectAll('GMerged_Leads', 'select=*&order=db_created_at.desc'),
+    sbSelectAll('Aftersales_Tracker', 'select=leadId')
+  ]);
+  const existingLeadIds = new Set(cases.map(c => String(c.leadId || '').trim().toUpperCase()).filter(Boolean));
+  const eligible = leads
+    .map(normalizeLeadFromDb)
+    .filter(l => isClosedStage(l.stage))
+    .filter(l => !existingLeadIds.has(String(l.id || '').trim().toUpperCase()))
+    .filter(l => isAdmin || String(l.agent || '').trim().toLowerCase() === agentName);
+
+  return { ok: true, data: eligible };
+}
+
+async function startAftersalesCase(userEmail, leadId, clientRef) {
+  if (!leadId) return { ok: false, error: 'Lead ID is required.' };
+  const rows = await sbSelectAll('GMerged_Leads', `select=*&id=eq.${encodeURIComponent(String(leadId))}`);
+  if (!rows[0]) return { ok: false, error: 'Lead not found.' };
+  return ensureAftersalesForClosedLead(rows[0], userEmail, clientRef);
 }
 
 const BUYER_PORTAL_SHEET_ID = String(
@@ -519,11 +747,31 @@ const BUYER_PORTAL_SHEET_ID = String(
 const BP_MILESTONE_DEFS = [
   { id: 'requirements-submission', index: 1, label: 'Requirements Submission' },
   { id: 'downpayment', index: 2, label: 'Downpayment Stage' },
-  { id: 'housing-loan-application', index: 3, label: 'Housing Loan Application' },
+  { id: 'loan-application', index: 3, label: 'Housing Loan Application' },
   { id: 'loan-take-out', index: 4, label: 'Loan Take Out' },
   { id: 'house-inspection', index: 5, label: 'House Inspection' },
   { id: 'house-turnover', index: 6, label: 'House Turn Over' }
 ];
+
+const BP_DEFAULT_REQUIREMENTS = {
+  'requirements-submission': [
+    { id: 'valid-id', label: 'Valid Government ID', optional: false },
+    { id: 'payslip-income', label: 'Payslip / Proof of Income', optional: false },
+    { id: 'marriage-contract', label: 'Marriage Contract / CENOMAR', optional: true }
+  ],
+  'loan-application': [
+    { id: 'loan-documents', label: 'Housing Loan Application Documents', optional: false }
+  ],
+  'loan-take-out': [
+    { id: 'loan-takeout-doc', label: 'Loan Take Out / Bank Guarantee Document', optional: false }
+  ],
+  'house-inspection': [
+    { id: 'inspection-photo', label: 'House Inspection Photo with Agent', optional: false }
+  ],
+  'house-turnover': [
+    { id: 'turnover-photo', label: 'House Turnover Photo with Agent', optional: false }
+  ]
+};
 
 function bpFormatReqLabel(id) {
   return String(id || '')
@@ -563,6 +811,33 @@ async function getBuyerPortalCaseDataForCRM(userEmail, userRole, clientRef) {
   const ref = String(clientRef || '').trim().toUpperCase();
   if (!ref) {
     return { ok: false, error: 'This Aftersales case is not linked to a Buyer Portal account.' };
+  }
+
+  // Prefer live Buyer Portal Web App response (exact match to BuyerPortal.crmGetBuyerCaseData)
+  if (process.env.BUYER_PORTAL_WEBAPP_URL) {
+    const liveRes = await callBuyerPortalWebApp('getBuyerCaseData', {
+      userEmail: String(userEmail || ''),
+      userRole: role,
+      clientRef: ref
+    }).catch(() => null);
+    if (liveRes && (liveRes.ok === true || liveRes.success === true) && liveRes.buyer) {
+      const buyer = Object.assign({}, liveRes.buyer);
+      delete buyer.Password;
+      if (role === 'agent') {
+        const agentName = await getAgentNameByEmail(userEmail);
+        const assigned = String(buyer.AgentInCharge || '').trim().toLowerCase();
+        if (agentName && assigned && assigned !== agentName) {
+          return { ok: false, error: 'Not authorized to access this buyer.' };
+        }
+      }
+      return {
+        ok: true,
+        data: {
+          buyer,
+          milestones: Array.isArray(liveRes.milestones) ? liveRes.milestones : []
+        }
+      };
+    }
   }
 
   const [buyers, milestoneRows, fileRows, dpRows, dpMonthRows] = await Promise.all([
@@ -619,18 +894,22 @@ async function getBuyerPortalCaseDataForCRM(userEmail, userRole, clientRef) {
     })
     .sort((a, b) => a.monthIndex - b.monthIndex);
 
-  const knownMilestoneIds = new Set(BP_MILESTONE_DEFS.map(d => d.id));
+  const milestoneDefs = BP_MILESTONE_DEFS.map(d => Object.assign({}, d));
+  const knownMilestoneIds = new Set(milestoneDefs.map(d => d.id));
   Object.keys(statusById).forEach(id => {
     if (id && !knownMilestoneIds.has(id)) {
       knownMilestoneIds.add(id);
-      BP_MILESTONE_DEFS.push({ id, index: BP_MILESTONE_DEFS.length + 1, label: bpFormatReqLabel(id) });
+      milestoneDefs.push({ id, index: milestoneDefs.length + 1, label: bpFormatReqLabel(id) });
     }
   });
 
-  const milestones = BP_MILESTONE_DEFS.map(def => {
+  const milestones = milestoneDefs.map(def => {
     const st = statusById[def.id] || {};
     const mFiles = filesForRef.filter(f => String(f.MilestoneId || '').trim() === def.id);
     const reqMap = {};
+    (BP_DEFAULT_REQUIREMENTS[def.id] || []).forEach(r => {
+      reqMap[r.id] = { id: r.id, label: r.label, optional: Boolean(r.optional), files: [] };
+    });
     mFiles.forEach(f => {
       const reqId = String(f.DocRequirementId || 'document').trim();
       if (!reqMap[reqId]) {
@@ -688,7 +967,26 @@ async function callBuyerPortalWebApp(action, payload) {
   }
 }
 
-async function createBuyerPortalAccountForAftersales(userEmail, leadId, clientRef, password, unitBlockLot) {
+function normalizeBuyerPortalResponse(res, fallbackError) {
+  if (!res || (res.ok !== true && res.success !== true && res.alreadyExists !== true)) {
+    return {
+      ok: false,
+      error: (res && (res.error || res.message)) || fallbackError || 'Buyer Portal request failed.'
+    };
+  }
+  return Object.assign({}, res, { ok: true });
+}
+
+async function createBuyerPortalAccountForAftersales(userEmail, userRole, leadId, clientRef, password, unitBlockLot) {
+  // Support legacy 5-arg signature (userEmail, leadId, clientRef, password, unitBlockLot) if ever called without userRole
+  if (unitBlockLot === undefined && password !== undefined && !['admin', 'agent'].includes(String(userRole || '').trim().toLowerCase())) {
+    unitBlockLot = password;
+    password = clientRef;
+    clientRef = leadId;
+    leadId = userRole;
+    userRole = '';
+  }
+
   const ref = String(clientRef || '').trim().toUpperCase();
   const pwd = String(password || '');
   const unit = String(unitBlockLot || '').trim();
@@ -698,7 +996,7 @@ async function createBuyerPortalAccountForAftersales(userEmail, leadId, clientRe
   if (!unit) return { ok: false, error: 'Unit / Block-Lot is required.' };
 
   const leads = await sbSelectAll('GMerged_Leads', `select=*&id=eq.${encodeURIComponent(String(leadId))}`);
-  const lead = leads[0];
+  const lead = normalizeLeadFromDb(leads[0]);
   if (!lead) return { ok: false, error: 'Lead not found.' };
 
   const portalRes = await callBuyerPortalWebApp('createBuyerAccount', {
@@ -711,22 +1009,55 @@ async function createBuyerPortalAccountForAftersales(userEmail, leadId, clientRe
     project: String(lead.location || ''),
     houseModel: String(lead.property || ''),
     unitBlockLot: unit,
-    agentInCharge: String(lead.agent || '')
+    agentInCharge: String(lead.agent || ''),
+    targetTurnover: ''
   });
-  if (!portalRes || (!portalRes.ok && !portalRes.success)) {
-    return { ok: false, error: (portalRes && portalRes.error) || 'Failed to create Buyer Portal account.' };
+  if (!portalRes || (portalRes.ok !== true && portalRes.success !== true && portalRes.alreadyExists !== true)) {
+    return { ok: false, error: (portalRes && (portalRes.error || portalRes.message)) || 'Failed to create Buyer Portal account.' };
   }
 
-  await sbFetch(`Aftersales_Tracker?leadId=eq.${encodeURIComponent(String(leadId))}`, {
-    method: 'PATCH',
-    body: {
-      clientReferenceCode: ref,
-      portalStageLabel: 'Requirement Stage',
-      db_updated_at: new Date().toISOString()
-    }
-  }).catch(() => {});
+  await callBuyerPortalWebApp('ensureBuyerMilestones', { clientRef: ref }).catch(() => {});
 
-  return { ok: true, clientRef: ref, data: portalRes };
+  const existingAs = await sbSelectAll('Aftersales_Tracker', `select=id&leadId=eq.${encodeURIComponent(String(leadId))}`);
+  let caseId = existingAs[0] && existingAs[0].id;
+  if (caseId) {
+    await sbFetch(`Aftersales_Tracker?leadId=eq.${encodeURIComponent(String(leadId))}`, {
+      method: 'PATCH',
+      body: {
+        clientReferenceCode: ref,
+        portalStageLabel: 'Requirements',
+        overallStatus: 'In Progress',
+        db_updated_at: new Date().toISOString()
+      }
+    }).catch(() => {});
+  } else {
+    caseId = 'AS-' + Date.now();
+    await sbFetch('Aftersales_Tracker', {
+      method: 'POST',
+      body: [{
+        id: caseId,
+        leadId: String(leadId),
+        buyerName: String(lead.name || ''),
+        project: String(lead.location || ''),
+        houseModel: String(lead.property || ''),
+        agent: String(lead.agent || ''),
+        clientReferenceCode: ref,
+        currentStep: 'Requirement Stage',
+        overallStatus: 'In Progress',
+        portalStageLabel: 'Requirements',
+        createdAt: new Date().toISOString()
+      }]
+    }).catch(() => {});
+  }
+
+  return {
+    ok: true,
+    clientRef: ref,
+    clientReferenceCode: ref,
+    portalAccountCreated: true,
+    aftersalesCaseId: caseId,
+    data: portalRes
+  };
 }
 
 async function approveBuyerPortalMilestoneForCRM(userEmail, clientRef, milestoneId) {
@@ -734,7 +1065,8 @@ async function approveBuyerPortalMilestoneForCRM(userEmail, clientRef, milestone
   const mId = String(milestoneId || '').trim();
   if (!ref) return { ok: false, error: 'Client Reference Code is required.' };
   if (!mId) return { ok: false, error: 'Milestone ID is required.' };
-  return callBuyerPortalWebApp('approveMilestone', { userEmail, clientRef: ref, milestoneId: mId });
+  const res = await callBuyerPortalWebApp('approveMilestone', { userEmail, clientRef: ref, milestoneId: mId });
+  return normalizeBuyerPortalResponse(res, 'Unable to approve milestone.');
 }
 
 async function requestBuyerPortalMilestoneRevisionForCRM(userEmail, clientRef, milestoneId, reason) {
@@ -744,13 +1076,14 @@ async function requestBuyerPortalMilestoneRevisionForCRM(userEmail, clientRef, m
   if (!ref) return { ok: false, error: 'Client Reference Code is required.' };
   if (!mId) return { ok: false, error: 'Milestone ID is required.' };
   if (!revReason) return { ok: false, error: 'Revision reason is required.' };
-  return callBuyerPortalWebApp('requestMilestoneRevision', { userEmail, clientRef: ref, milestoneId: mId, reason: revReason });
+  const res = await callBuyerPortalWebApp('requestMilestoneRevision', { userEmail, clientRef: ref, milestoneId: mId, reason: revReason });
+  return normalizeBuyerPortalResponse(res, 'Unable to request revision.');
 }
 
 async function uploadBuyerPortalFileForCRM(userEmail, userRole, clientRef, milestoneId, docRequirementId, monthIndex, fileData, fileName, mimeType, documentTitle) {
   const ref = String(clientRef || '').trim().toUpperCase();
   if (!ref) return { ok: false, error: 'Client Reference Code is required.' };
-  return callBuyerPortalWebApp('uploadFile', {
+  const res = await callBuyerPortalWebApp('uploadFile', {
     userEmail,
     userRole,
     clientRef: ref,
@@ -762,23 +1095,25 @@ async function uploadBuyerPortalFileForCRM(userEmail, userRole, clientRef, miles
     mimeType,
     documentTitle: String(documentTitle || '').trim()
   });
+  return normalizeBuyerPortalResponse(res, 'Unable to upload file.');
 }
 
 async function removeBuyerPortalFileForCRM(userEmail, userRole, clientRef, fileId) {
   const ref = String(clientRef || '').trim().toUpperCase();
   if (!ref) return { ok: false, error: 'Client Reference Code is required.' };
-  return callBuyerPortalWebApp('removeFile', {
+  const res = await callBuyerPortalWebApp('removeFile', {
     userEmail,
     userRole,
     clientRef: ref,
     fileId: String(fileId || '').trim()
   });
+  return normalizeBuyerPortalResponse(res, 'Unable to remove file.');
 }
 
 async function replaceBuyerPortalFileForCRM(userEmail, userRole, clientRef, oldFileId, fileData, fileName, mimeType) {
   const ref = String(clientRef || '').trim().toUpperCase();
   if (!ref) return { ok: false, error: 'Client Reference Code is required.' };
-  return callBuyerPortalWebApp('replaceFile', {
+  const res = await callBuyerPortalWebApp('replaceFile', {
     userEmail,
     userRole,
     clientRef: ref,
@@ -787,6 +1122,7 @@ async function replaceBuyerPortalFileForCRM(userEmail, userRole, clientRef, oldF
     fileName,
     mimeType
   });
+  return normalizeBuyerPortalResponse(res, 'Unable to replace file.');
 }
 
 async function getLeadReportData(token) {
@@ -1349,6 +1685,8 @@ const HANDLERS = {
   claimLeadForSession,
   createLead,
   getMyAftersalesCases,
+  getEligibleLeadsForAftersales,
+  startAftersalesCase,
   getBuyerPortalCaseDataForCRM,
   createBuyerPortalAccountForAftersales,
   approveBuyerPortalMilestoneForCRM,
