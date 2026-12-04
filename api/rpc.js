@@ -50,6 +50,28 @@ async function sbFetch(pathAndQuery, options = {}) {
   throw new Error('Supabase request failed after dropping unknown columns: ' + dropped.join(', '));
 }
 
+const MEMO_CACHE = new Map();
+
+async function memoRead(key, ttlMs, fn) {
+  const now = Date.now();
+  const entry = MEMO_CACHE.get(key);
+  if (entry && entry.promise && entry.expiresAt > now) {
+    return entry.promise;
+  }
+  const promise = Promise.resolve().then(fn).catch(err => {
+    MEMO_CACHE.delete(key);
+    throw err;
+  });
+  MEMO_CACHE.set(key, { promise, expiresAt: now + ttlMs });
+  return promise;
+}
+
+function invalidateMemo(prefix) {
+  for (const k of MEMO_CACHE.keys()) {
+    if (!prefix || k.startsWith(prefix)) MEMO_CACHE.delete(k);
+  }
+}
+
 async function sbSelectAll(table, query = 'select=*') {
   const rows = [];
   for (let offset = 0; ; offset += 1000) {
@@ -146,46 +168,56 @@ function parseTcpNumber(v) {
   return n > 0 ? n : null;
 }
 
+async function getCachedAgentsAccounts() {
+  return memoRead('acct:agents', 20000, () => sbSelectAll('Agent_Accounts', 'select=email,name,status'));
+}
+
+async function getCachedAdminAccounts() {
+  return memoRead('acct:admins', 20000, () => sbSelectAll('Admin_Accounts', 'select=email,name,status'));
+}
+
 async function getLookups() {
-  const [agentsRes, modelRows] = await Promise.all([
-    getAgents(),
-    sbSelectAll('Project Models', 'select=*')
-  ]);
-  const projectModels = modelRows
-    .map(r => ({
-      project: String(r.project || '').trim(),
-      houseModel: String(r.houseModel || '').trim()
-    }))
-    .filter(pm => pm.project);
+  return memoRead('lookups:all', 30000, async () => {
+    const [agentsRes, modelRows] = await Promise.all([
+      getAgents(),
+      sbSelectAll('Project Models', 'select=*')
+    ]);
+    const projectModels = modelRows
+      .map(r => ({
+        project: String(r.project || '').trim(),
+        houseModel: String(r.houseModel || '').trim()
+      }))
+      .filter(pm => pm.project);
 
-  // Build projectTcp from Project Models if TCP columns are present; otherwise empty (uniqueProjects falls back to PROJECT_MODELS)
-  const tcpByKey = {};
-  const tcpOrder = [];
-  modelRows.forEach(r => {
-    const p = String(r.project || '').trim();
-    if (!p) return;
-    const minVal = parseTcpNumber(r.min_tcp ?? r['Minimum TCP'] ?? r.minTcp);
-    const maxVal = parseTcpNumber(r.max_tcp ?? r['Maximum TCP'] ?? r.maxTcp);
-    if (minVal === null && maxVal === null) return;
-    const k = p.toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (!tcpByKey[k]) { tcpByKey[k] = { project: p, min: null, max: null }; tcpOrder.push(k); }
-    if (minVal !== null && (tcpByKey[k].min === null || minVal < tcpByKey[k].min)) tcpByKey[k].min = minVal;
-    if (maxVal !== null && (tcpByKey[k].max === null || maxVal > tcpByKey[k].max)) tcpByKey[k].max = maxVal;
+    // Build projectTcp from Project Models if TCP columns are present; otherwise empty (uniqueProjects falls back to PROJECT_MODELS)
+    const tcpByKey = {};
+    const tcpOrder = [];
+    modelRows.forEach(r => {
+      const p = String(r.project || '').trim();
+      if (!p) return;
+      const minVal = parseTcpNumber(r.min_tcp ?? r['Minimum TCP'] ?? r.minTcp);
+      const maxVal = parseTcpNumber(r.max_tcp ?? r['Maximum TCP'] ?? r.maxTcp);
+      if (minVal === null && maxVal === null) return;
+      const k = p.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (!tcpByKey[k]) { tcpByKey[k] = { project: p, min: null, max: null }; tcpOrder.push(k); }
+      if (minVal !== null && (tcpByKey[k].min === null || minVal < tcpByKey[k].min)) tcpByKey[k].min = minVal;
+      if (maxVal !== null && (tcpByKey[k].max === null || maxVal > tcpByKey[k].max)) tcpByKey[k].max = maxVal;
+    });
+
+    return {
+      ok: true,
+      data: {
+        agents: agentsRes.data,
+        projectModels,
+        projectTcp: tcpOrder.map(k => tcpByKey[k]),
+        projectTcpOk: true
+      }
+    };
   });
-
-  return {
-    ok: true,
-    data: {
-      agents: agentsRes.data,
-      projectModels,
-      projectTcp: tcpOrder.map(k => tcpByKey[k]),
-      projectTcpOk: true
-    }
-  };
 }
 
 async function getAgentNameByEmail(email) {
-  const rows = await sbSelectAll('Agent_Accounts', 'select=email,name');
+  const rows = await getCachedAgentsAccounts();
   const found = rows.find(r => String(r.email || '').trim().toLowerCase() === String(email || '').trim().toLowerCase());
   return found ? String(found.name || '').trim().toLowerCase() : '';
 }
@@ -301,11 +333,19 @@ async function getFastDashboardForSession(token) {
 async function getLeadsPageDataForSession(token) {
   const session = verifySession(token);
   const isAdmin = session.role === 'admin';
-  const [leads, unassigned, lookups] = await Promise.all([
-    getLeadsForRole(session.email, isAdmin),
-    getUnassignedLeadsForRole(session.email, isAdmin),
+  const [allRaw, agentName, lookups] = await Promise.all([
+    sbSelectAll('GMerged_Leads', 'select=*&order=db_created_at.asc,id.asc'),
+    isAdmin ? Promise.resolve('') : getAgentNameByEmail(session.email),
     getLookups()
   ]);
+  const all = allRaw.map(normalizeLeadFromDb).filter(r => !isInactiveLead(r));
+  const leads = isAdmin
+    ? all
+    : (agentName ? all.filter(r => String(r.agent || '').trim().toLowerCase() === agentName) : []);
+  const unassigned = all.filter(r => {
+    const a = String(r.agent || '').trim().toLowerCase();
+    return a === '' || a === 'unassigned';
+  });
   return {
     ok: true,
     data: {
@@ -642,23 +682,24 @@ const BP_STAGE_LABELS = {
   'house-turnover': 'House Turnover'
 };
 
-async function getMyAftersalesCases(userEmail, userRole) {
+async function getMyAftersalesCases(userEmail, userRole, refreshPortal) {
   const role = String(userRole || '').trim().toLowerCase();
   const emailLower = String(userEmail || '').trim().toLowerCase();
   if (role !== 'admin' && role !== 'agent') {
     return { ok: false, error: 'Not authorized.' };
   }
+  if (refreshPortal === true) invalidateMemo('bpTab:');
 
   let agentName = '';
   if (role === 'admin') {
-    const admins = await sbSelectAll('Admin_Accounts', 'select=email,status');
+    const admins = await getCachedAdminAccounts();
     const ok = admins.some(a =>
       String(a.email || '').trim().toLowerCase() === emailLower &&
       String(a.status || 'active').trim().toLowerCase() === 'active'
     );
     if (!ok) return { ok: false, error: 'Not authorized.' };
   } else {
-    const agents = await sbSelectAll('Agent_Accounts', 'select=email,name,status');
+    const agents = await getCachedAgentsAccounts();
     const found = agents.find(a =>
       String(a.email || '').trim().toLowerCase() === emailLower &&
       String(a.status || 'active').trim().toLowerCase() === 'active'
@@ -668,41 +709,42 @@ async function getMyAftersalesCases(userEmail, userRole) {
     if (!agentName) return { ok: true, data: [] };
   }
 
-  let cases = await sbSelectAll('Aftersales_Tracker', 'select=*&order=_sheet_row.desc');
+  let buyersByRef = {};
+  let milestonesByRef = {};
+  let portalSyncOk = true;
+
+  const [allCases, bpData] = await Promise.all([
+    sbSelectAll('Aftersales_Tracker', 'select=*&order=_sheet_row.desc'),
+    BUYER_PORTAL_SHEET_ID
+      ? Promise.all([readBuyerPortalTab('Buyers'), readBuyerPortalTab('MilestoneStatus')])
+          .then(([buyers, milestoneRows]) => ({ ok: true, buyers, milestoneRows }))
+          .catch(() => ({ ok: false }))
+      : Promise.resolve({ ok: true, buyers: [], milestoneRows: [] })
+  ]);
+
+  let cases = allCases;
   if (role !== 'admin') {
     cases = cases.filter(c => String(c.agent || '').trim().toLowerCase() === agentName);
   }
   cases = cases.filter(c => c.buyerPortalDeleted !== true && String(c.buyerPortalDeleted || '').toLowerCase() !== 'true');
 
-  // Enrich linked cases with live Buyer Portal status & current milestone
-  const hasLinked = cases.some(c => String(c.clientReferenceCode || '').trim());
-  let buyersByRef = {};
-  let milestonesByRef = {};
-  let portalSyncOk = true;
-
-  if (hasLinked && BUYER_PORTAL_SHEET_ID) {
-    try {
-      const [buyers, milestoneRows] = await Promise.all([
-        readBuyerPortalTab('Buyers'),
-        readBuyerPortalTab('MilestoneStatus')
-      ]);
-      buyers.forEach(b => {
-        const ref = String(b.ClientReferenceCode || '').trim().toUpperCase();
-        if (ref) buyersByRef[ref] = b;
+  if (!bpData.ok) {
+    portalSyncOk = false;
+  } else {
+    (bpData.buyers || []).forEach(b => {
+      const ref = String(b.ClientReferenceCode || '').trim().toUpperCase();
+      if (ref) buyersByRef[ref] = b;
+    });
+    (bpData.milestoneRows || []).forEach(m => {
+      const ref = String(m.ClientReferenceCode || '').trim().toUpperCase();
+      if (!ref) return;
+      if (!milestonesByRef[ref]) milestonesByRef[ref] = [];
+      milestonesByRef[ref].push({
+        id: String(m.MilestoneId || '').trim(),
+        status: String(m.Status || '').trim().toUpperCase(),
+        title: String(m.Title || '').trim()
       });
-      milestoneRows.forEach(m => {
-        const ref = String(m.ClientReferenceCode || '').trim().toUpperCase();
-        if (!ref) return;
-        if (!milestonesByRef[ref]) milestonesByRef[ref] = [];
-        milestonesByRef[ref].push({
-          id: String(m.MilestoneId || '').trim(),
-          status: String(m.Status || '').trim().toUpperCase(),
-          title: String(m.Title || '').trim()
-        });
-      });
-    } catch (e) {
-      portalSyncOk = false;
-    }
+    });
   }
 
   cases = cases.map(c => {
@@ -828,27 +870,29 @@ function bpFormatReqLabel(id) {
 }
 
 async function readBuyerPortalTab(tabName) {
-  const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(BUYER_PORTAL_SHEET_ID)}/gviz/tq?tqx=out:json&headers=1&sheet=${encodeURIComponent(tabName)}`;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`Buyer Portal sheet read failed (${res.status})`);
-  const text = await res.text();
-  const start = text.indexOf('{');
-  const end = text.lastIndexOf('}');
-  if (start < 0 || end < 0) throw new Error('Unexpected Buyer Portal sheet response.');
-  const json = JSON.parse(text.slice(start, end + 1));
-  if (json.status !== 'ok' || !json.table) throw new Error('Buyer Portal sheet query failed.');
+  return memoRead(`bpTab:${tabName}`, 15000, async () => {
+    const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(BUYER_PORTAL_SHEET_ID)}/gviz/tq?tqx=out:json&headers=1&sheet=${encodeURIComponent(tabName)}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`Buyer Portal sheet read failed (${res.status})`);
+    const text = await res.text();
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start < 0 || end < 0) throw new Error('Unexpected Buyer Portal sheet response.');
+    const json = JSON.parse(text.slice(start, end + 1));
+    if (json.status !== 'ok' || !json.table) throw new Error('Buyer Portal sheet query failed.');
 
-  const cols = (json.table.cols || []).map(c => String(c.label || c.id || '').trim());
-  const rows = (json.table.rows || []).map(r => {
-    const obj = {};
-    cols.forEach((col, i) => {
-      if (!col) return;
-      const cell = r.c && r.c[i];
-      obj[col] = cell && cell.v !== undefined && cell.v !== null ? String(cell.v) : '';
+    const cols = (json.table.cols || []).map(c => String(c.label || c.id || '').trim());
+    const rows = (json.table.rows || []).map(r => {
+      const obj = {};
+      cols.forEach((col, i) => {
+        if (!col) return;
+        const cell = r.c && r.c[i];
+        obj[col] = cell && cell.v !== undefined && cell.v !== null ? String(cell.v) : '';
+      });
+      return obj;
     });
-    return obj;
+    return rows;
   });
-  return rows;
 }
 
 async function getBuyerPortalCaseDataForCRM(userEmail, userRole, clientRef) {
@@ -1015,6 +1059,7 @@ async function callBuyerPortalWebApp(action, payload) {
     redirect: 'follow',
     body: JSON.stringify(bodyObj)
   });
+  if (action !== 'getBuyerCaseData') invalidateMemo('bpTab:');
   const text = await res.text();
   try {
     return JSON.parse(text);
