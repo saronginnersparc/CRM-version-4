@@ -1327,56 +1327,27 @@ async function ec_getCampaign(userEmail, campaignId) {
 
 async function loadAllFacebookPages() {
   const defaultVersion = String(process.env.FACEBOOK_API_VERSION || 'v21.0').trim() || 'v21.0';
-  const byId = new Map();
-
-  // 1. Optional env fallback
+  const raw = String(process.env.FACEBOOK_PAGES_JSON || '').trim();
+  if (!raw) return [];
   try {
-    const raw = String(process.env.FACEBOOK_PAGES_JSON || '').trim();
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        parsed.forEach(p => {
-          const id = String((p && p.id) || '').trim();
-          if (!/^\d+$/.test(id) || !p.name) return;
-          byId.set(id, {
-            id,
-            name: String(p.name).trim(),
-            version: String(p.version || defaultVersion).trim() || defaultVersion,
-            accessToken: String(p.messengerToken || p.accessToken || '').trim(),
-            agentEmails: Array.isArray(p.agentEmails)
-              ? p.agentEmails.map(e => String(e || '').trim().toLowerCase()).filter(Boolean)
-              : [],
-            verifiedAt: String(p.verifiedAt || ''),
-            connectedAt: String(p.connectedAt || p.verifiedAt || '')
-          });
-        });
-      }
-    }
-  } catch (ignore) {}
-
-  // 2. Authoritative Supabase Facebook_Pages table
-  const rows = await sbSelectAll('Facebook_Pages', 'select=*&order=name.asc').catch(() => []);
-  rows.forEach(r => {
-    const id = String((r && r.id) || '').trim();
-    if (!/^\d+$/.test(id) || !r.name) return;
-    let emails = r.agentEmails;
-    if (typeof emails === 'string') {
-      try { emails = JSON.parse(emails); } catch (e) { emails = []; }
-    }
-    byId.set(id, {
-      id,
-      name: String(r.name).trim(),
-      version: String(r.version || defaultVersion).trim() || defaultVersion,
-      accessToken: String(r.accessToken || '').trim(),
-      agentEmails: Array.isArray(emails)
-        ? emails.map(e => String(e || '').trim().toLowerCase()).filter(Boolean)
-        : [],
-      verifiedAt: String(r.verifiedAt || ''),
-      connectedAt: String(r.connectedAt || r.verifiedAt || '')
-    });
-  });
-
-  return Array.from(byId.values());
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(p => p && /^\d+$/.test(String(p.id || '').trim()) && p.name)
+      .map(p => ({
+        id: String(p.id).trim(),
+        name: String(p.name).trim(),
+        version: String(p.version || defaultVersion).trim() || defaultVersion,
+        accessToken: String(p.messengerToken || p.accessToken || '').trim(),
+        agentEmails: Array.isArray(p.agentEmails)
+          ? p.agentEmails.map(e => String(e || '').trim().toLowerCase()).filter(Boolean)
+          : [],
+        verifiedAt: String(p.verifiedAt || ''),
+        connectedAt: String(p.connectedAt || p.verifiedAt || '')
+      }));
+  } catch (e) {
+    return [];
+  }
 }
 
 async function getPostWorkspace(token) {
@@ -1470,8 +1441,8 @@ async function connectFacebookPage(token, data) {
       return { ok: false, error: 'Facebook Page ID cannot change during an edit. Connect another Page instead.' };
     }
 
-    const existingRows = await sbSelectAll('Facebook_Pages', `select=*&id=eq.${encodeURIComponent(id)}`);
-    const prev = existingRows[0] || null;
+    const allPages = await loadAllFacebookPages();
+    const prev = allPages.find(p => p.id === id) || null;
     if (editingId && !prev) {
       return { ok: false, error: 'Facebook Page is no longer connected. Refresh Pages.' };
     }
@@ -1491,28 +1462,10 @@ async function connectFacebookPage(token, data) {
       return { ok: false, error: 'Unable to connect Page. Facebook could not verify this Page. Check the Page ID, API version, and Page token.' };
     }
 
-    const nowIso = new Date().toISOString();
-    let prevEmails = prev ? prev.agentEmails : [];
-    if (typeof prevEmails === 'string') {
-      try { prevEmails = JSON.parse(prevEmails); } catch (e) { prevEmails = []; }
-    }
-    const row = {
-      id,
-      name: String(body.name),
-      accessToken,
-      version,
-      agentEmails: Array.isArray(prevEmails) ? prevEmails : [],
-      verifiedAt: nowIso,
-      connectedAt: (prev && (prev.connectedAt || prev.verifiedAt)) || nowIso,
-      db_updated_at: nowIso
+    return {
+      ok: false,
+      error: `Verified with Facebook (${body.name}). On Vercel without an extra DB table, add this Page to FACEBOOK_PAGES_JSON in Vercel Environment Variables.`
     };
-
-    if (prev) {
-      await sbFetch(`Facebook_Pages?id=eq.${encodeURIComponent(id)}`, { method: 'PATCH', body: row });
-    } else {
-      await sbFetch('Facebook_Pages', { method: 'POST', body: [row] });
-    }
-    return { ok: true, page: { id, name: String(body.name) } };
   } catch (e) {
     return { ok: false, error: 'Unable to connect Page. ' + String(e.message || e) };
   }
@@ -1524,8 +1477,10 @@ async function disconnectFacebookPage(token, id) {
     if (!user.admin) return { ok: false, error: 'Only an admin can disconnect Pages.' };
     const pageId = String(id || '').trim();
     if (!/^\d{1,30}$/.test(pageId)) return { ok: false, error: 'Invalid Facebook Page ID.' };
-    await sbFetch(`Facebook_Pages?id=eq.${encodeURIComponent(pageId)}`, { method: 'DELETE' });
-    return { ok: true, id: pageId };
+    return {
+      ok: false,
+      error: 'On Vercel, remove this Page from FACEBOOK_PAGES_JSON in Vercel Environment Variables and redeploy.'
+    };
   } catch (e) {
     return { ok: false, error: e.message };
   }
@@ -1536,21 +1491,10 @@ async function saveFacebookPageAssignments(token, id, emails) {
     const user = await inboxVerifyUser(token);
     if (!user.admin) return { ok: false, error: 'Only an admin can assign Pages.' };
     if (!Array.isArray(emails)) return { ok: false, error: 'Choose the agents for this Page.' };
-    const agentsRes = await getPostAssignmentAgents(token);
-    if (!agentsRes.ok) return agentsRes;
-    const allowed = new Set((agentsRes.agents || []).map(a => a.email));
-    const cleaned = Array.from(new Set(emails.map(e => String(e || '').trim().toLowerCase()).filter(Boolean)));
-    if (cleaned.some(e => !allowed.has(e))) {
-      return { ok: false, error: 'An agent is no longer active. Refresh Pages.' };
-    }
-    const pageId = String(id || '').trim();
-    const existing = await sbSelectAll('Facebook_Pages', `select=id&id=eq.${encodeURIComponent(pageId)}`);
-    if (!existing.length) return { ok: false, error: 'Page is no longer connected.' };
-    await sbFetch(`Facebook_Pages?id=eq.${encodeURIComponent(pageId)}`, {
-      method: 'PATCH',
-      body: { agentEmails: cleaned, db_updated_at: new Date().toISOString() }
-    });
-    return { ok: true };
+    return {
+      ok: false,
+      error: 'On Vercel, update agentEmails for this Page inside FACEBOOK_PAGES_JSON in Vercel Environment Variables and redeploy.'
+    };
   } catch (e) {
     return { ok: false, error: e.message };
   }

@@ -531,17 +531,4 @@ ALTER TABLE public."Sparky Knowledge"
   ADD COLUMN IF NOT EXISTS db_created_at timestamptz DEFAULT now(),
   ADD COLUMN IF NOT EXISTS db_updated_at timestamptz DEFAULT now();
 
--- ===== Facebook_Pages (connected Meta Pages + agentEmails for Post & Messenger Inbox) =====
-CREATE TABLE IF NOT EXISTS public."Facebook_Pages" (
-  id text PRIMARY KEY,
-  name text NOT NULL,
-  "accessToken" text NOT NULL,
-  version text NOT NULL,
-  "agentEmails" jsonb DEFAULT '[]'::jsonb,
-  "verifiedAt" text,
-  "connectedAt" text,
-  db_created_at timestamptz DEFAULT now(),
-  db_updated_at timestamptz DEFAULT now()
-);
-
 NOTIFY pgrst, 'reload schema';
