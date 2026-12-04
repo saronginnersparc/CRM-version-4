@@ -189,7 +189,7 @@
       })
       .transferToSpreadsheetDatabase(CURRENT_USER && CURRENT_USER.email, args.mode, args.val);
   }
-  var DB_SYNC_ = { running: false, paused: false, ti: 0, off: 0, tot: { synced: 0, updated: 0, skipped: 0 }, samples: [], retries: 0, lastAt: 0, last: null };
+  var DB_SYNC_ = { running: false, paused: false, fullSync: false, ti: 0, off: 0, tot: { synced: 0, updated: 0, skipped: 0 }, samples: [], retries: 0, lastAt: 0, last: null };
   function dbSyncEl_(id) { return document.getElementById('db-sync-' + id); }
   function dbSyncFmtEta_(ms) {
     if (!isFinite(ms) || ms <= 0) return '\u2014';
@@ -219,8 +219,9 @@
     dbSyncEl_('breakdown').textContent = t.synced + ' synced \u00b7 ' + t.updated + ' updated \u00b7 ' + t.skipped + ' skipped';
   }
   function dbSyncSetButtons_(state) {
-    var btn = dbSyncEl_('btn'), pause = dbSyncEl_('pause-btn');
+    var btn = dbSyncEl_('btn'), fullBtn = document.getElementById('db-full-sync-btn'), pause = dbSyncEl_('pause-btn');
     btn.disabled = state !== 'idle';
+    if (fullBtn) fullBtn.disabled = state !== 'idle';
     btn.textContent = state === 'running' ? 'Syncing\u2026' : (state === 'paused' ? 'Sync paused' : 'Sync to Spreadsheet Now');
     pause.hidden = state === 'idle';
     pause.textContent = state === 'paused' ? 'Resume' : 'Pause';
@@ -250,7 +251,7 @@
       if (DB_SYNC_.paused) { DB_SYNC_.running = false; dbSyncSetButtons_('paused'); dbSyncRender_(r); dbSyncEl_('result').textContent = 'Paused safely. Click Resume to continue \u2014 no duplicates are created.'; return; }
       dbSyncStep_();
     }).withFailureHandler(function (err) { dbSyncFail_((err && err.message) || String(err)); })
-      .syncToBackupSpreadsheet(CURRENT_USER.calendarToken, ti, off);
+      .syncToBackupSpreadsheet(CURRENT_USER.calendarToken, ti, off, DB_SYNC_.fullSync);
   }
   function dbSyncFail_(msg) {
     DB_SYNC_.running = false; DB_SYNC_.paused = true;
@@ -258,12 +259,13 @@
     dbSyncEl_('result').textContent = 'Sync stopped: ' + msg + '. Click Resume to continue from where it stopped \u2014 no duplicates are created.';
     showToast('Sync stopped: ' + msg, true);
   }
-  function runDbBackupSync() {
+  function runDbBackupSync(fullSync) {
     if (!isAdmin() || DB_SYNC_.running || DB_SYNC_.paused) return;
-    DB_SYNC_.running = true; DB_SYNC_.paused = false; DB_SYNC_.ti = 0; DB_SYNC_.off = 0;
+    if (fullSync === true && !confirm('Run a full re-sync of all rows across Supabase into the Backup Spreadsheet?')) return;
+    DB_SYNC_.running = true; DB_SYNC_.paused = false; DB_SYNC_.fullSync = fullSync === true; DB_SYNC_.ti = 0; DB_SYNC_.off = 0;
     DB_SYNC_.tot = { synced: 0, updated: 0, skipped: 0 }; DB_SYNC_.samples = []; DB_SYNC_.retries = 0; DB_SYNC_.last = null;
     dbSyncSetButtons_('running');
-    dbSyncEl_('result').textContent = 'Starting sync\u2026';
+    dbSyncEl_('result').textContent = DB_SYNC_.fullSync ? 'Starting full re-sync\u2026' : 'Starting incremental sync\u2026';
     dbSyncRender_(null, 'Preparing\u2026');
     dbSyncStep_();
   }

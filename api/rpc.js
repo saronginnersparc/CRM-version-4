@@ -97,7 +97,7 @@ function invalidateMemo(prefix) {
 // Writes to these tables are queued by sbFetch, then flushed AFTER the RPC response is sent so the UI stays fast.
 const MIRROR_TABLES = { GMerged_Leads: 'id', Aftersales_Tracker: 'id', Lead_Activities: '_sheet_row' };
 const MIRROR_SYNC_ORDER = [['GMerged_Leads', 'id'], ['Aftersales_Tracker', 'id'], ['Lead_Activities', '_sheet_row']];
-const MIRROR_SYNC_CHUNK = 100;
+const MIRROR_SYNC_CHUNK = 250;
 const MIRROR_PENDING = { pks: new Map(), filters: new Map() };
 
 function backupSheetId() {
@@ -161,12 +161,52 @@ async function flushBackupMirror() {
   }
 }
 
-async function getMirrorTableCounts_() {
-  return memoRead('mirrorCounts:all', 60000, async () => {
+async function getBackupSyncCheckpoint_() {
+  try {
+    const rows = await sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.desc');
+    for (let i = 0; i < rows.length; i++) {
+      const cfg = parsePostJsonCell(rows[i].submission);
+      if (cfg && cfg.__type === 'backup-sync-checkpoint') {
+        return {
+          lastBackupSyncAt: String(cfg.lastBackupSyncAt || ''),
+          _sheet_row: rows[i]._sheet_row
+        };
+      }
+    }
+  } catch (ignore) {}
+  return { lastBackupSyncAt: '', _sheet_row: null };
+}
+
+async function saveBackupSyncCheckpoint_(isoTimestamp, sheetRowOpt) {
+  const payload = {
+    __type: 'backup-sync-checkpoint',
+    archivedAt: '__checkpoint__',
+    lastBackupSyncAt: String(isoTimestamp || new Date().toISOString()),
+    updatedAt: new Date().toISOString()
+  };
+  if (sheetRowOpt) {
+    await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(sheetRowOpt))}`, {
+      method: 'PATCH',
+      body: { submission: JSON.stringify(payload), db_updated_at: payload.updatedAt }
+    }).catch(() => {});
+  } else {
+    await sbFetch('Facebook_Post_Log', {
+      method: 'POST',
+      body: [{ _sheet_row: Date.now(), submission: JSON.stringify(payload) }]
+    }).catch(() => {});
+  }
+}
+
+async function getMirrorTableCounts_(sinceIso) {
+  const cacheKey = `mirrorCounts:${sinceIso || 'all'}`;
+  return memoRead(cacheKey, 60000, async () => {
     const counts = {};
+    const filter = sinceIso
+      ? `&or=(db_updated_at.gte.${encodeURIComponent(sinceIso)},db_created_at.gte.${encodeURIComponent(sinceIso)})`
+      : '';
     await Promise.all(MIRROR_SYNC_ORDER.map(async ([table, pk]) => {
       try {
-        const r = await sbFetch(`${encodeURIComponent(table)}?select=${encodeURIComponent(pk)}&limit=1`, { headers: { Prefer: 'count=exact' }, withMeta: true });
+        const r = await sbFetch(`${encodeURIComponent(table)}?select=${encodeURIComponent(pk)}${filter}&limit=1`, { headers: { Prefer: 'count=exact' }, withMeta: true });
         const m = String((r && r.contentRange) || '').match(/\/(\d+)$/);
         counts[table] = m ? Number(m[1]) : 0;
       } catch (ignore) {
@@ -177,20 +217,35 @@ async function getMirrorTableCounts_() {
   });
 }
 
-async function syncToBackupSpreadsheet(token, tableIndex, offset) {
+async function syncToBackupSpreadsheet(token, tableIndex, offset, fullSync) {
   try {
     const s = verifySession(token);
     if (s.role !== 'admin') throw new Error('Only admins can sync to the Backup Spreadsheet.');
     const ti = Math.max(0, Math.floor(Number(tableIndex) || 0));
     const off = Math.max(0, Math.floor(Number(offset) || 0));
-    const tableCounts = await getMirrorTableCounts_();
+
+    const checkpoint = await getBackupSyncCheckpoint_();
+    let sinceIso = '';
+    if (fullSync !== true && checkpoint.lastBackupSyncAt) {
+      const parsedMs = Date.parse(checkpoint.lastBackupSyncAt);
+      if (isFinite(parsedMs)) {
+        // 5-minute overlap safety buffer so zero rows are missed
+        sinceIso = new Date(parsedMs - 5 * 60 * 1000).toISOString();
+      }
+    }
+    const mode = sinceIso ? 'delta' : 'full';
+
+    const tableCounts = await getMirrorTableCounts_(sinceIso);
     const overallTotal = MIRROR_SYNC_ORDER.reduce((sum, [t]) => sum + (Number(tableCounts[t]) || 0), 0);
     if (ti >= MIRROR_SYNC_ORDER.length) {
-      return { ok: true, done: true, table: '', processed: 0, processedRows: 0, totalRows: 0, overallTotal, overallProcessed: overallTotal, synced: 0, updated: 0, skipped: 0, nextTableIndex: ti, nextOffset: 0 };
+      return { ok: true, done: true, mode, table: '', processed: 0, processedRows: 0, totalRows: 0, overallTotal, overallProcessed: overallTotal, synced: 0, updated: 0, skipped: 0, nextTableIndex: ti, nextOffset: 0 };
     }
     const [table, pk] = MIRROR_SYNC_ORDER[ti];
     const totalRows = Number(tableCounts[table]) || 0;
-    const rows = await sbFetch(`${encodeURIComponent(table)}?select=*&order=${encodeURIComponent(pk)}.asc&limit=${MIRROR_SYNC_CHUNK}&offset=${off}`);
+    const filter = sinceIso
+      ? `&or=(db_updated_at.gte.${encodeURIComponent(sinceIso)},db_created_at.gte.${encodeURIComponent(sinceIso)})`
+      : '';
+    const rows = await sbFetch(`${encodeURIComponent(table)}?select=*${filter}&order=${encodeURIComponent(pk)}.asc&limit=${MIRROR_SYNC_CHUNK}&offset=${off}`);
     const list = Array.isArray(rows) ? rows : [];
     let counts = { synced: 0, updated: 0, skipped: 0 };
     if (list.length) {
@@ -210,8 +265,13 @@ async function syncToBackupSpreadsheet(token, tableIndex, offset) {
     const processedRows = off + list.length;
     const doneBefore = MIRROR_SYNC_ORDER.slice(0, ti).reduce((sum, [t]) => sum + (Number(tableCounts[t]) || 0), 0);
     const isDone = !more && nextTableIndex >= MIRROR_SYNC_ORDER.length;
+    if (isDone) {
+      await saveBackupSyncCheckpoint_(new Date().toISOString(), checkpoint._sheet_row);
+      invalidateMemo('mirrorCounts:');
+    }
     return {
       ok: true,
+      mode,
       table,
       processed: list.length,
       processedRows,
