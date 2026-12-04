@@ -1497,9 +1497,19 @@ async function getAgentCalendarMonthSummary(token) {
       if (String(n.email || '').trim().toLowerCase() !== email) return;
       const m = String(n.date || '').slice(0, 7);
       if (/^\d{4}-\d{2}$/.test(m)) {
-        if (!months[m]) months[m] = { notes: 0, activities: 0 };
+        if (!months[m]) months[m] = { notes: 0, activities: 0, items: [] };
         months[m].notes++;
+        months[m].items.push({
+          id: String(n.id || ''),
+          date: String(n.date || ''),
+          time: String(n.time || ''),
+          text: String(n.text || ''),
+          doneAt: Number(n.doneAt) || 0
+        });
       }
+    });
+    Object.keys(months).forEach(m => {
+      months[m].items.sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.time).localeCompare(String(b.time)));
     });
     return { ok: true, months };
   } catch (e) {
