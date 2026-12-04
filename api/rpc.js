@@ -3387,7 +3387,202 @@ async function adminDeleteUser(adminEmail, id) {
   }
 }
 
+// ---------- Technical Reports & Report a Problem (parity with Main Lead Center Code.js) ----------
+const SUPPORT_REPORT_OTHERS = 'Others (Please specify)';
+const SUPPORT_REPORT_CATALOG = [
+  { name: 'Dashboard', issues: {
+    'Dashboard numbers not loading': 'Medium',
+    'Dashboard numbers incorrect': 'Medium',
+    'Slow loading': 'Low',
+    'Layout or display issue': 'Low' } },
+  { name: 'Leads', issues: {
+    'Cannot save lead': 'High',
+    'Cannot transfer or claim lead': 'High',
+    'Status not updating': 'Medium',
+    'Search or filter error': 'Medium',
+    'Slow loading': 'Low',
+    'Layout or display issue': 'Low' } },
+  { name: 'Aftersales', issues: {
+    'Milestone error': 'High',
+    'Document upload failed': 'High',
+    'Downpayment approval error': 'High',
+    'Status not updating': 'Medium',
+    'Layout or display issue': 'Low' } },
+  { name: 'Calendar', issues: {
+    'Note or reminder not saving': 'Medium',
+    'Reminder not showing': 'Medium',
+    'Layout or display issue': 'Low' } },
+  { name: 'Post', issues: {
+    'Post failed to publish': 'High',
+    'Schedule not working': 'Medium',
+    'Image or photo upload issue': 'Medium',
+    'Layout or display issue': 'Low' } },
+  { name: 'Messenger Inbox', issues: {
+    'Reply not sending': 'High',
+    'Messages not loading': 'Medium',
+    'Layout or display issue': 'Low' } },
+  { name: 'Emails', issues: {
+    'Email not sending': 'High',
+    'Client replies not showing': 'Medium',
+    'Export issue': 'Medium',
+    'Layout or display issue': 'Low' } },
+  { name: 'Reports', issues: {
+    'Numbers incorrect': 'Medium',
+    'Export issue': 'Medium',
+    'Slow loading': 'Low' } },
+  { name: 'Login / Account Access', issues: {
+    'Cannot sign in': 'High',
+    'Account locked': 'High',
+    'PIN reset not working': 'High',
+    'Session expires too often': 'Medium' } },
+  { name: 'Other System Issue', issues: {
+    'Feature not working': 'Medium',
+    'Slow loading': 'Low',
+    'Layout or display issue': 'Low' } }
+];
+
+function getSupportReportCatalog() {
+  return { ok: true, others: SUPPORT_REPORT_OTHERS, categories: SUPPORT_REPORT_CATALOG };
+}
+
+function sanitizeSupportText(val, maxLen) {
+  let s = String(val == null ? '' : val).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim();
+  if (maxLen && s.length > maxLen) s = s.slice(0, maxLen);
+  return s;
+}
+
+async function resolveSupportReportsTable() {
+  try {
+    await sbFetch('Support%20Reports?select=Report%20ID&limit=1');
+    return 'Support Reports';
+  } catch (e) {
+    return 'Support_Reports';
+  }
+}
+
+async function submitProblemReport(data) {
+  try {
+    const input = data || {};
+    const name = sanitizeSupportText(input.name, 120);
+    const phone = String(input.phone || '').replace(/\s+/g, '');
+    const email = String(input.email || '').trim().toLowerCase();
+    const category = String(input.category || '').trim();
+    const issueChoice = String(input.issue || '').trim();
+    const specify = sanitizeSupportText(input.specify, 200);
+    const description = sanitizeSupportText(input.description, 2000);
+    const browserInfo = sanitizeSupportText(input.browserInfo, 600);
+    let accountEmail = String(input.accountEmail || '').trim().toLowerCase();
+
+    if (accountEmail) {
+      const [admins, agents] = await Promise.all([getCachedAdminAccounts(), getCachedAgentsAccounts()]);
+      const valid = admins.concat(agents).some(a =>
+        String(a.email || '').trim().toLowerCase() === accountEmail &&
+        String(a.status || 'active').trim().toLowerCase() === 'active'
+      );
+      if (!valid) accountEmail = '';
+    }
+
+    const cat = SUPPORT_REPORT_CATALOG.find(c => c.name === category);
+    const isOthers = issueChoice === SUPPORT_REPORT_OTHERS;
+    if (!name || name.length < 2) return { ok: false, error: 'Please enter your full name.' };
+    if (!/^09\d{9}$/.test(phone)) return { ok: false, error: 'Contact number must be 11 digits starting with 09.' };
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { ok: false, error: 'Please enter a valid email address.' };
+    if (!cat) return { ok: false, error: 'Please select a valid workspace.' };
+    if (!isOthers && !Object.prototype.hasOwnProperty.call(cat.issues, issueChoice)) {
+      return { ok: false, error: 'Please select a valid issue.' };
+    }
+    if (isOthers && !specify) return { ok: false, error: 'Please specify your issue.' };
+    if (description.length < 10) return { ok: false, error: 'Please describe the problem (at least 10 characters).' };
+
+    const issue = isOthers ? `Others: ${specify}` : issueChoice;
+    const priority = isOthers ? 'Medium' : (cat.issues[issueChoice] || 'Medium');
+    const id = 'R' + Date.now();
+    const table = await resolveSupportReportsTable();
+
+    await sbFetch(table, {
+      method: 'POST',
+      body: [{
+        _sheet_row: Date.now(),
+        'Report ID': id,
+        Timestamp: new Date().toISOString(),
+        'Agent / User': name,
+        'Phone Number': phone,
+        Email: sanitizeSupportText(email, 254),
+        'Category / Module': category,
+        'Specific Issue': sanitizeSupportText(issue, 220),
+        Priority: priority,
+        Description: description,
+        'Browser & System': browserInfo,
+        Status: 'New',
+        'Admin Notes': '',
+        'Reporter Account': accountEmail
+      }]
+    });
+    return { ok: true, id };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function getSupportReports(adminEmail) {
+  try {
+    await requireActiveAdmin(adminEmail);
+    const table = await resolveSupportReportsTable();
+    const rows = await sbSelectAll(table, 'select=*&order=_sheet_row.desc');
+    const mapped = rows.map(r => ({
+      id: String(r['Report ID'] || r.id || ''),
+      timestamp: String(r.Timestamp || r.timestamp || r.createdAt || ''),
+      reporter: String(r['Agent / User'] || r.username || r.reporter || ''),
+      phone: String(r['Phone Number'] || r.phone || '').replace(/^'/, ''),
+      email: String(r.Email || r.email || ''),
+      category: String(r['Category / Module'] || r.category || ''),
+      issue: String(r['Specific Issue'] || r.issueType || r.issue || ''),
+      priority: String(r.Priority || r.priority || 'Medium'),
+      description: String(r.Description || r.description || ''),
+      browserInfo: String(r['Browser & System'] || r.browserInfo || ''),
+      status: String(r.Status || r.status || 'New'),
+      adminNotes: String(r['Admin Notes'] || r.adminNotes || '')
+    })).filter(r => r.id);
+    return { ok: true, data: mapped };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function updateSupportReportStatus(adminEmail, id, status, adminNotes) {
+  try {
+    await requireActiveAdmin(adminEmail);
+    const st = String(status || '').trim();
+    if (!['New', 'In Progress', 'Resolved'].includes(st)) {
+      return { ok: false, error: 'Invalid status.' };
+    }
+    const notes = sanitizeSupportText(adminNotes, 2000);
+    const reportId = String(id || '').trim();
+    if ((st === 'In Progress' || st === 'Resolved') && !notes.trim()) {
+      return { ok: false, error: 'Admin notes are required when setting the status to In Progress or Resolved.' };
+    }
+    if (!reportId) return { ok: false, error: 'Report ID is required.' };
+
+    const table = await resolveSupportReportsTable();
+    await sbFetch(`${encodeURIComponent(table)}?Report%20ID=eq.${encodeURIComponent(reportId)}`, {
+      method: 'PATCH',
+      body: {
+        Status: st,
+        'Admin Notes': notes,
+        db_updated_at: new Date().toISOString()
+      }
+    });
+    return { ok: true, notified: false };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
 const HANDLERS = {
+  getSupportReportCatalog,
+  submitProblemReport,
+  getSupportReports,
+  updateSupportReportStatus,
   getAllAgents,
   adminAddAgent,
   getAllUsers,
