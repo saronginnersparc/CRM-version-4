@@ -217,16 +217,16 @@
             <div class="field"><label>Last Contact</label><input id="dl-lastContact" type="date"></div>
             <div class="field full">
               <label>Notes (you can edit this)</label>
-              <textarea id="dl-notes"></textarea>
-              <button type="button" class="btn btn-outline" id="dl-sync-tags-btn" onclick="syncDetailsNotesWithTags()" style="display:none;margin-top:6px;font-size:12px;padding:6px 12px;">
-                &#8635; Sync with Tags
-              </button>
-
-              <div class="tag-notes-wrap" id="dl-tag-notes-block">
-                <div id="dl-tag-templates-row"></div>
-                <div id="dl-tag-categories-container"></div>
-                <div class="tag-progress-bar-bg"><div class="tag-progress-bar-fill" id="dl-tag-progress-fill"></div></div>
-                <div class="tag-progress-label" id="dl-tag-progress-label"></div>
+              <div class="dl-rte-wrap">
+                <div class="dl-rte-toolbar" role="toolbar" aria-label="Notes formatting">
+                  <button type="button" class="dl-rte-btn" onmousedown="event.preventDefault();dlNotesCmd('bold')" title="Bold"><b>B</b></button>
+                  <button type="button" class="dl-rte-btn" onmousedown="event.preventDefault();dlNotesCmd('italic')" title="Italic"><i>I</i></button>
+                  <button type="button" class="dl-rte-btn" onmousedown="event.preventDefault();dlNotesCmd('underline')" title="Underline"><u>U</u></button>
+                  <button type="button" class="dl-rte-btn" onmousedown="event.preventDefault();dlNotesCmd('insertUnorderedList')" title="Bullet List">&bull; List</button>
+                  <button type="button" class="dl-rte-btn" onmousedown="event.preventDefault();dlNotesCmd('insertOrderedList')" title="Numbered List">1. List</button>
+                  <button type="button" class="dl-rte-btn" onmousedown="event.preventDefault();dlNotesCmd('removeFormat')" title="Clear Formatting">Clear</button>
+                </div>
+                <div id="dl-notes" class="dl-rte-editor" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="Add notes..."></div>
               </div>
             </div>
           </div>

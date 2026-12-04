@@ -1804,9 +1804,60 @@ function viewLeadModal(lead) {
 
   // Grows the textarea with its content (the CSS padding-bottom adds extra writing room).
   function autoGrowNotes_(el) {
-    if (!el || el.offsetParent === null) return;   // hidden panel: measured again once visible
+    if (!el || el.offsetParent === null || el.tagName !== 'TEXTAREA') return;   // hidden panel or contenteditable
     el.style.height = 'auto';
     el.style.height = (el.scrollHeight + 2) + 'px';
+  }
+
+  function sanitizeNotesHtml_(html) {
+    var allowed = { B:1, STRONG:1, I:1, EM:1, U:1, UL:1, OL:1, LI:1, P:1, BR:1, DIV:1 };
+    var tmp = document.createElement('div');
+    tmp.innerHTML = String(html || '');
+    function cleanNode(node) {
+      var children = Array.prototype.slice.call(node.childNodes);
+      children.forEach(function (ch) {
+        if (ch.nodeType === 3) return;
+        if (ch.nodeType !== 1) { node.removeChild(ch); return; }
+        var tag = ch.tagName.toUpperCase();
+        if (tag === 'SCRIPT' || tag === 'STYLE') { node.removeChild(ch); return; }
+        cleanNode(ch);
+        if (!allowed[tag]) {
+          while (ch.firstChild) node.insertBefore(ch.firstChild, ch);
+          node.removeChild(ch);
+        } else {
+          Array.prototype.slice.call(ch.attributes).forEach(function (a) { ch.removeAttribute(a.name); });
+        }
+      });
+    }
+    cleanNode(tmp);
+    return tmp.innerHTML;
+  }
+
+  function setDetailsNotesContent_(raw) {
+    var el = document.getElementById('dl-notes');
+    if (!el) return;
+    var s = String(raw == null ? '' : raw);
+    if (/<(b|strong|i|em|u|ul|ol|li|p|br|div)(\s|>|\/)/i.test(s)) {
+      el.innerHTML = sanitizeNotesHtml_(s);
+    } else {
+      el.innerHTML = escapeHtml(s).replace(/\r?\n/g, '<br>');
+    }
+  }
+
+  function getDetailsNotesContent_() {
+    var el = document.getElementById('dl-notes');
+    if (!el) return '';
+    var cleaned = sanitizeNotesHtml_(el.innerHTML).trim();
+    var plain = el.textContent.replace(/\u200B/g, '').trim();
+    if (!plain && !/<(ul|ol|li)\b/i.test(cleaned)) return '';
+    return cleaned;
+  }
+
+  function dlNotesCmd(cmd) {
+    var el = document.getElementById('dl-notes');
+    if (!el) return;
+    el.focus();
+    document.execCommand(cmd, false, null);
   }
 
   // If the notes END with a generated bullet, open a blank writing area after it so the
@@ -2195,7 +2246,7 @@ function viewLeadModal(lead) {
     });
     data.location = document.getElementById('dl-location').value;
     data.property = document.getElementById('dl-property').value;
-    data.notes = String(document.getElementById('dl-notes').value || '').replace(/\s+$/, '');   // saved straight to the Notes column
+    data.notes = getDetailsNotesContent_();   // saved straight to the Notes column
     data.budget = stripBudgetCommas_(data.budget);   // store a plain number, display formatting only
     if (isAdmin()) data.agent = document.getElementById('dl-agent').value;
 
@@ -2268,7 +2319,7 @@ function viewLeadModal(lead) {
       var el = document.getElementById('dl-' + f);
       if (el) el.value = lead[f] || '';
     });
-    document.getElementById('dl-notes').value = lead.notes || '';   // notes stay in the box
+    setDetailsNotesContent_(lead.notes || '');   // notes stay in the box
     formatBudgetInput_(document.getElementById('dl-budget'));
     DETAILS_NOTE_REQUEST = null;
     renderDetailsSavedNotes_(lead);

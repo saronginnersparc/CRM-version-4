@@ -1175,6 +1175,14 @@ canvas{max-width:100%;}
 .tag-cat-badge{font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;background:#eef0f8;color:var(--navy);}
 .tag-cat-chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px;}
 #dl-tag-categories-container .tag-chip{font-size:11.5px;padding:4px 9px;margin:0;line-height:1.25;}
+.dl-rte-wrap{border:1px solid var(--border);border-radius:10px;background:#fff;overflow:hidden;}
+.dl-rte-wrap:focus-within{border-color:var(--navy);box-shadow:0 0 0 3px rgba(34,38,137,0.1);}
+.dl-rte-toolbar{display:flex;flex-wrap:wrap;gap:4px;padding:6px 8px;background:#f7f8fc;border-bottom:1px solid var(--border);}
+.dl-rte-btn{border:1px solid #dce1f0;background:#fff;color:var(--navy-dark);border-radius:6px;padding:4px 9px;font:inherit;font-size:12px;line-height:1.2;cursor:pointer;}
+.dl-rte-btn:hover{background:#eef0fa;border-color:#bfc6e8;}
+.dl-rte-editor{min-height:120px;max-height:280px;overflow-y:auto;padding:10px 12px;font:inherit;font-size:13px;line-height:1.55;color:var(--text);outline:none;}
+.dl-rte-editor:empty:before{content:attr(data-placeholder);color:#9aa3b8;pointer-events:none;}
+.dl-rte-editor ul,.dl-rte-editor ol{margin:4px 0;padding-left:22px;}
 
 /* ============ Fix: table overflow leaking into the page ============ */
 html, body{
