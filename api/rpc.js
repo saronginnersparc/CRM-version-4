@@ -1484,6 +1484,52 @@ async function getPostWorkspace(token) {
   };
 }
 
+async function getFacebookPagePicture(token, pageId) {
+  try {
+    const { page } = await inboxGetPageForUser(token, pageId);
+    let url = '';
+    let lastError = null;
+    try {
+      const body = await inboxGraph(page, `${page.id}/picture?redirect=false&type=normal`);
+      url = String((body && body.data && body.data.url) || '');
+    } catch (err) {
+      lastError = err;
+    }
+    if (!url) {
+      try {
+        const body = await inboxGraph(page, `${page.id}?fields=picture.type(large)`);
+        url = String((body && body.picture && body.picture.data && body.picture.data.url) || '');
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    if (!url && lastError) throw lastError;
+    if (!/^https:\/\/[^\s]+$/i.test(url) || /[?&]access_token=/i.test(url)) {
+      return { ok: true, picture: '', imageData: '' };
+    }
+    let imageData = '';
+    if (/^https:\/\/[^/]*(?:\.fbcdn\.net|\.facebook\.com)\//i.test(url)) {
+      try {
+        const imgRes = await fetch(url);
+        const mime = String(imgRes.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+        if (imgRes.ok && /^image\/(png|jpeg|gif|webp)$/.test(mime)) {
+          const buf = Buffer.from(await imgRes.arrayBuffer());
+          if (buf.length > 0 && buf.length <= 524288) {
+            imageData = `data:${mime};base64,${buf.toString('base64')}`;
+          }
+        }
+      } catch (ignore) {}
+    }
+    return { ok: true, picture: url, imageData };
+  } catch (e) {
+    const msg = String((e && e.message) || '');
+    const safe = /^(This Page is not assigned|Not authorized\.|Ask an admin)/.test(msg)
+      ? msg
+      : 'Facebook could not return the Page photo. Check the Page connection in Manage Pages.';
+    return { ok: false, error: safe };
+  }
+}
+
 async function getPostAssignmentAgents(token) {
   try {
     const user = await inboxVerifyUser(token);
@@ -2675,6 +2721,7 @@ const HANDLERS = {
   ec_listCampaigns,
   ec_getCampaign,
   getPostWorkspace,
+  getFacebookPagePicture,
   getPostAssignmentAgents,
   connectFacebookPage,
   disconnectFacebookPage,
