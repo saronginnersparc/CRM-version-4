@@ -11944,3 +11944,102 @@ function testAftersalesFunctionExists() {
     typeof BuyerPortal
   );
 }
+
+// ============================================================
+// CRM -> BUYER PORTAL HTTP BRIDGE (for Vercel CRM-version-4)
+// ============================================================
+function bridgeJsonOutput_(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function doPost(e) {
+  try {
+    var raw = e && e.postData && e.postData.contents ? String(e.postData.contents) : '{}';
+    var payload = JSON.parse(raw);
+    var expectedSecret = PropertiesService.getScriptProperties().getProperty('CRM_BRIDGE_SECRET');
+    if (expectedSecret && String(payload.bridgeSecret || '') !== String(expectedSecret)) {
+      return bridgeJsonOutput_({ ok: false, error: 'Unauthorized bridge request.' });
+    }
+
+    var action = String(payload.action || '').trim();
+    var ref = String(payload.clientRef || payload.clientReferenceCode || '').trim().toUpperCase();
+
+    if (action === 'createBuyerAccount') {
+      var created = BuyerPortal.crmCreateBuyerAccount({
+        clientRef: ref,
+        password: String(payload.password || '123456'),
+        fullName: String(payload.fullName || ''),
+        email: String(payload.email || ''),
+        phone: String(payload.phone || ''),
+        project: String(payload.project || ''),
+        unitBlockLot: String(payload.unitBlockLot || ''),
+        agentInCharge: String(payload.agentInCharge || ''),
+        targetTurnover: String(payload.targetTurnover || '')
+      });
+      if (created && (created.success === true || created.alreadyExists === true)) {
+        try { BuyerPortal.crmEnsureBuyerMilestones(ref); } catch (ignore) {}
+      }
+      return bridgeJsonOutput_(Object.assign({ ok: Boolean(created && (created.success || created.alreadyExists)), clientRef: ref }, created || {}));
+    }
+
+    if (action === 'ensureBuyerMilestones') {
+      var msRes = BuyerPortal.crmEnsureBuyerMilestones(ref);
+      return bridgeJsonOutput_(Object.assign({ ok: Boolean(msRes && msRes.success) }, msRes || {}));
+    }
+
+    if (action === 'getBuyerCaseData') {
+      var caseRes = BuyerPortal.crmGetBuyerCaseData(ref);
+      return bridgeJsonOutput_(Object.assign({ ok: Boolean(caseRes && caseRes.success) }, caseRes || {}));
+    }
+
+    if (action === 'uploadFile') {
+      var upRes = BuyerPortal.crmUploadBuyerFile(
+        ref,
+        String(payload.milestoneId || '').trim(),
+        String(payload.docRequirementId || '').trim(),
+        payload.monthIndex,
+        payload.fileData,
+        payload.fileName,
+        payload.mimeType,
+        String(payload.documentTitle || '').trim()
+      );
+      return bridgeJsonOutput_(Object.assign({ ok: Boolean(upRes && upRes.success) }, upRes || {}));
+    }
+
+    if (action === 'removeFile') {
+      var rmRes = BuyerPortal.crmRemoveBuyerFile(ref, String(payload.fileId || '').trim());
+      return bridgeJsonOutput_(Object.assign({ ok: Boolean(rmRes && rmRes.success) }, rmRes || {}));
+    }
+
+    if (action === 'replaceFile') {
+      var repRes = BuyerPortal.crmReplaceBuyerFile(
+        ref,
+        String(payload.oldFileId || '').trim(),
+        payload.fileData,
+        payload.fileName,
+        payload.mimeType
+      );
+      return bridgeJsonOutput_(Object.assign({ ok: Boolean(repRes && repRes.success) }, repRes || {}));
+    }
+
+    if (action === 'approveMilestone') {
+      var appRes = BuyerPortal.crmApproveMilestone(ref, String(payload.milestoneId || '').trim());
+      return bridgeJsonOutput_(Object.assign({ ok: Boolean(appRes && appRes.success) }, appRes || {}));
+    }
+
+    if (action === 'requestMilestoneRevision') {
+      var revRes = BuyerPortal.crmRequestMilestoneRevision(
+        ref,
+        String(payload.milestoneId || '').trim(),
+        String(payload.reason || '').trim()
+      );
+      return bridgeJsonOutput_(Object.assign({ ok: Boolean(revRes && revRes.success) }, revRes || {}));
+    }
+
+    return bridgeJsonOutput_({ ok: false, error: 'Unknown bridge action: ' + action });
+  } catch (err) {
+    return bridgeJsonOutput_({ ok: false, error: String(err && err.message ? err.message : err) });
+  }
+}

@@ -813,8 +813,8 @@ async function getBuyerPortalCaseDataForCRM(userEmail, userRole, clientRef) {
     return { ok: false, error: 'This Aftersales case is not linked to a Buyer Portal account.' };
   }
 
-  // Prefer live Buyer Portal Web App response (exact match to BuyerPortal.crmGetBuyerCaseData)
-  if (process.env.BUYER_PORTAL_WEBAPP_URL) {
+  // Prefer live Buyer Portal bridge response (exact match to BuyerPortal.crmGetBuyerCaseData)
+  if (process.env.BUYER_PORTAL_BRIDGE_URL || process.env.BUYER_PORTAL_WEBAPP_URL) {
     const liveRes = await callBuyerPortalWebApp('getBuyerCaseData', {
       userEmail: String(userEmail || ''),
       userRole: role,
@@ -949,15 +949,23 @@ async function getBuyerPortalCaseDataForCRM(userEmail, userRole, clientRef) {
 }
 
 async function callBuyerPortalWebApp(action, payload) {
-  const webAppUrl = String(process.env.BUYER_PORTAL_WEBAPP_URL || '').trim();
+  const webAppUrl = String(
+    process.env.BUYER_PORTAL_BRIDGE_URL ||
+    process.env.BUYER_PORTAL_WEBAPP_URL ||
+    ''
+  ).trim();
   if (!webAppUrl) {
-    return { ok: false, error: 'BUYER_PORTAL_WEBAPP_URL is not configured in Vercel Environment Variables.' };
+    return { ok: false, error: 'BUYER_PORTAL_BRIDGE_URL (or BUYER_PORTAL_WEBAPP_URL) is not configured in Vercel Environment Variables.' };
   }
+  const bridgeSecret = String(process.env.BUYER_PORTAL_BRIDGE_SECRET || '').trim();
+  const bodyObj = Object.assign({ action }, payload || {});
+  if (bridgeSecret) bodyObj.bridgeSecret = bridgeSecret;
+
   const res = await fetch(webAppUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     redirect: 'follow',
-    body: JSON.stringify(Object.assign({ action }, payload || {}))
+    body: JSON.stringify(bodyObj)
   });
   const text = await res.text();
   try {
