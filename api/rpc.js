@@ -242,11 +242,24 @@ async function getFastDashboardForSession(token) {
 async function getLeadsPageDataForSession(token) {
   const session = verifySession(token);
   const isAdmin = session.role === 'admin';
-  const [leads, unassigned] = await Promise.all([
+  const [leads, unassigned, lookups] = await Promise.all([
     getLeadsForRole(session.email, isAdmin),
-    getUnassignedLeadsForRole(session.email, isAdmin)
+    getUnassignedLeadsForRole(session.email, isAdmin),
+    getLookups()
   ]);
-  return { ok: true, data: { leads, unassigned } };
+  return {
+    ok: true,
+    data: {
+      leads,
+      unassigned,
+      unassignedCount: unassigned.length,
+      agents: (lookups.data && lookups.data.agents) || [],
+      projectModels: (lookups.data && lookups.data.projectModels) || [],
+      projectTcp: (lookups.data && lookups.data.projectTcp) || [],
+      projectTcpOk: lookups.data ? lookups.data.projectTcpOk !== false : true,
+      followUps: []
+    }
+  };
 }
 
 async function getLeadActivities(userEmail, leadId) {
@@ -964,7 +977,7 @@ async function getDatabaseStorageOverview(adminEmail) {
   await requireActiveAdmin(adminEmail);
   const stats = await sbFetch('rpc/get_supabase_storage_stats', { method: 'POST', body: {} });
   const match = SUPABASE_URL.match(/^https:\/\/([a-z0-9-]+)\.supabase\.co$/);
-  const sheetId = String(process.env.AY_SOURCE_SPREADSHEET_ID || '1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc').trim();
+  const sheetId = String(process.env.AY_SOURCE_SPREADSHEET_ID || '').trim();
   return {
     ok: true,
     projectRef: match ? match[1] : 'supabase',
@@ -973,7 +986,7 @@ async function getDatabaseStorageOverview(adminEmail) {
     backupSheet: {
       id: sheetId,
       name: 'Backup Google Spreadsheet (Archive)',
-      url: `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/edit`
+      url: sheetId ? `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/edit` : '#'
     },
     auditLog: []
   };
