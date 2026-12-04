@@ -310,27 +310,64 @@ function isClosedStage(stage) {
   return s === 'closed sale' || s === 'closed sales';
 }
 
-async function ensureAftersalesForClosedLead(lead) {
+async function ensureAftersalesForClosedLead(lead, userEmail) {
   if (!lead || !lead.id || !isClosedStage(lead.stage)) return null;
-  const existing = await sbSelectAll('Aftersales_Tracker', `select=id,leadId&leadId=eq.${encodeURIComponent(String(lead.id))}`);
-  if (existing.length > 0) return existing[0];
+  const existing = await sbSelectAll('Aftersales_Tracker', `select=id,leadId,clientReferenceCode&leadId=eq.${encodeURIComponent(String(lead.id))}`);
+  let row = existing[0];
 
-  const asId = 'AS-' + Date.now();
-  const row = {
-    id: asId,
-    leadId: String(lead.id),
-    buyerName: String(lead.name || ''),
+  if (!row) {
+    const asId = 'AS-' + Date.now();
+    row = {
+      id: asId,
+      leadId: String(lead.id),
+      buyerName: String(lead.name || ''),
+      project: String(lead.location || ''),
+      houseModel: String(lead.property || ''),
+      agent: String(lead.agent || ''),
+      clientReferenceCode: '',
+      currentStep: 'Requirement Stage',
+      overallStatus: 'Active',
+      portalStageLabel: 'Not linked',
+      createdAt: new Date().toISOString()
+    };
+    await sbFetch('Aftersales_Tracker', { method: 'POST', body: [row] });
+  }
+
+  if (String(row.clientReferenceCode || '').trim()) {
+    return { ok: true, clientReferenceCode: row.clientReferenceCode };
+  }
+
+  const autoRef = ('BP-' + String(lead.id).replace(/[^A-Za-z0-9]/g, '').slice(-8)).toUpperCase();
+  const portalRes = await callBuyerPortalWebApp('createBuyerAccount', {
+    userEmail: String(userEmail || ''),
+    clientRef: autoRef,
+    fullName: String(lead.name || ''),
+    email: String(lead.email || ''),
+    phone: String(lead.contact || ''),
     project: String(lead.location || ''),
     houseModel: String(lead.property || ''),
-    agent: String(lead.agent || ''),
-    clientReferenceCode: '',
-    currentStep: 'Requirement Stage',
-    overallStatus: 'Active',
-    portalStageLabel: 'Not linked',
-    createdAt: new Date().toISOString()
-  };
-  await sbFetch('Aftersales_Tracker', { method: 'POST', body: [row] });
-  return row;
+    unitBlockLot: String(lead.unitBlockLot || 'TBD'),
+    agentInCharge: String(lead.agent || '')
+  });
+
+  if (!portalRes || (!portalRes.ok && !portalRes.success)) {
+    return {
+      ok: false,
+      error: (portalRes && portalRes.error) || 'Failed to auto-create Buyer Portal account.'
+    };
+  }
+
+  const savedRef = String(portalRes.clientRef || portalRes.clientReferenceCode || autoRef).trim().toUpperCase();
+  await sbFetch(`Aftersales_Tracker?leadId=eq.${encodeURIComponent(String(lead.id))}`, {
+    method: 'PATCH',
+    body: {
+      clientReferenceCode: savedRef,
+      portalStageLabel: 'Requirement Stage',
+      db_updated_at: new Date().toISOString()
+    }
+  });
+
+  return { ok: true, clientReferenceCode: savedRef };
 }
 
 async function getAgentDisplayNameByEmail(email) {
@@ -374,10 +411,10 @@ async function addLeadForSession(token, data) {
   const dbRow = toDbLeadRow(row);
   await sbFetch('GMerged_Leads', { method: 'POST', body: [dbRow] });
   await addLeadActivity(session.email, id, 'Note', `Lead created (${row.stage})`).catch(() => {});
-  await ensureAftersalesForClosedLead(row).catch(() => {});
+  const aftersalesSync = await ensureAftersalesForClosedLead(row, session.email).catch(e => ({ ok: false, error: e.message }));
 
   const normalizedRow = normalizeLeadFromDb(row);
-  return { ok: true, id, data: normalizedRow, lead: normalizedRow };
+  return { ok: true, id, data: normalizedRow, lead: normalizedRow, aftersalesSync };
 }
 
 async function updateLead(userEmail, id, data) {
@@ -389,11 +426,14 @@ async function updateLead(userEmail, id, data) {
     body: patch
   });
 
+  let aftersalesSync = null;
   if (isClosedStage(patch.stage)) {
     const rows = await sbSelectAll('GMerged_Leads', `select=*&id=eq.${encodeURIComponent(String(id))}`);
-    if (rows[0]) await ensureAftersalesForClosedLead(rows[0]).catch(() => {});
+    if (rows[0]) {
+      aftersalesSync = await ensureAftersalesForClosedLead(rows[0], userEmail).catch(e => ({ ok: false, error: e.message }));
+    }
   }
-  return { ok: true };
+  return { ok: true, aftersalesSync };
 }
 
 async function updateLeadForSession(token, id, data) {
