@@ -1826,7 +1826,565 @@ async function updateDownpaymentTermForCRM(userEmail, userRole, clientRef, newTe
   return normalizeBuyerPortalResponse(res, 'Unable to update Downpayment Term.');
 }
 
+// ---------- Messenger Inbox (parity with Main Lead Center MessengerServer.js) ----------
+const INBOX_SEND_ATTEMPTS = new Set();
+
+function inboxSafeGraphDetail(message, secret) {
+  let detail = String(message || '');
+  if (secret) detail = detail.split(String(secret)).join('[redacted]');
+  return detail
+    .replace(/https?:\/\/[^\s<>"']+/gi, '[URL removed]')
+    .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
+    .replace(/((?:access_token|appsecret_proof|client_secret|authorization)["']?\s*[:=]\s*["']?)[^\s,"'&}]+/gi, '$1[redacted]')
+    .replace(/[A-Za-z0-9_\-]{80,}/g, '[redacted]')
+    .replace(/[\x00-\x1f\x7f]/g, ' ')
+    .slice(0, 600);
+}
+
+function inboxGetConfiguredPages() {
+  const raw = String(process.env.FACEBOOK_PAGES_JSON || '').trim();
+  if (!raw) {
+    throw new Error('FACEBOOK_PAGES_JSON is not configured in Vercel Environment Variables.');
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (e) {
+    throw new Error('FACEBOOK_PAGES_JSON is not valid JSON.');
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error('FACEBOOK_PAGES_JSON must be a JSON array.');
+  }
+  const defaultVersion = String(process.env.FACEBOOK_API_VERSION || 'v21.0').trim() || 'v21.0';
+  return parsed
+    .filter(p => p && /^\d+$/.test(String(p.id || '').trim()) && p.name)
+    .map(p => ({
+      id: String(p.id).trim(),
+      name: String(p.name).trim(),
+      version: String(p.version || defaultVersion).trim() || defaultVersion,
+      accessToken: String(p.messengerToken || p.accessToken || '').trim(),
+      agentEmails: Array.isArray(p.agentEmails)
+        ? p.agentEmails.map(e => String(e || '').trim().toLowerCase()).filter(Boolean)
+        : []
+    }));
+}
+
+async function inboxVerifyUser(token) {
+  const session = verifySession(token);
+  const admin = session.role === 'admin';
+  const emailLower = String(session.email || '').trim().toLowerCase();
+  if (admin) {
+    const admins = await sbSelectAll('Admin_Accounts', 'select=email,status');
+    const ok = admins.some(a =>
+      String(a.email || '').trim().toLowerCase() === emailLower &&
+      String(a.status || 'active').trim().toLowerCase() === 'active'
+    );
+    if (!ok) throw new Error('Not authorized.');
+  } else {
+    const agents = await sbSelectAll('Agent_Accounts', 'select=email,status');
+    const ok = agents.some(a =>
+      String(a.email || '').trim().toLowerCase() === emailLower &&
+      String(a.status || 'active').trim().toLowerCase() === 'active'
+    );
+    if (!ok) throw new Error('Not authorized.');
+  }
+  return { email: emailLower, admin };
+}
+
+async function inboxGetPageForUser(token, pageId) {
+  const user = await inboxVerifyUser(token);
+  const id = String(pageId || '').trim();
+  const pages = inboxGetConfiguredPages();
+  const page = pages.find(p => p.id === id && (user.admin || p.agentEmails.includes(user.email)));
+  if (!page) throw new Error('This Page is not assigned to your account.');
+  if (!page.accessToken) throw new Error('Ask an admin to configure the Messenger Page access token.');
+  return { user, page };
+}
+
+async function inboxGraph(page, path, payload) {
+  const options = {
+    method: payload ? 'POST' : 'GET',
+    headers: { Authorization: `Bearer ${page.accessToken}` }
+  };
+  if (payload) {
+    options.headers['Content-Type'] = 'application/json';
+    options.body = JSON.stringify(payload);
+  }
+  const res = await fetch(`https://graph.facebook.com/${page.version}/${path}`, options);
+  const text = await res.text();
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch (e) {
+    throw new Error('Unreadable Messenger response. Refresh before retrying.');
+  }
+  if (!res.ok || body.error) {
+    const code = body && body.error ? Number(body.error.code) : 0;
+    const err = new Error(`Messenger rejected this request${code ? ` (code ${code})` : ''}. Check token, messaging permissions and App Review access.`);
+    err.messengerRejected = true;
+    err.graphDetail = inboxSafeGraphDetail(body && body.error && body.error.message, page.accessToken);
+    throw err;
+  }
+  return body;
+}
+
+async function inboxCustomer(page, conversationId) {
+  const conv = String(conversationId || '').trim();
+  if (!/^[a-zA-Z0-9_:\-]{1,256}$/.test(conv)) throw new Error('Invalid conversation.');
+  const body = await inboxGraph(page, `${encodeURIComponent(conv)}?fields=id,participants`);
+  const people = (body.participants && body.participants.data) || [];
+  if (!people.some(p => String(p.id) === page.id)) {
+    throw new Error('Conversation does not belong to this Page.');
+  }
+  const customers = people.filter(p => String(p.id) !== page.id);
+  if (customers.length !== 1) throw new Error('Only individual conversations are supported.');
+  return customers[0];
+}
+
+async function inboxFindOrEnsureLead(page, customer, conversationId) {
+  const key = `messenger-${page.id}-${String(customer.id)}`;
+  const reqId = `messenger-import:${key}`;
+  const leadId = `PM-${page.id}-${String(customer.id)}`;
+
+  let rows = await sbSelectAll('GMerged_Leads', `select=*&createRequestId=eq.${encodeURIComponent(reqId)}`);
+  if (!rows.length) {
+    rows = await sbSelectAll('GMerged_Leads', `select=*&id=eq.${encodeURIComponent(leadId)}`);
+  }
+
+  if (rows.length) {
+    const lead = normalizeLeadFromDb(rows[0]);
+    if (lead.name === 'Facebook customer' && customer.name && customer.name !== 'Facebook customer') {
+      const safeName = String(customer.name).replace(/^[=+@-]/, v => "'" + v);
+      await sbFetch(`GMerged_Leads?id=eq.${encodeURIComponent(lead.id)}`, {
+        method: 'PATCH',
+        body: { name: safeName, db_updated_at: new Date().toISOString() }
+      }).catch(() => {});
+      lead.name = safeName;
+    }
+    return lead;
+  }
+
+  const nowIso = new Date().toISOString();
+  const today = nowIso.split('T')[0];
+  const newLead = {
+    id: leadId,
+    name: String(customer.name || 'Facebook customer').replace(/^[=+@-]/, v => "'" + v),
+    agent: '',
+    email: '',
+    source: 'Facebook Messenger',
+    leadSourcePage: String(page.name || '').replace(/^[=+@-]/, v => "'" + v),
+    stage: 'Inquiry Stage',
+    temperature: 'Cold',
+    createRequestId: reqId,
+    createdAt: today,
+    lastContact: today,
+    stageEnteredAt: nowIso,
+    sourceSheet: 'Page_Message_Leads',
+    platform: 'messenger',
+    notes: `Messenger Page ID: ${page.id}\nMessenger customer ID: ${customer.id}\nConversation: ${String(conversationId || '')}`
+  };
+  await sbFetch('GMerged_Leads', { method: 'POST', body: [toDbLeadRow(newLead)] });
+  return newLead;
+}
+
+async function inboxCanReadLead(user, lead) {
+  if (user.admin) return true;
+  const owner = String(lead.agent || '').trim().toLowerCase();
+  if (!owner || owner === 'unassigned') return true;
+  const agentName = await getAgentNameByEmail(user.email);
+  return !!agentName && owner === agentName;
+}
+
+async function inboxCanEditLead(user, lead) {
+  if (user.admin) return true;
+  const owner = String(lead.agent || '').trim().toLowerCase();
+  if (!owner || owner === 'unassigned') return false;
+  const agentName = await getAgentNameByEmail(user.email);
+  return !!agentName && owner === agentName;
+}
+
+async function inboxAuthorizedRecord(token, page, conversationId, user) {
+  const customer = await inboxCustomer(page, conversationId);
+  const lead = await inboxFindOrEnsureLead(page, customer, conversationId);
+  if (!(await inboxCanReadLead(user, lead))) {
+    throw new Error('This conversation is assigned to another agent.');
+  }
+  return { customer, lead };
+}
+
+async function inboxLeadPayload(user, lead) {
+  return {
+    id: lead.id,
+    agent: lead.agent || '',
+    automatic: true,
+    canEdit: await inboxCanEditLead(user, lead),
+    data: lead
+  };
+}
+
+async function getMessengerWorkspace(token) {
+  try {
+    const user = await inboxVerifyUser(token);
+    const pages = inboxGetConfiguredPages()
+      .filter(p => user.admin || p.agentEmails.includes(user.email))
+      .map(p => ({ id: p.id, name: p.name }));
+    return { ok: true, admin: user.admin, pages };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function getMessengerRevision(token, id) {
+  try {
+    await inboxGetPageForUser(token, id);
+    return { ok: true, revision: '' };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function getMessengerConversations(token, id, cursor) {
+  try {
+    const { page } = await inboxGetPageForUser(token, id);
+    const cur = String(cursor || '');
+    if (cur.length > 2048) throw new Error('Invalid cursor.');
+    const cursorParam = cur ? `&after=${encodeURIComponent(cur)}` : '';
+    const fields = 'id,participants,updated_time,snippet,messages.limit(100){from,created_time}';
+    const body = await inboxGraph(page, `${page.id}/conversations?platform=messenger&limit=25&fields=${encodeURIComponent(fields)}${cursorParam}`);
+    const now = Date.now();
+    const items = (body.data || [])
+      .filter(c => {
+        const people = (c.participants && c.participants.data) || [];
+        return people.some(p => String(p.id) === page.id) && people.filter(p => String(p.id) !== page.id).length === 1;
+      })
+      .map(c => {
+        const people = c.participants.data;
+        const customer = people.filter(p => String(p.id) !== page.id)[0];
+        const lastCustomerAt = ((c.messages && c.messages.data) || []).reduce((t, m) => {
+          const n = Date.parse(m.created_time);
+          return m.from && String(m.from.id) === String(customer.id) && n <= now && n > t ? n : t;
+        }, 0);
+        const out = Object.assign({}, c, { lastCustomerAt });
+        delete out.messages;
+        return out;
+      });
+    const nextCursor = (body.paging && body.paging.next && body.paging.cursors && body.paging.cursors.after) || '';
+    return { ok: true, items, cursor: nextCursor };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function getMessengerMessages(token, id, conversation, cursor) {
+  try {
+    const { user, page } = await inboxGetPageForUser(token, id);
+    const record = await inboxAuthorizedRecord(token, page, conversation, user);
+    const cur = String(cursor || '');
+    if (cur.length > 2048) throw new Error('Invalid cursor.');
+    const cursorParam = cur ? `&after=${encodeURIComponent(cur)}` : '';
+    const baseFields = 'id,message,from,created_time,attachments{mime_type,name,size,image_data,video_data,file_url,generic_template},sticker';
+    const variants = [`${baseFields},shares{link},reply_to`, `${baseFields},shares{link}`, baseFields];
+    let body;
+    for (let i = 0; i < variants.length; i++) {
+      try {
+        body = await inboxGraph(page, `${encodeURIComponent(conversation)}/messages?limit=50&fields=${encodeURIComponent(variants[i])}${cursorParam}`);
+        break;
+      } catch (err) {
+        if (i === variants.length - 1 || !err.messengerRejected || !/code 100\)/.test(err.message)) throw err;
+      }
+    }
+    const nextCursor = (body.paging && body.paging.next && body.paging.cursors && body.paging.cursors.after) || '';
+    return {
+      ok: true,
+      lead: await inboxLeadPayload(user, record.lead),
+      items: body.data || [],
+      cursor: nextCursor
+    };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function getMessengerLeadOptions(token, id, conversation) {
+  try {
+    const { user, page } = await inboxGetPageForUser(token, id);
+    const record = await inboxAuthorizedRecord(token, page, conversation, user);
+    return Object.assign({ ok: true }, await inboxLeadPayload(user, record.lead));
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function getMessengerCustomerProfile(token, id, conversation) {
+  try {
+    const { user, page } = await inboxGetPageForUser(token, id);
+    const record = await inboxAuthorizedRecord(token, page, conversation, user);
+    const customer = record.customer;
+    const profile = {
+      name: customer.name || 'Facebook customer',
+      picture: '',
+      imageData: '',
+      pictureStatus: 'unavailable',
+      pictureReason: '',
+      url: String(record.lead.inbox_url || '')
+    };
+    try {
+      let body;
+      try {
+        body = await inboxGraph(page, `${encodeURIComponent(customer.id)}?fields=name,profile_pic`);
+      } catch (e) {
+        body = await inboxGraph(page, `${encodeURIComponent(customer.id)}?fields=profile_pic`);
+      }
+      if (body.name) profile.name = String(body.name);
+      const picture = String(body.profile_pic || '');
+      if (/^https:\/\/[^/?#]+(?:\/|$)/i.test(picture) && !/[?&]access_token=/i.test(picture)) {
+        profile.picture = picture;
+        profile.pictureStatus = 'available';
+      } else {
+        profile.pictureReason = 'Meta returned no profile photo for this Page/customer connection.';
+      }
+    } catch (err) {
+      const code = String(err.message || '').match(/code (\d+)\)/);
+      profile.pictureReason = code ? `Profile photo request was rejected by Meta (code ${code[1]}).` : 'Profile photo request failed. Refresh to retry.';
+    }
+    return { ok: true, profile };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function saveMessengerCustomerProfileUrl(token, id, conversation, url) {
+  try {
+    const { user, page } = await inboxGetPageForUser(token, id);
+    const record = await inboxAuthorizedRecord(token, page, conversation, user);
+    const rawUrl = String(url || '').trim();
+    const match = rawUrl.match(/^https:\/\/(?:www\.|m\.)?facebook\.com\/(profile\.php\?id=\d+|[a-zA-Z0-9.]+)\/?$/i);
+    if (!match || /^(search|login|settings|messages|pages|groups|watch|marketplace|share|reel|reels|help)$/i.test(match[1])) {
+      throw new Error('Paste a Facebook profile URL, such as https://www.facebook.com/username or https://www.facebook.com/profile.php?id=123. Remove tracking parameters.');
+    }
+    const canonical = `https://www.facebook.com/${match[1]}`;
+    await sbFetch(`GMerged_Leads?id=eq.${encodeURIComponent(record.lead.id)}`, {
+      method: 'PATCH',
+      body: { inbox_url: canonical, db_updated_at: new Date().toISOString() }
+    });
+    return { ok: true, url: canonical };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function claimMessengerLead(token, id, conversation) {
+  try {
+    const { user, page } = await inboxGetPageForUser(token, id);
+    if (user.admin) throw new Error('Admins can assign leads using Force Transfer.');
+    const record = await inboxAuthorizedRecord(token, page, conversation, user);
+    const owner = String(record.lead.agent || '').trim();
+    if (owner && owner.toLowerCase() !== 'unassigned') {
+      throw new Error('This lead is already assigned.');
+    }
+    const displayName = await getAgentDisplayNameByEmail(user.email);
+    if (!displayName) throw new Error('Your agent account has no name.');
+    await sbFetch(`GMerged_Leads?id=eq.${encodeURIComponent(record.lead.id)}`, {
+      method: 'PATCH',
+      body: {
+        agent: displayName,
+        originalAgent: record.lead.originalAgent || displayName,
+        db_updated_at: new Date().toISOString()
+      }
+    });
+    await addLeadActivity(user.email, record.lead.id, 'Note', `Messenger lead claimed by ${displayName}`).catch(() => {});
+    return { ok: true, toAgent: displayName };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function updateMessengerLeadContact(token, id, conversation, contact, email, stage) {
+  try {
+    const { user, page } = await inboxGetPageForUser(token, id);
+    const record = await inboxAuthorizedRecord(token, page, conversation, user);
+    const lead = record.lead;
+    if (!(await inboxCanEditLead(user, lead))) {
+      throw new Error('Only the assigned agent or an admin can edit this lead. Reply to the customer to claim it first.');
+    }
+    const nextContact = contact == null ? '' : String(contact).trim();
+    const nextEmail = email == null ? '' : String(email).trim();
+    const nextStage = stage == null ? '' : String(stage).trim();
+    if (nextContact.length > 40 || nextEmail.length > 254 || /[\x00-\x1f\x7f]/.test(nextContact + nextEmail) || /\{\{|\}\}/.test(nextContact + nextEmail)) {
+      throw new Error('Invalid contact value.');
+    }
+    const digits = nextContact.replace(/\D/g, '');
+    if (nextContact && (!/^\+?[0-9 ()\-.]+$/.test(nextContact) || digits.length < 7 || digits.length > 15)) {
+      throw new Error('Enter a valid phone number (7–15 digits).');
+    }
+    if (nextEmail && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail) || /^[=+\-@]/.test(nextEmail))) {
+      throw new Error('Enter a valid email address.');
+    }
+    const STAGES = ['Inquiry Stage', 'Qualifying Stage', 'Presentation Stage', 'Site Tour', 'Closed Sales', 'Lost Sales'];
+    if (nextStage && !STAGES.includes(nextStage)) throw new Error('Invalid stage.');
+
+    const patch = {};
+    if (nextContact !== String(lead.contact || '').trim()) patch.contact = nextContact;
+    if (nextEmail !== String(lead.email || '').trim()) patch.email = nextEmail;
+    if (nextStage && nextStage !== String(lead.stage || '').trim()) {
+      patch.stage = nextStage;
+      patch.stageEnteredAt = new Date().toISOString();
+    }
+    if (!Object.keys(patch).length) {
+      return {
+        ok: true,
+        unchanged: true,
+        lead: { contact: lead.contact || '', email: lead.email || '', stage: lead.stage || '', stageEnteredAt: lead.stageEnteredAt || '' }
+      };
+    }
+    await updateLead(user.email, lead.id, patch);
+    return {
+      ok: true,
+      lead: {
+        contact: patch.contact !== undefined ? patch.contact : (lead.contact || ''),
+        email: patch.email !== undefined ? patch.email : (lead.email || ''),
+        stage: patch.stage !== undefined ? patch.stage : (lead.stage || ''),
+        stageEnteredAt: patch.stageEnteredAt || lead.stageEnteredAt || ''
+      }
+    };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function inboxUploadAttachment(page, file) {
+  if (!file || typeof file.base64 !== 'string' || !file.base64.length || file.base64.length > 13981016 || !/^[A-Za-z0-9+/]*={0,2}$/.test(file.base64)) {
+    throw new Error('Choose a file up to 10 MB.');
+  }
+  const bytes = Buffer.from(file.base64, 'base64');
+  if (!bytes.length || bytes.length > 10485760) throw new Error('Choose a file up to 10 MB.');
+  let mime = String(file.mime || 'application/octet-stream').toLowerCase();
+  if (!/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(mime)) mime = 'application/octet-stream';
+  const type = /^image\/(jpeg|png|gif|webp)$/.test(mime) ? 'image'
+    : /^video\/(mp4|quicktime|webm)$/.test(mime) ? 'video'
+    : /^audio\/(mpeg|mp4|wav|ogg|webm|x-wav)$/.test(mime) ? 'audio' : 'file';
+  const name = String(file.name || 'attachment').replace(/[\x00-\x1f\x7f/\\]/g, '_').slice(0, 150) || 'attachment';
+
+  const form = new FormData();
+  form.append('message', JSON.stringify({ attachment: { type, payload: { is_reusable: true } } }));
+  form.append('filedata', new Blob([bytes], { type: mime }), name);
+  const res = await fetch(`https://graph.facebook.com/${page.version}/${page.id}/message_attachments`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${page.accessToken}` },
+    body: form
+  });
+  const text = await res.text();
+  let body;
+  try { body = JSON.parse(text); } catch (e) { throw new Error('Unreadable upload response. Refresh before retrying.'); }
+  if (!res.ok || body.error || !body.attachment_id) {
+    const code = body && body.error ? Number(body.error.code) : 0;
+    throw new Error(`Messenger could not upload this file${code ? ` (code ${code})` : ''}. Try another file or use Meta Business Suite.`);
+  }
+  return { attachment: { type, payload: { attachment_id: String(body.attachment_id) } } };
+}
+
+async function sendMessengerReply(token, id, conversation, text, requestId, attachment) {
+  try {
+    const { user, page } = await inboxGetPageForUser(token, id);
+    if (!attachment && (typeof text !== 'string' || !text.trim() || text.length > 2000)) {
+      throw new Error('Enter 1–2,000 characters.');
+    }
+    if (!/^[a-zA-Z0-9-]{16,80}$/.test(String(requestId || ''))) throw new Error('Invalid request ID.');
+    const key = `${user.email}:${requestId}`;
+    if (INBOX_SEND_ATTEMPTS.has(key)) throw new Error('Reply already attempted. Refresh before sending again.');
+
+    const record = await inboxAuthorizedRecord(token, page, conversation, user);
+    const recent = await inboxGraph(page, `${encodeURIComponent(conversation)}/messages?limit=100&fields=from,created_time`);
+    const now = Date.now();
+    const lastCustomerMessage = (recent.data || []).reduce((max, m) => {
+      const t = Date.parse(m.created_time);
+      return m.from && String(m.from.id) === String(record.customer.id) && isFinite(t) && t <= now && t > max ? t : max;
+    }, 0);
+    if (!lastCustomerMessage || now - lastCustomerMessage >= 7 * 86400000) {
+      throw new Error('No customer message within the last seven days was found in the latest 100 messages. Ask the customer to message the Page again.');
+    }
+
+    if (!user.admin && (!record.lead.agent || String(record.lead.agent).trim().toLowerCase() === 'unassigned')) {
+      const displayName = await getAgentDisplayNameByEmail(user.email);
+      if (!displayName) throw new Error('Your agent account has no name.');
+      await sbFetch(`GMerged_Leads?id=eq.${encodeURIComponent(record.lead.id)}`, {
+        method: 'PATCH',
+        body: {
+          agent: displayName,
+          originalAgent: record.lead.originalAgent || displayName,
+          db_updated_at: new Date().toISOString()
+        }
+      });
+    }
+
+    INBOX_SEND_ATTEMPTS.add(key);
+    const humanAgent = now - lastCustomerMessage >= 86400000;
+    const message = attachment ? await inboxUploadAttachment(page, attachment) : { text: text.trim() };
+    const payload = {
+      recipient: { id: record.customer.id },
+      messaging_type: humanAgent ? 'MESSAGE_TAG' : 'RESPONSE',
+      message
+    };
+    if (humanAgent) payload.tag = 'HUMAN_AGENT';
+
+    await inboxGraph(page, `${page.id}/messages`, payload);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function sendMessengerAttachment(token, id, conversation, file, requestId) {
+  return sendMessengerReply(token, id, conversation, '', requestId, file);
+}
+
+async function sendMessengerBundle(token, id, conversation, text, files, requestId) {
+  let textSent = false;
+  let sentFiles = 0;
+  try {
+    if (typeof text !== 'string' || text.length > 2000 || !Array.isArray(files) || files.length > 10 || (!text.trim() && !files.length)) {
+      throw new Error('Enter text or choose up to 10 files.');
+    }
+    if (!/^[a-zA-Z0-9-]{16,60}$/.test(String(requestId || ''))) throw new Error('Invalid request ID.');
+    if (text.trim()) {
+      const r = await sendMessengerReply(token, id, conversation, text, `${requestId}-text`);
+      if (!r.ok) return { ok: false, error: r.error, textSent: false, sentFiles: 0 };
+      textSent = true;
+    }
+    for (let i = 0; i < files.length; i++) {
+      const r = await sendMessengerAttachment(token, id, conversation, files[i], `${requestId}-file-${i}`);
+      if (!r.ok) return { ok: false, error: r.error, textSent, sentFiles };
+      sentFiles++;
+    }
+    return { ok: true, textSent, sentFiles };
+  } catch (e) {
+    return { ok: false, error: e.message, textSent, sentFiles };
+  }
+}
+
+async function getMessengerSharedVideo(token, id, conversation, url) {
+  try {
+    await inboxGetPageForUser(token, id);
+    return { ok: true, url: '' };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
 const HANDLERS = {
+  getMessengerWorkspace,
+  getMessengerRevision,
+  getMessengerConversations,
+  getMessengerMessages,
+  getMessengerLeadOptions,
+  getMessengerCustomerProfile,
+  saveMessengerCustomerProfileUrl,
+  claimMessengerLead,
+  updateMessengerLeadContact,
+  sendMessengerReply,
+  sendMessengerAttachment,
+  sendMessengerBundle,
+  getMessengerSharedVideo,
   getAftersalesCaseById,
   updateAftersalesStep,
   approveDownpaymentMonthForCRM,
