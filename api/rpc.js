@@ -629,6 +629,126 @@ async function getBuyerPortalCaseDataForCRM(userEmail, userRole, clientRef) {
   };
 }
 
+async function callBuyerPortalWebApp(action, payload) {
+  const webAppUrl = String(process.env.BUYER_PORTAL_WEBAPP_URL || '').trim();
+  if (!webAppUrl) {
+    return { ok: false, error: 'BUYER_PORTAL_WEBAPP_URL is not configured in Vercel Environment Variables.' };
+  }
+  const res = await fetch(webAppUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    redirect: 'follow',
+    body: JSON.stringify(Object.assign({ action }, payload || {}))
+  });
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    return { ok: false, error: `Buyer Portal Web App returned non-JSON response (${res.status}).` };
+  }
+}
+
+async function createBuyerPortalAccountForAftersales(userEmail, leadId, clientRef, password, unitBlockLot) {
+  const ref = String(clientRef || '').trim().toUpperCase();
+  const pwd = String(password || '');
+  const unit = String(unitBlockLot || '').trim();
+  if (!leadId) return { ok: false, error: 'Lead is required.' };
+  if (!ref) return { ok: false, error: 'Client Reference Code is required.' };
+  if (pwd.length < 6) return { ok: false, error: 'Password must be at least 6 characters.' };
+  if (!unit) return { ok: false, error: 'Unit / Block-Lot is required.' };
+
+  const leads = await sbSelectAll('GMerged_Leads', `select=*&id=eq.${encodeURIComponent(String(leadId))}`);
+  const lead = leads[0];
+  if (!lead) return { ok: false, error: 'Lead not found.' };
+
+  const portalRes = await callBuyerPortalWebApp('createBuyerAccount', {
+    userEmail: String(userEmail || ''),
+    clientRef: ref,
+    password: pwd,
+    fullName: String(lead.name || ''),
+    email: String(lead.email || ''),
+    phone: String(lead.contact || ''),
+    project: String(lead.location || ''),
+    houseModel: String(lead.property || ''),
+    unitBlockLot: unit,
+    agentInCharge: String(lead.agent || '')
+  });
+  if (!portalRes || (!portalRes.ok && !portalRes.success)) {
+    return { ok: false, error: (portalRes && portalRes.error) || 'Failed to create Buyer Portal account.' };
+  }
+
+  await sbFetch(`Aftersales_Tracker?leadId=eq.${encodeURIComponent(String(leadId))}`, {
+    method: 'PATCH',
+    body: {
+      clientReferenceCode: ref,
+      portalStageLabel: 'Requirement Stage',
+      db_updated_at: new Date().toISOString()
+    }
+  }).catch(() => {});
+
+  return { ok: true, clientRef: ref, data: portalRes };
+}
+
+async function approveBuyerPortalMilestoneForCRM(userEmail, clientRef, milestoneId) {
+  const ref = String(clientRef || '').trim().toUpperCase();
+  const mId = String(milestoneId || '').trim();
+  if (!ref) return { ok: false, error: 'Client Reference Code is required.' };
+  if (!mId) return { ok: false, error: 'Milestone ID is required.' };
+  return callBuyerPortalWebApp('approveMilestone', { userEmail, clientRef: ref, milestoneId: mId });
+}
+
+async function requestBuyerPortalMilestoneRevisionForCRM(userEmail, clientRef, milestoneId, reason) {
+  const ref = String(clientRef || '').trim().toUpperCase();
+  const mId = String(milestoneId || '').trim();
+  const revReason = String(reason || '').trim();
+  if (!ref) return { ok: false, error: 'Client Reference Code is required.' };
+  if (!mId) return { ok: false, error: 'Milestone ID is required.' };
+  if (!revReason) return { ok: false, error: 'Revision reason is required.' };
+  return callBuyerPortalWebApp('requestMilestoneRevision', { userEmail, clientRef: ref, milestoneId: mId, reason: revReason });
+}
+
+async function uploadBuyerPortalFileForCRM(userEmail, userRole, clientRef, milestoneId, docRequirementId, monthIndex, fileData, fileName, mimeType, documentTitle) {
+  const ref = String(clientRef || '').trim().toUpperCase();
+  if (!ref) return { ok: false, error: 'Client Reference Code is required.' };
+  return callBuyerPortalWebApp('uploadFile', {
+    userEmail,
+    userRole,
+    clientRef: ref,
+    milestoneId: String(milestoneId || '').trim(),
+    docRequirementId: String(docRequirementId || '').trim(),
+    monthIndex,
+    fileData,
+    fileName,
+    mimeType,
+    documentTitle: String(documentTitle || '').trim()
+  });
+}
+
+async function removeBuyerPortalFileForCRM(userEmail, userRole, clientRef, fileId) {
+  const ref = String(clientRef || '').trim().toUpperCase();
+  if (!ref) return { ok: false, error: 'Client Reference Code is required.' };
+  return callBuyerPortalWebApp('removeFile', {
+    userEmail,
+    userRole,
+    clientRef: ref,
+    fileId: String(fileId || '').trim()
+  });
+}
+
+async function replaceBuyerPortalFileForCRM(userEmail, userRole, clientRef, oldFileId, fileData, fileName, mimeType) {
+  const ref = String(clientRef || '').trim().toUpperCase();
+  if (!ref) return { ok: false, error: 'Client Reference Code is required.' };
+  return callBuyerPortalWebApp('replaceFile', {
+    userEmail,
+    userRole,
+    clientRef: ref,
+    oldFileId: String(oldFileId || '').trim(),
+    fileData,
+    fileName,
+    mimeType
+  });
+}
+
 async function getLeadReportData(token) {
   const session = verifySession(token);
   const admin = session.role === 'admin';
@@ -1190,6 +1310,12 @@ const HANDLERS = {
   createLead,
   getMyAftersalesCases,
   getBuyerPortalCaseDataForCRM,
+  createBuyerPortalAccountForAftersales,
+  approveBuyerPortalMilestoneForCRM,
+  requestBuyerPortalMilestoneRevisionForCRM,
+  uploadBuyerPortalFileForCRM,
+  removeBuyerPortalFileForCRM,
+  replaceBuyerPortalFileForCRM,
   getLeadReportData,
   ec_listCampaigns,
   ec_getCampaign,
