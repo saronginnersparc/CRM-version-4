@@ -67,7 +67,10 @@
     <label for="inbox-lead-stage">Stage</label>
     <select id="inbox-lead-stage"></select>
     <label for="inbox-lead-contact">Contact No.</label>
-    <input id="inbox-lead-contact" type="tel" maxlength="40" autocomplete="off" placeholder="09XX XXX XXXX">
+    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+      <input id="inbox-lead-contact" type="tel" maxlength="40" autocomplete="off" placeholder="09XX XXX XXXX" style="flex:1;min-width:140px;">
+      <button type="button" id="inbox-lead-contact-actions" class="inbox-phone-link" hidden title="Call, WhatsApp, Viber, or Copy">Actions ▾</button>
+    </div>
     <label for="inbox-lead-email">Email</label>
     <input id="inbox-lead-email" type="email" maxlength="254" autocomplete="off" placeholder="name@example.com">
     <button type="submit" id="inbox-lead-save" class="btn btn-outline">Save lead details</button>
@@ -136,15 +139,77 @@ function inboxRenderReply_(row,message){
   preview.onclick=function(){var rows=inboxEl('messages').querySelectorAll('[data-message-id]');for(var i=0;i<rows.length;i++){if(rows[i].dataset.messageId===id){rows[i].scrollIntoView({block:'center',behavior:'smooth'});rows[i].focus({preventScroll:true});break;}}};
   row.appendChild(preview);
 }
+function inboxParsePhone_(raw){
+  var s=String(raw||'').trim();
+  if(!s||/^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(s))return null;
+  var digits=s.replace(/\D/g,'');
+  if(digits.length<7||digits.length>15)return null;
+  var hasPlus=s.charAt(0)==='+';
+  var waDigits=(!hasPlus&&digits.length===11&&digits.indexOf('09')===0)?('63'+digits.slice(1)):digits;
+  var telVal=hasPlus?('+'+digits):digits;
+  return {raw:s,digits:digits,tel:'tel:'+telVal,wa:'https://wa.me/'+waDigits,viber:'viber://chat?number='+encodeURIComponent('+'+waDigits)};
+}
+var INBOX_PHONE_MENU_ANCHOR=null;
+function inboxClosePhoneMenu_(){
+  var m=document.getElementById('inbox-phone-menu');
+  if(m)m.hidden=true;
+  INBOX_PHONE_MENU_ANCHOR=null;
+}
+function inboxOpenPhoneMenu_(anchor,raw){
+  var info=inboxParsePhone_(raw);if(!info)return;
+  var menu=document.getElementById('inbox-phone-menu');
+  if(!menu){
+    menu=document.createElement('div');menu.id='inbox-phone-menu';menu.className='inbox-phone-menu';menu.setAttribute('role','menu');
+    document.body.appendChild(menu);
+    document.addEventListener('click',function(ev){if(!menu.hidden&&!menu.contains(ev.target)&&ev.target!==INBOX_PHONE_MENU_ANCHOR)inboxClosePhoneMenu_();});
+    document.addEventListener('keydown',function(ev){if(ev.key==='Escape'&&!menu.hidden)inboxClosePhoneMenu_();});
+  }
+  INBOX_PHONE_MENU_ANCHOR=anchor;
+  menu.textContent='';
+  var head=document.createElement('div');head.className='inbox-phone-menu-head';head.textContent=info.raw;menu.appendChild(head);
+  [['Phone Call',info.tel,false],['WhatsApp',info.wa,true],['Viber',info.viber,false]].forEach(function(item){
+    var a=document.createElement('a');a.className='inbox-phone-menu-item';a.href=item[1];a.textContent=item[0];a.setAttribute('role','menuitem');
+    if(item[2]){a.target='_blank';a.rel='noopener noreferrer';}
+    a.onclick=function(){setTimeout(inboxClosePhoneMenu_,80);};
+    menu.appendChild(a);
+  });
+  var copyBtn=document.createElement('button');copyBtn.type='button';copyBtn.className='inbox-phone-menu-item';copyBtn.textContent='Copy Number';copyBtn.setAttribute('role','menuitem');
+  copyBtn.onclick=function(){
+    var done=function(){copyBtn.textContent='Copied!';setTimeout(inboxClosePhoneMenu_,650);};
+    if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(info.raw).then(done).catch(done);}
+    else{var ta=document.createElement('textarea');ta.value=info.raw;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();try{document.execCommand('copy');}catch(e){}document.body.removeChild(ta);done();}
+  };
+  menu.appendChild(copyBtn);
+  menu.hidden=false;
+  var r=anchor.getBoundingClientRect(),mw=menu.offsetWidth||190,mh=menu.offsetHeight||170;
+  var left=Math.min(window.innerWidth-mw-10,Math.max(10,r.left));
+  var top=(r.bottom+6+mh>window.innerHeight)?Math.max(10,r.top-mh-6):(r.bottom+6);
+  menu.style.left=left+'px';menu.style.top=top+'px';
+}
+function inboxAppendTextWithPhones_(bubble,text){
+  if(!text)return;
+  var phoneRe=/(?<![A-Za-z0-9_])(?:\+?63[\s\-()]*(?:9\d{2}|2|\d{1,2})|\b09\d{2}|\+\d{1,3})[\s\-()]*\d{3,4}[\s\-()]*\d{3,4}(?![A-Za-z0-9_])/g;
+  var m,pos=0;
+  while((m=phoneRe.exec(text))){
+    var raw=m[0].trim(),info=inboxParsePhone_(raw);
+    if(!info)continue;
+    if(m.index>pos)bubble.appendChild(document.createTextNode(text.slice(pos,m.index)));
+    var btn=document.createElement('button');btn.type='button';btn.className='inbox-phone-link';btn.textContent=raw;btn.title='Call, WhatsApp, Viber, or Copy';
+    (function(b,val){b.onclick=function(ev){ev.stopPropagation();inboxOpenPhoneMenu_(b,val);};})(btn,raw);
+    bubble.appendChild(btn);
+    pos=m.index+m[0].length;
+  }
+  if(pos<text.length)bubble.appendChild(document.createTextNode(text.slice(pos)));
+}
 function inboxRenderMessageText_(bubble,text){
   bubble.textContent='';text=String(text||'');var pattern=/https:\/\/[^\s<>]+/g,match,position=0;
   while((match=pattern.exec(text))){
     var raw=match[0].replace(/[),.;!?]+$/,''),url=inboxMediaUrl_(raw);
     if(!url)continue;
-    bubble.appendChild(document.createTextNode(text.slice(position,match.index)));
+    inboxAppendTextWithPhones_(bubble,text.slice(position,match.index));
     var link=document.createElement('a');link.href=url;link.target='_blank';link.rel='noopener noreferrer';link.style.color='inherit';link.textContent=raw;bubble.appendChild(link);position=match.index+raw.length;
   }
-  bubble.appendChild(document.createTextNode(text.slice(position)));
+  inboxAppendTextWithPhones_(bubble,text.slice(position));
 }
 var INBOX_VIDEO_WATCHERS=[];
 function inboxClearVideoWatchers_(){INBOX_VIDEO_WATCHERS.forEach(function(observer){observer.disconnect();});INBOX_VIDEO_WATCHERS=[];}
@@ -450,6 +515,7 @@ function inboxRenderLeadForm_(){
   form.dataset.leadId=String(lead.id);
   inboxEl('lead-stage').disabled=!editable;
   inboxEl('lead-contact').disabled=!editable;inboxEl('lead-email').disabled=!editable;
+  inboxSyncLeadContactBtn_();
   inboxEl('lead-save').hidden=!INBOX.leadCanEdit;inboxEl('lead-save').disabled=!editable;
   var note=inboxEl('lead-readonly');note.hidden=INBOX.leadCanEdit;
   note.textContent=String(lead.agent||'').trim()?'Assigned to '+lead.agent+'. Only that agent or an admin can edit.':'Reply to this customer to claim the lead, then you can edit these details.';
@@ -479,6 +545,14 @@ function inboxApplyWindow_(){
  ['text','send','attach','emoji'].forEach(function(id){var el=inboxEl(id);if(el)el.disabled=INBOX.windowClosed||INBOX.busy||!!INBOX.messageLoading;});
  var row=Array.from(inboxEl('list').querySelectorAll('button')).find(function(b){return b.dataset.id===INBOX.conversation;});if(row)row.dataset.lastCustomerAt=String(INBOX.lastCustomerAt);inboxFilterThreads();
 }
+function inboxSyncLeadContactBtn_(){
+  var inp=inboxEl('lead-contact'),btn=document.getElementById('inbox-lead-contact-actions');
+  if(!inp||!btn)return;
+  var info=inboxParsePhone_(inp.value);
+  btn.hidden=!info;
+  if(info)btn.onclick=function(ev){ev.stopPropagation();inboxOpenPhoneMenu_(btn,info.raw);};
+}
+if(inboxEl('lead-contact'))inboxEl('lead-contact').addEventListener('input',inboxSyncLeadContactBtn_);
 var INBOX_ERROR_TOAST_TIMER;
 function inboxSendError_(message){
   var toast=document.getElementById('inbox-send-error');
@@ -601,4 +675,4 @@ inboxEl('lead-claim').onclick=function(){
 .inbox-send-error button{border:0;background:transparent;color:inherit;font-size:22px;cursor:pointer;padding:0 4px;margin-left:auto}
 </style>
 
-<style>.inbox-window-filter{display:inline-flex;align-items:center;gap:6px;font-size:11px;padding:8px 0;margin:0 8px 0 0;white-space:nowrap;color:#68758f}.inbox-window-filter input{width:auto;margin:0}.inbox-window-notice{padding:10px 12px;background:#fff7e6;border:1px solid #f3ddb0;border-radius:10px;font-size:12px;margin-bottom:10px}.inbox-window-notice[hidden]{display:none}</style>
+<style>.inbox-window-filter{display:inline-flex;align-items:center;gap:6px;font-size:11px;padding:8px 0;margin:0 8px 0 0;white-space:nowrap;color:#68758f}.inbox-window-filter input{width:auto;margin:0}.inbox-window-notice{padding:10px 12px;background:#fff7e6;border:1px solid #f3ddb0;border-radius:10px;font-size:12px;margin-bottom:10px}.inbox-window-notice[hidden]{display:none}.inbox-phone-link{display:inline;padding:0 3px;margin:0;border:none;border-radius:4px;background:rgba(34,38,137,.1);color:inherit;font:inherit;font-weight:700;text-decoration:underline;cursor:pointer}.inbox-bubble.mine .inbox-phone-link{background:rgba(255,255,255,.22)}.inbox-phone-menu{position:fixed;z-index:9999;min-width:185px;background:#fff;border:1px solid #d9dee7;border-radius:10px;box-shadow:0 10px 28px rgba(17,24,39,.18);padding:6px;display:flex;flex-direction:column;gap:2px}.inbox-phone-menu[hidden]{display:none}.inbox-phone-menu-head{font-size:11px;font-weight:700;color:#64748b;padding:4px 8px 6px;border-bottom:1px solid #eef1f6;margin-bottom:2px}.inbox-phone-menu-item{display:block;width:100%;text-align:left;padding:7px 10px;border:none;border-radius:7px;background:transparent;color:#111827;font-size:13px;font-weight:600;text-decoration:none;cursor:pointer}.inbox-phone-menu-item:hover{background:#f1f5f9}</style>
