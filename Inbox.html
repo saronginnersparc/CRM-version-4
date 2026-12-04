@@ -54,7 +54,7 @@
 <aside id="inbox-import-panel" aria-label="Selected Page lead import progress" hidden><header><strong>Saving Page leads</strong><button id="inbox-import-close" type="button" aria-label="Hide progress panel">×</button></header><p id="inbox-import-page-name"></p><dl><div><dt>Leads saved on this Page</dt><dd id="inbox-import-saved">—</dd></div><div><dt>Conversations checked</dt><dd id="inbox-import-checked">— / total unknown</dd></div></dl><p id="inbox-import-message" role="status" aria-live="polite"></p><small>Includes existing records. Duplicate customers are skipped. Closing this panel keeps saving.</small></aside>
 <header class="inbox-topbar"><div class="inbox-brand"><span class="inbox-brand-icon" aria-hidden="true">✉</span><div><h1>Messenger Inbox</h1><p>Stay close to every customer.</p></div></div><div class="inbox-toolbar"><select id="inbox-page" aria-label="Facebook Page"></select><button id="inbox-import" class="btn btn-outline" hidden>Save all page leads</button><button id="inbox-sync-backup" class="btn btn-outline" hidden title="Copy new and changed CRM records into the Backup Spreadsheet (no duplicates)">Sync to Spreadsheet Now</button><button id="inbox-refresh" class="btn btn-outline">↻ Refresh</button></div></header>
 
-<p id="inbox-import-status" role="status" aria-live="polite"></p><p id="inbox-status" role="status" aria-live="polite"></p><div class="inbox-grid"><aside class="inbox-box"><h2>Conversations <span id="inbox-count">0</span></h2><div class="inbox-search-row"><input id="inbox-search" type="search" placeholder="Search loaded conversations" aria-label="Search loaded conversations"></div><div class="inbox-tag-filter-row"><select id="inbox-tag-filter" aria-label="Filter conversations by tag"><option value="">All tags</option></select></div><div id="inbox-list"></div><button id="inbox-more" class="btn btn-outline" hidden>More conversations</button></aside><div class="inbox-box inbox-chat-box"><button id="inbox-back" type="button">← Conversations</button><h2 id="inbox-title">Choose a conversation</h2><div class="inbox-page-identity" hidden><span id="inbox-page-mark" class="inbox-page-mark" aria-hidden="true">f</span><div><small>You are replying as</small><strong id="inbox-active-page">Select a Page</strong></div><span>Facebook Page</span></div><button id="inbox-older" class="btn btn-outline" hidden>Older messages</button><div id="inbox-messages"></div><form id="inbox-form"><span id="inbox-reply-as" hidden>Reply as your Page</span><textarea id="inbox-text" maxlength="2000" aria-label="Reply as Page" placeholder="Reply as this Page" disabled></textarea><p class="inbox-note">Up to 10 attachments · 10 MB each, 20 MB total · Shift+Enter for a new line.</p><div class="inbox-send-actions"><span id="inbox-character-count">0 / 2,000</span><button id="inbox-send" class="btn btn-primary" disabled>Send reply</button></div></form><div id="inbox-send-overlay" class="inbox-send-overlay" role="status" aria-live="polite" hidden><span class="inbox-send-spinner" aria-hidden="true"></span><span id="inbox-send-identity">Sending your reply…</span><small>Please wait for confirmation.</small></div></div><aside class="inbox-details" aria-label="Customer details"><h2>Customer details</h2><div class="inbox-contact"><span id="inbox-detail-avatar" class="inbox-detail-avatar" aria-hidden="true">✉</span><h3 id="inbox-detail-name">No conversation selected</h3><span class="inbox-channel">Messenger</span><br><a id="inbox-profile-search" class="inbox-profile-search" target="_blank" rel="noopener noreferrer" hidden>Search on Facebook ↗</a><p id="inbox-profile-note" class="inbox-profile-note" hidden>Search results may include people with the same name.</p><details class="inbox-profile-editor" id="inbox-profile-editor" hidden><summary>Add or update profile link</summary><label for="inbox-profile-url">Paste the customer’s confirmed Facebook profile URL for one-click access.</label><input id="inbox-profile-url" type="url" placeholder="https://www.facebook.com/username" autocomplete="off"><button id="inbox-profile-save" type="button">Save profile link</button><p id="inbox-profile-save-status" role="status"></p></details></div>
+<p id="inbox-import-status" role="status" aria-live="polite"></p><p id="inbox-status" role="status" aria-live="polite"></p><div id="inbox-sync-progress" hidden style="margin:8px 0 12px;padding:12px 14px;background:#fff;border:1px solid #dce2f2;border-radius:12px;font-size:12px;color:#28395e"><div style="display:flex;justify-content:space-between;font-weight:600;margin-bottom:6px"><span id="inbox-sync-table"></span><span id="inbox-sync-pct">0%</span></div><div style="height:10px;background:#e8ebf5;border-radius:999px;overflow:hidden"><div id="inbox-sync-bar" style="height:100%;width:0%;background:linear-gradient(90deg,#4b42a7,#7c6fe0);border-radius:999px;transition:width .4s ease"></div></div><div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-top:6px"><span id="inbox-sync-rows"></span><span id="inbox-sync-eta"></span></div><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-top:6px"><span id="inbox-sync-breakdown" style="color:#68758f"></span><button type="button" id="inbox-sync-pause" class="btn btn-outline" style="padding:4px 10px;font-size:12px" hidden>Pause</button></div></div><div class="inbox-grid"><aside class="inbox-box"><h2>Conversations <span id="inbox-count">0</span></h2><div class="inbox-search-row"><input id="inbox-search" type="search" placeholder="Search loaded conversations" aria-label="Search loaded conversations"></div><div class="inbox-tag-filter-row"><select id="inbox-tag-filter" aria-label="Filter conversations by tag"><option value="">All tags</option></select></div><div id="inbox-list"></div><button id="inbox-more" class="btn btn-outline" hidden>More conversations</button></aside><div class="inbox-box inbox-chat-box"><button id="inbox-back" type="button">← Conversations</button><h2 id="inbox-title">Choose a conversation</h2><div class="inbox-page-identity" hidden><span id="inbox-page-mark" class="inbox-page-mark" aria-hidden="true">f</span><div><small>You are replying as</small><strong id="inbox-active-page">Select a Page</strong></div><span>Facebook Page</span></div><button id="inbox-older" class="btn btn-outline" hidden>Older messages</button><div id="inbox-messages"></div><form id="inbox-form"><span id="inbox-reply-as" hidden>Reply as your Page</span><textarea id="inbox-text" maxlength="2000" aria-label="Reply as Page" placeholder="Reply as this Page" disabled></textarea><p class="inbox-note">Up to 10 attachments · 10 MB each, 20 MB total · Shift+Enter for a new line.</p><div class="inbox-send-actions"><span id="inbox-character-count">0 / 2,000</span><button id="inbox-send" class="btn btn-primary" disabled>Send reply</button></div></form><div id="inbox-send-overlay" class="inbox-send-overlay" role="status" aria-live="polite" hidden><span class="inbox-send-spinner" aria-hidden="true"></span><span id="inbox-send-identity">Sending your reply…</span><small>Please wait for confirmation.</small></div></div><aside class="inbox-details" aria-label="Customer details"><h2>Customer details</h2><div class="inbox-contact"><span id="inbox-detail-avatar" class="inbox-detail-avatar" aria-hidden="true">✉</span><h3 id="inbox-detail-name">No conversation selected</h3><span class="inbox-channel">Messenger</span><br><a id="inbox-profile-search" class="inbox-profile-search" target="_blank" rel="noopener noreferrer" hidden>Search on Facebook ↗</a><p id="inbox-profile-note" class="inbox-profile-note" hidden>Search results may include people with the same name.</p><details class="inbox-profile-editor" id="inbox-profile-editor" hidden><summary>Add or update profile link</summary><label for="inbox-profile-url">Paste the customer’s confirmed Facebook profile URL for one-click access.</label><input id="inbox-profile-url" type="url" placeholder="https://www.facebook.com/username" autocomplete="off"><button id="inbox-profile-save" type="button">Save profile link</button><p id="inbox-profile-save-status" role="status"></p></details></div>
 <div class="inbox-detail-section" id="inbox-tags-panel" hidden>
   <div class="inbox-lead-head">
     <h3>Conversation tags</h3>
@@ -502,24 +502,58 @@ inboxEl('import').onclick=function(){
   batch();
 };
 
-function inboxSyncBackup_(){
-  var btn=inboxEl('sync-backup');if(!btn||btn.dataset.running==='1')return;
-  var tot={synced:0,updated:0,skipped:0},retries=0;btn.dataset.running='1';btn.disabled=true;
-  function end(){btn.dataset.running='0';btn.disabled=false;btn.textContent='Sync to Spreadsheet Now';}
-  function fail(msg){end();var t='Sync stopped: '+msg+' ('+tot.synced+' synced, '+tot.updated+' updated, '+tot.skipped+' skipped so far). Click again to resume — no duplicates are created.';inboxStatus(t);inboxImportNotice_(t);}
-  function step(ti,off){
-    google.script.run.withSuccessHandler(function(r){
-      if(!r||!r.ok){if(r&&r.retryable&&retries<3){retries++;setTimeout(function(){step(ti,off);},3000);return;}fail((r&&r.error)||'No response');return;}
-      retries=0;tot.synced+=r.synced;tot.updated+=r.updated;tot.skipped+=r.skipped;
-      btn.textContent='Syncing…';
-      var prog='Syncing '+(r.table||'')+'… '+tot.synced+' synced, '+tot.updated+' updated, '+tot.skipped+' skipped';
-      if(!r.done){inboxStatus(prog);inboxImportNotice_(prog);step(r.nextTableIndex,r.nextOffset);return;}
-      end();var done='Backup sync done: '+tot.synced+' synced (new), '+tot.updated+' updated, '+tot.skipped+' skipped (unchanged).';inboxStatus(done);inboxImportNotice_(done);
-    }).withFailureHandler(function(e){fail((e&&e.message)||'Connection interrupted.');}).syncToBackupSpreadsheet(CURRENT_USER.calendarToken,ti,off);
-  }
-  btn.textContent='Syncing…';inboxStatus('Starting backup sync…');step(0,0);
+var INBOX_SYNC={running:false,paused:false,ti:0,off:0,tot:{synced:0,updated:0,skipped:0},samples:[],retries:0};
+function inboxSyncEta_(ms){if(!isFinite(ms)||ms<=0)return '\u2014';var s=Math.round(ms/1000),m=Math.floor(s/60);s=s%60;return '~'+(m?m+'m ':'')+s+'s left';}
+function inboxSyncRender_(r,label){
+  var wrap=inboxEl('sync-progress');if(!wrap)return;wrap.hidden=false;
+  var total=r?Number(r.overallTotal)||0:0,done=r?Number(r.overallProcessed)||0:0;
+  var pct=total>0?Math.min(100,Math.floor(done*100/total)):0;if(r&&r.done)pct=100;
+  inboxEl('sync-bar').style.width=pct+'%';inboxEl('sync-pct').textContent=pct+'%';
+  inboxEl('sync-rows').textContent=done.toLocaleString()+' / '+total.toLocaleString()+' rows';
+  inboxEl('sync-table').textContent=label||(r&&r.table?'Table: '+r.table+' ('+((r.tableIndex||0)+1)+'/'+(r.tableCount||3)+')':'');
+  var eta='\u2014';
+  if(r&&r.done)eta='Complete';else if(INBOX_SYNC.paused)eta='Paused';
+  else if(INBOX_SYNC.samples.length&&total>done){var rows=0,ms=0;INBOX_SYNC.samples.forEach(function(s){rows+=s.rows;ms+=s.ms;});if(rows>0&&ms>0)eta=inboxSyncEta_((total-done)/(rows/ms));}
+  inboxEl('sync-eta').textContent=eta;
+  var t=INBOX_SYNC.tot;inboxEl('sync-breakdown').textContent=t.synced+' synced \u00b7 '+t.updated+' updated \u00b7 '+t.skipped+' skipped';
 }
-if(inboxEl('sync-backup'))inboxEl('sync-backup').onclick=inboxSyncBackup_;
+function inboxSyncButtons_(state){
+  var btn=inboxEl('sync-backup'),pause=inboxEl('sync-pause');
+  btn.disabled=state!=='idle';btn.textContent=state==='running'?'Syncing\u2026':(state==='paused'?'Sync paused':'Sync to Spreadsheet Now');
+  pause.hidden=state==='idle';pause.textContent=state==='paused'?'Resume':'Pause';
+}
+function inboxSyncNote_(t){inboxStatus(t);inboxImportNotice_(t);}
+function inboxSyncFail_(msg){
+  INBOX_SYNC.running=false;INBOX_SYNC.paused=true;inboxSyncButtons_('paused');
+  inboxSyncNote_('Sync stopped: '+msg+'. Click Resume to continue from where it stopped \u2014 no duplicates are created.');
+}
+function inboxSyncStep_(){
+  if(!INBOX_SYNC.running)return;
+  var ti=INBOX_SYNC.ti,off=INBOX_SYNC.off,started=Date.now();
+  google.script.run.withSuccessHandler(function(r){
+    if(!INBOX_SYNC.running)return;
+    if(!r||!r.ok){if(r&&r.retryable&&INBOX_SYNC.retries<3){INBOX_SYNC.retries++;setTimeout(inboxSyncStep_,3000);return;}inboxSyncFail_((r&&r.error)||'No response');return;}
+    INBOX_SYNC.retries=0;INBOX_SYNC.tot.synced+=r.synced;INBOX_SYNC.tot.updated+=r.updated;INBOX_SYNC.tot.skipped+=r.skipped;
+    INBOX_SYNC.samples.push({rows:r.processed||0,ms:Date.now()-started});if(INBOX_SYNC.samples.length>5)INBOX_SYNC.samples.shift();
+    INBOX_SYNC.ti=r.nextTableIndex;INBOX_SYNC.off=r.nextOffset;inboxSyncRender_(r);
+    if(r.done){INBOX_SYNC.running=false;inboxSyncButtons_('idle');var t=INBOX_SYNC.tot;inboxSyncNote_('Backup sync done: '+t.synced+' synced (new), '+t.updated+' updated, '+t.skipped+' skipped (unchanged).');return;}
+    if(INBOX_SYNC.paused){INBOX_SYNC.running=false;inboxSyncButtons_('paused');inboxSyncRender_(r);inboxSyncNote_('Paused safely. Click Resume to continue \u2014 no duplicates are created.');return;}
+    inboxSyncNote_('Syncing '+(r.table||'')+'\u2026');inboxSyncStep_();
+  }).withFailureHandler(function(e){inboxSyncFail_((e&&e.message)||'Connection interrupted.');}).syncToBackupSpreadsheet(CURRENT_USER.calendarToken,ti,off);
+}
+function inboxSyncBackup_(){
+  if(INBOX_SYNC.running||INBOX_SYNC.paused)return;
+  INBOX_SYNC={running:true,paused:false,ti:0,off:0,tot:{synced:0,updated:0,skipped:0},samples:[],retries:0};
+  inboxSyncButtons_('running');inboxSyncRender_(null,'Preparing\u2026');inboxSyncNote_('Starting backup sync\u2026');inboxSyncStep_();
+}
+function inboxSyncPause_(){
+  if(INBOX_SYNC.running){
+    INBOX_SYNC.paused=true;inboxEl('sync-pause').disabled=true;inboxSyncNote_('Pausing after the current batch finishes\u2026');
+    var wait=setInterval(function(){if(!INBOX_SYNC.running){clearInterval(wait);inboxEl('sync-pause').disabled=false;}},300);return;
+  }
+  if(INBOX_SYNC.paused){INBOX_SYNC.paused=false;INBOX_SYNC.running=true;INBOX_SYNC.retries=0;inboxSyncButtons_('running');inboxSyncNote_('Resuming\u2026');inboxSyncStep_();}
+}
+if(inboxEl('sync-pause'))inboxEl('sync-pause').onclick=inboxSyncPause_;if(inboxEl('sync-backup'))inboxEl('sync-backup').onclick=inboxSyncBackup_;
 
 var INBOX_TAGS=[];
 var INBOX_TAGS_SAVING=false;

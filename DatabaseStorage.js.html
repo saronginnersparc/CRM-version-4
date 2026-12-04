@@ -189,41 +189,99 @@
       })
       .transferToSpreadsheetDatabase(CURRENT_USER && CURRENT_USER.email, args.mode, args.val);
   }
-  function runDbBackupSync() {
-    if (!isAdmin()) return;
-    var btn = document.getElementById('db-sync-btn');
-    var out = document.getElementById('db-sync-result');
-    var tot = { synced: 0, updated: 0, skipped: 0 }, retries = 0;
-    btn.disabled = true;
-    function fail(msg) {
-      btn.disabled = false; btn.textContent = 'Sync to Spreadsheet Now';
-      out.textContent = 'Sync stopped: ' + msg + ' (' + tot.synced + ' synced, ' + tot.updated + ' updated, ' + tot.skipped + ' skipped so far). Click again to resume — it never creates duplicates.';
-      showToast('Sync stopped: ' + msg, true);
-    }
-    function step(ti, off) {
-      google.script.run.withSuccessHandler(function (r) {
-        if (!r || !r.ok) {
-          if (r && r.retryable && retries < 3) { retries++; setTimeout(function () { step(ti, off); }, 3000); return; }
-          fail((r && r.error) || 'No response'); return;
-        }
-        retries = 0;
-        tot.synced += r.synced; tot.updated += r.updated; tot.skipped += r.skipped;
-        out.textContent = 'Syncing ' + (r.table || 'tables') + '… ' + tot.synced + ' synced, ' + tot.updated + ' updated, ' + tot.skipped + ' skipped';
-        btn.textContent = 'Syncing…';
-        if (r.done) {
-          btn.disabled = false; btn.textContent = 'Sync to Spreadsheet Now';
-          out.textContent = 'Done: ' + tot.synced + ' synced (new), ' + tot.updated + ' updated, ' + tot.skipped + ' skipped (unchanged).';
-          showToast('Backup sync complete: ' + tot.synced + ' synced, ' + tot.updated + ' updated, ' + tot.skipped + ' skipped.');
-          return;
-        }
-        step(r.nextTableIndex, r.nextOffset);
-      }).withFailureHandler(function (err) { fail((err && err.message) || String(err)); })
-        .syncToBackupSpreadsheet(CURRENT_USER.calendarToken, ti, off);
-    }
-    btn.textContent = 'Syncing…'; out.textContent = 'Starting sync…';
-    step(0, 0);
+  var DB_SYNC_ = { running: false, paused: false, ti: 0, off: 0, tot: { synced: 0, updated: 0, skipped: 0 }, samples: [], retries: 0, lastAt: 0, last: null };
+  function dbSyncEl_(id) { return document.getElementById('db-sync-' + id); }
+  function dbSyncFmtEta_(ms) {
+    if (!isFinite(ms) || ms <= 0) return '\u2014';
+    var s = Math.round(ms / 1000), m = Math.floor(s / 60); s = s % 60;
+    return '~' + (m ? m + 'm ' : '') + s + 's left';
   }
-  function toggleDbAutoArchive() {
+  function dbSyncRender_(r, label) {
+    var wrap = dbSyncEl_('progress'); if (!wrap) return;
+    wrap.hidden = false;
+    var total = r ? Number(r.overallTotal) || 0 : 0, done = r ? Number(r.overallProcessed) || 0 : 0;
+    var pct = total > 0 ? Math.min(100, Math.floor(done * 100 / total)) : (r && r.done ? 100 : 0);
+    if (r && r.done) pct = 100;
+    dbSyncEl_('bar').style.width = pct + '%';
+    dbSyncEl_('pct').textContent = pct + '%';
+    dbSyncEl_('rows').textContent = done.toLocaleString() + ' / ' + total.toLocaleString() + ' rows';
+    dbSyncEl_('table').textContent = label || (r && r.table ? 'Table: ' + r.table + ' (' + ((r.tableIndex || 0) + 1) + '/' + (r.tableCount || 3) + ')' : '');
+    var eta = '\u2014';
+    if (r && r.done) eta = 'Complete';
+    else if (DB_SYNC_.paused) eta = 'Paused';
+    else if (DB_SYNC_.samples.length && total > done) {
+      var rows = 0, ms = 0;
+      DB_SYNC_.samples.forEach(function (s) { rows += s.rows; ms += s.ms; });
+      if (rows > 0 && ms > 0) eta = dbSyncFmtEta_((total - done) / (rows / ms));
+    }
+    dbSyncEl_('eta').textContent = eta;
+    var t = DB_SYNC_.tot;
+    dbSyncEl_('breakdown').textContent = t.synced + ' synced \u00b7 ' + t.updated + ' updated \u00b7 ' + t.skipped + ' skipped';
+  }
+  function dbSyncSetButtons_(state) {
+    var btn = dbSyncEl_('btn'), pause = dbSyncEl_('pause-btn');
+    btn.disabled = state !== 'idle';
+    btn.textContent = state === 'running' ? 'Syncing\u2026' : (state === 'paused' ? 'Sync paused' : 'Sync to Spreadsheet Now');
+    pause.hidden = state === 'idle';
+    pause.textContent = state === 'paused' ? 'Resume' : 'Pause';
+  }
+  function dbSyncStep_() {
+    if (!DB_SYNC_.running) return;
+    var ti = DB_SYNC_.ti, off = DB_SYNC_.off, started = Date.now();
+    google.script.run.withSuccessHandler(function (r) {
+      if (!DB_SYNC_.running) return;
+      if (!r || !r.ok) {
+        if (r && r.retryable && DB_SYNC_.retries < 3) { DB_SYNC_.retries++; setTimeout(dbSyncStep_, 3000); return; }
+        dbSyncFail_((r && r.error) || 'No response'); return;
+      }
+      DB_SYNC_.retries = 0;
+      DB_SYNC_.tot.synced += r.synced; DB_SYNC_.tot.updated += r.updated; DB_SYNC_.tot.skipped += r.skipped;
+      DB_SYNC_.samples.push({ rows: r.processed || 0, ms: Date.now() - started });
+      if (DB_SYNC_.samples.length > 5) DB_SYNC_.samples.shift();
+      DB_SYNC_.last = r; DB_SYNC_.ti = r.nextTableIndex; DB_SYNC_.off = r.nextOffset;
+      dbSyncRender_(r);
+      if (r.done) {
+        DB_SYNC_.running = false; dbSyncSetButtons_('idle');
+        var t = DB_SYNC_.tot;
+        dbSyncEl_('result').textContent = 'Done: ' + t.synced + ' synced (new), ' + t.updated + ' updated, ' + t.skipped + ' skipped (unchanged).';
+        showToast('Backup sync complete: ' + t.synced + ' synced, ' + t.updated + ' updated, ' + t.skipped + ' skipped.');
+        return;
+      }
+      if (DB_SYNC_.paused) { DB_SYNC_.running = false; dbSyncSetButtons_('paused'); dbSyncRender_(r); dbSyncEl_('result').textContent = 'Paused safely. Click Resume to continue \u2014 no duplicates are created.'; return; }
+      dbSyncStep_();
+    }).withFailureHandler(function (err) { dbSyncFail_((err && err.message) || String(err)); })
+      .syncToBackupSpreadsheet(CURRENT_USER.calendarToken, ti, off);
+  }
+  function dbSyncFail_(msg) {
+    DB_SYNC_.running = false; DB_SYNC_.paused = true;
+    dbSyncSetButtons_('paused');
+    dbSyncEl_('result').textContent = 'Sync stopped: ' + msg + '. Click Resume to continue from where it stopped \u2014 no duplicates are created.';
+    showToast('Sync stopped: ' + msg, true);
+  }
+  function runDbBackupSync() {
+    if (!isAdmin() || DB_SYNC_.running || DB_SYNC_.paused) return;
+    DB_SYNC_.running = true; DB_SYNC_.paused = false; DB_SYNC_.ti = 0; DB_SYNC_.off = 0;
+    DB_SYNC_.tot = { synced: 0, updated: 0, skipped: 0 }; DB_SYNC_.samples = []; DB_SYNC_.retries = 0; DB_SYNC_.last = null;
+    dbSyncSetButtons_('running');
+    dbSyncEl_('result').textContent = 'Starting sync\u2026';
+    dbSyncRender_(null, 'Preparing\u2026');
+    dbSyncStep_();
+  }
+  function toggleDbBackupSyncPause() {
+    if (DB_SYNC_.running) {
+      DB_SYNC_.paused = true;
+      dbSyncEl_('pause-btn').disabled = true;
+      dbSyncEl_('result').textContent = 'Pausing after the current batch finishes\u2026';
+      var wait = setInterval(function () { if (!DB_SYNC_.running) { clearInterval(wait); dbSyncEl_('pause-btn').disabled = false; } }, 300);
+      return;
+    }
+    if (DB_SYNC_.paused) {
+      DB_SYNC_.paused = false; DB_SYNC_.running = true; DB_SYNC_.retries = 0;
+      dbSyncSetButtons_('running');
+      dbSyncEl_('result').textContent = 'Resuming\u2026';
+      dbSyncStep_();
+    }
+  }  function toggleDbAutoArchive() {
     if (!isAdmin()) return;
     var btn = document.getElementById('db-auto-archive-btn');
     var nextEnabled = !(btn && btn.dataset.enabled === '1');

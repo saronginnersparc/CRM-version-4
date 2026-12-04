@@ -161,16 +161,35 @@ async function flushBackupMirror() {
   }
 }
 
+async function getMirrorTableCounts_() {
+  return memoRead('mirrorCounts:all', 20000, async () => {
+    const counts = {};
+    await Promise.all(MIRROR_SYNC_ORDER.map(async ([table, pk]) => {
+      try {
+        const r = await sbFetch(`${encodeURIComponent(table)}?select=${encodeURIComponent(pk)}&limit=1`, { headers: { Prefer: 'count=exact' }, withMeta: true });
+        const m = String((r && r.contentRange) || '').match(/\/(\d+)$/);
+        counts[table] = m ? Number(m[1]) : 0;
+      } catch (ignore) {
+        counts[table] = 0;
+      }
+    }));
+    return counts;
+  });
+}
+
 async function syncToBackupSpreadsheet(token, tableIndex, offset) {
   try {
     const s = verifySession(token);
     if (s.role !== 'admin') throw new Error('Only admins can sync to the Backup Spreadsheet.');
     const ti = Math.max(0, Math.floor(Number(tableIndex) || 0));
     const off = Math.max(0, Math.floor(Number(offset) || 0));
+    const tableCounts = await getMirrorTableCounts_();
+    const overallTotal = MIRROR_SYNC_ORDER.reduce((sum, [t]) => sum + (Number(tableCounts[t]) || 0), 0);
     if (ti >= MIRROR_SYNC_ORDER.length) {
-      return { ok: true, done: true, table: '', processed: 0, synced: 0, updated: 0, skipped: 0, nextTableIndex: ti, nextOffset: 0 };
+      return { ok: true, done: true, table: '', processed: 0, processedRows: 0, totalRows: 0, overallTotal, overallProcessed: overallTotal, synced: 0, updated: 0, skipped: 0, nextTableIndex: ti, nextOffset: 0 };
     }
     const [table, pk] = MIRROR_SYNC_ORDER[ti];
+    const totalRows = Number(tableCounts[table]) || 0;
     const rows = await sbFetch(`${encodeURIComponent(table)}?select=*&order=${encodeURIComponent(pk)}.asc&limit=${MIRROR_SYNC_CHUNK}&offset=${off}`);
     const list = Array.isArray(rows) ? rows : [];
     let counts = { synced: 0, updated: 0, skipped: 0 };
@@ -188,14 +207,23 @@ async function syncToBackupSpreadsheet(token, tableIndex, offset) {
     }
     const more = list.length === MIRROR_SYNC_CHUNK;
     const nextTableIndex = more ? ti : ti + 1;
+    const processedRows = off + list.length;
+    const doneBefore = MIRROR_SYNC_ORDER.slice(0, ti).reduce((sum, [t]) => sum + (Number(tableCounts[t]) || 0), 0);
+    const isDone = !more && nextTableIndex >= MIRROR_SYNC_ORDER.length;
     return {
       ok: true,
       table,
       processed: list.length,
+      processedRows,
+      totalRows: Math.max(totalRows, processedRows),
+      overallTotal: Math.max(overallTotal, doneBefore + processedRows),
+      overallProcessed: isDone ? Math.max(overallTotal, doneBefore + processedRows) : doneBefore + processedRows,
+      tableIndex: ti,
+      tableCount: MIRROR_SYNC_ORDER.length,
       synced: counts.synced,
       updated: counts.updated,
       skipped: counts.skipped,
-      done: !more && nextTableIndex >= MIRROR_SYNC_ORDER.length,
+      done: isDone,
       nextTableIndex,
       nextOffset: more ? off + MIRROR_SYNC_CHUNK : 0
     };
