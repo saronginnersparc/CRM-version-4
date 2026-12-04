@@ -12,6 +12,7 @@ function inboxPage_(token,id) {
 function doPost(e) {
   try {
     var envelope=JSON.parse(e.postData.contents);
+    if(envelope&&envelope.action&&typeof handleBuyerPortalBridgePost_==='function')return handleBuyerPortalBridgePost_(e);
     if(envelope.type==='botcake-contact')return inboxBotcakeResponse_(envelope);
     var secret=PropertiesService.getScriptProperties().getProperty('MESSENGER_APP_SECRET');
     if(!secret||typeof envelope.raw!=='string'||envelope.raw.length>1000000)throw new Error('Invalid webhook.');

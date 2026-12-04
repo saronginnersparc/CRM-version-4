@@ -11954,7 +11954,7 @@ function bridgeJsonOutput_(obj) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
-function doPost(e) {
+function handleBuyerPortalBridgePost_(e) {
   try {
     var raw = e && e.postData && e.postData.contents ? String(e.postData.contents) : '{}';
     var payload = JSON.parse(raw);
