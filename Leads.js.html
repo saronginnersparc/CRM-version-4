@@ -2474,26 +2474,33 @@ function viewLeadModal(lead) {
   var tagDetailsNotesAutoModeOn = true;
 
   function renderDetailsTagCategories() {
+    var catBox = document.getElementById('dl-tag-categories-container');
+    var tplRow = document.getElementById('dl-tag-templates-row');
+    if (!catBox && !tplRow) return;
     var categories = [];
     NOTE_TAGS.forEach(function (t) { if (categories.indexOf(t.category) === -1) categories.push(t.category); });
 
-    document.getElementById('dl-tag-categories-container').innerHTML = categories.map(function (cat, idx) {
-      var catTags = NOTE_TAGS.filter(function (t) { return t.category === cat; });
-      var selCount = catTags.filter(function (t) { return selectedDetailsNoteTags.indexOf(t.id) > -1; }).length;
-      var chips = catTags.map(function (t) {
-        var isSel = selectedDetailsNoteTags.indexOf(t.id) > -1;
-        return '<span class="tag-chip' + (isSel ? ' selected' : '') + '" onclick="toggleDetailsNoteTag(\'' + t.id + '\')">' + t.label + '</span>';
+    if (catBox) {
+      catBox.innerHTML = categories.map(function (cat, idx) {
+        var catTags = NOTE_TAGS.filter(function (t) { return t.category === cat; });
+        var selCount = catTags.filter(function (t) { return selectedDetailsNoteTags.indexOf(t.id) > -1; }).length;
+        var chips = catTags.map(function (t) {
+          var isSel = selectedDetailsNoteTags.indexOf(t.id) > -1;
+          return '<span class="tag-chip' + (isSel ? ' selected' : '') + '" onclick="toggleDetailsNoteTag(\'' + t.id + '\')">' + t.label + '</span>';
+        }).join('');
+        var openAttr = (idx === 0 || selCount > 0) ? ' open' : '';
+        return '<details class="tag-cat-details"' + openAttr + '><summary><span>' + cat + '</span><span class="tag-cat-badge">' + selCount + '/' + catTags.length + '</span></summary><div class="tag-cat-chips">' + chips + '</div></details>';
       }).join('');
-      var openAttr = (idx === 0 || selCount > 0) ? ' open' : '';
-      return '<details class="tag-cat-details"' + openAttr + '><summary><span>' + cat + '</span><span class="tag-cat-badge">' + selCount + '/' + catTags.length + '</span></summary><div class="tag-cat-chips">' + chips + '</div></details>';
-    }).join('');
+    }
 
-    var currentDlTemp = (document.getElementById('dl-temperature') || {}).value;
-    document.getElementById('dl-tag-templates-row').innerHTML = NOTE_TEMPLATES.map(function (tpl) {
-      var recommended = tpl.recommendedWhenTemp && tpl.recommendedWhenTemp === currentDlTemp;
-      return '<span class="template-btn ' + (tpl.colorClass || '') + (recommended ? ' recommended' : '') +
-        '" onclick="applyDetailsNoteTemplate(\'' + tpl.id + '\')">' + (tpl.icon ? tpl.icon + ' ' : '') + tpl.label + '</span>';
-    }).join('');
+    if (tplRow) {
+      var currentDlTemp = (document.getElementById('dl-temperature') || {}).value;
+      tplRow.innerHTML = NOTE_TEMPLATES.map(function (tpl) {
+        var recommended = tpl.recommendedWhenTemp && tpl.recommendedWhenTemp === currentDlTemp;
+        return '<span class="template-btn ' + (tpl.colorClass || '') + (recommended ? ' recommended' : '') +
+          '" onclick="applyDetailsNoteTemplate(\'' + tpl.id + '\')">' + (tpl.icon ? tpl.icon + ' ' : '') + tpl.label + '</span>';
+      }).join('');
+    }
 
     updateDetailsTagProgress();
   }
@@ -2533,7 +2540,8 @@ function viewLeadModal(lead) {
       if (tempEl) tempEl.value = tpl.recommendedWhenTemp;
     }
     tagDetailsNotesAutoModeOn = true;
-    document.getElementById('dl-sync-tags-btn').style.display = 'none';
+    var syncBtn = document.getElementById('dl-sync-tags-btn');
+    if (syncBtn) syncBtn.style.display = 'none';
     renderDetailsTagCategories();
     applyTagDiffToNotes_('dl-notes', beforeTags, selectedDetailsNoteTags);
     renderLeadSourceSuggestion_('dl');
@@ -2558,7 +2566,8 @@ function viewLeadModal(lead) {
 
   function syncDetailsNotesWithTags() {
     tagDetailsNotesAutoModeOn = true;
-    document.getElementById('dl-sync-tags-btn').style.display = 'none';
+    var syncBtn = document.getElementById('dl-sync-tags-btn');
+    if (syncBtn) syncBtn.style.display = 'none';
     regenerateDetailsNotesFromTags();
   }
 
@@ -2569,8 +2578,10 @@ function viewLeadModal(lead) {
       return NOTE_TAGS.some(function (t) { return t.category === cat && selectedDetailsNoteTags.indexOf(t.id) > -1; });
     }).length;
     var pct = Math.round((filled / categories.length) * 100);
-    document.getElementById('dl-tag-progress-fill').style.width = pct + '%';
-    document.getElementById('dl-tag-progress-label').textContent = filled + ' of ' + categories.length + ' categories selected';
+    var fillEl = document.getElementById('dl-tag-progress-fill');
+    var lblEl = document.getElementById('dl-tag-progress-label');
+    if (fillEl) fillEl.style.width = pct + '%';
+    if (lblEl) lblEl.textContent = filled + ' of ' + categories.length + ' categories selected';
   }
 
   (function initDetailsTagNotesEngine() {

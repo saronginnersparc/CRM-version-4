@@ -1106,6 +1106,125 @@ async function claimLeadForSession(token, leadId) {
   return { ok: true, agent: owner };
 }
 
+async function getTransferAgentAccounts(token) {
+  try {
+    verifySession(token);
+    const rows = await getCachedAgentsAccounts();
+    const agents = (rows || [])
+      .filter(a => {
+        const st = String(a.status || 'active').trim().toLowerCase();
+        return !!String(a.name || '').trim() && !st.startsWith('inactive');
+      })
+      .map(a => ({
+        name: String(a.name || '').trim(),
+        email: String(a.email || '').trim().toLowerCase(),
+        team: String(a.team || '').trim(),
+        role: String(a.role || 'Agent').trim(),
+        status: String(a.status || '').trim()
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return { ok: true, agents };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+async function forceTransferLead(adminEmail, leadId, newAgentName) {
+  try {
+    await requireActiveAdmin(adminEmail);
+    if (!leadId) return { ok: false, error: 'Lead ID is required.' };
+    const destInput = String(newAgentName || '').trim();
+    if (!destInput) return { ok: false, error: 'A destination agent is required.' };
+
+    const [leadRows, agents] = await Promise.all([
+      sbFetch(`GMerged_Leads?select=*&id=eq.${encodeURIComponent(String(leadId))}&limit=1`),
+      getCachedAgentsAccounts()
+    ]);
+    const current = Array.isArray(leadRows) ? leadRows[0] : null;
+    if (!current) return { ok: false, error: 'Lead not found.' };
+
+    const dest = (agents || []).find(a => String(a.name || '').trim().toLowerCase() === destInput.toLowerCase());
+    if (!dest) return { ok: false, error: `Agent "${destInput}" not found.` };
+    const destName = String(dest.name || '').trim();
+    const oldAgent = String(current.agent || '').trim();
+
+    const updatedRows = await sbFetch(`GMerged_Leads?id=eq.${encodeURIComponent(String(leadId))}`, {
+      method: 'PATCH',
+      headers: { Prefer: 'return=representation' },
+      body: {
+        agent: destName,
+        originalAgent: current.originalAgent || oldAgent || destName,
+        db_updated_at: new Date().toISOString()
+      }
+    });
+    const savedLead = Array.isArray(updatedRows) && updatedRows[0]
+      ? normalizeLeadFromDb(updatedRows[0])
+      : normalizeLeadFromDb(Object.assign({}, current, { agent: destName }));
+
+    await addLeadActivity(adminEmail, leadId, 'Note', `Force transferred from ${oldAgent || 'Unassigned'} to ${destName} by ${adminEmail}`).catch(() => {});
+    sbFetch(`Aftersales_Tracker?leadId=eq.${encodeURIComponent(String(leadId))}`, {
+      method: 'PATCH',
+      body: { agent: destName, db_updated_at: new Date().toISOString() }
+    }).catch(() => {});
+
+    return { ok: true, leadId: String(leadId), toAgent: destName, lead: savedLead };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+async function manualTransferLead(agentEmail, leadId, newAgentName) {
+  try {
+    if (!leadId) return { ok: false, error: 'Lead ID is required.' };
+    const emailLower = String(agentEmail || '').trim().toLowerCase();
+    const agents = await getCachedAgentsAccounts();
+    const actor = (agents || []).find(a => String(a.email || '').trim().toLowerCase() === emailLower);
+    const actorName = actor ? String(actor.name || '').trim() : '';
+
+    const leadRows = await sbFetch(`GMerged_Leads?select=*&id=eq.${encodeURIComponent(String(leadId))}&limit=1`);
+    const current = Array.isArray(leadRows) ? leadRows[0] : null;
+    if (!current) return { ok: false, error: 'Lead not found.' };
+
+    const oldAgent = String(current.agent || '').trim();
+    const isUnassigned = !oldAgent || oldAgent.toLowerCase() === 'unassigned';
+    const destInput = String(newAgentName || '').trim();
+    let destName = '';
+    if (isUnassigned && !destInput) {
+      if (!actorName) return { ok: false, error: 'Your agent account has no name.' };
+      destName = actorName;
+    } else {
+      if (!isUnassigned && actorName && oldAgent.toLowerCase() !== actorName.toLowerCase()) {
+        return { ok: false, error: 'You can only transfer leads currently assigned to you.' };
+      }
+      const dest = (agents || []).find(a => String(a.name || '').trim().toLowerCase() === destInput.toLowerCase());
+      if (!dest) return { ok: false, error: `Agent "${destInput}" not found.` };
+      destName = String(dest.name || '').trim();
+    }
+
+    const updatedRows = await sbFetch(`GMerged_Leads?id=eq.${encodeURIComponent(String(leadId))}`, {
+      method: 'PATCH',
+      headers: { Prefer: 'return=representation' },
+      body: {
+        agent: destName,
+        originalAgent: current.originalAgent || oldAgent || destName,
+        db_updated_at: new Date().toISOString()
+      }
+    });
+    const savedLead = Array.isArray(updatedRows) && updatedRows[0]
+      ? normalizeLeadFromDb(updatedRows[0])
+      : normalizeLeadFromDb(Object.assign({}, current, { agent: destName }));
+
+    await addLeadActivity(agentEmail, leadId, 'Note', isUnassigned ? `Lead claimed by ${destName}` : `Lead transferred from ${oldAgent} to ${destName}`).catch(() => {});
+    return { ok: true, leadId: String(leadId), toAgent: destName, lead: savedLead };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+async function sendForceTransferReminderEmail() {
+  return { ok: true };
+}
+
 async function createLead(userEmail, data) {
   const id = String((data && data.id) || ('LEAD-' + Date.now()));
   const row = Object.assign({}, data || {}, {
@@ -5053,6 +5172,10 @@ const HANDLERS = {
   updateLeadForSession,
   deleteLead,
   claimLeadForSession,
+  getTransferAgentAccounts,
+  forceTransferLead,
+  manualTransferLead,
+  sendForceTransferReminderEmail,
   createLead,
   getMyAftersalesCases,
   getEligibleLeadsForAftersales,
