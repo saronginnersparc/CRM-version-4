@@ -1444,11 +1444,15 @@ async function getPostWorkspace(token) {
   const history = [];
   postRows.forEach(r => {
     try {
-      const job = JSON.parse(r.submission || '{}');
-      if (!job || job.archivedAt) return;
+      let job = r.submission;
+      for (let d = 0; d < 3 && typeof job === 'string'; d++) {
+        job = JSON.parse(job || '{}');
+      }
+      if (!job || typeof job !== 'object' || Array.isArray(job) || job.archivedAt || job.__type === 'facebook-page-config') return;
       const jobEmail = String(job.email || '').trim().toLowerCase();
       if (admin || jobEmail === session.email) {
         job.publisherName = job.publisherName || nameByEmail[jobEmail] || job.email || 'Unknown account';
+        if (!Array.isArray(job.results)) job.results = [];
         history.push(job);
       }
     } catch (ignore) {}
@@ -1678,6 +1682,278 @@ async function saveFacebookPageAssignments(token, id, emails) {
     }
     invalidateMemo('fbPages:');
     return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function bulkImportFacebookPages(token, rawJson, versionInput) {
+  try {
+    const user = await inboxVerifyUser(token);
+    if (!user.admin) return { ok: false, error: 'Only an admin can import Facebook Pages.' };
+    const version = String(versionInput || process.env.FACEBOOK_API_VERSION || 'v26.0').trim() || 'v26.0';
+    if (!/^v\d{1,2}\.\d$/.test(version)) {
+      return { ok: false, error: 'Enter a valid Meta Graph API version (e.g. v26.0).' };
+    }
+    let parsed;
+    try {
+      parsed = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+    } catch (e) {
+      return { ok: false, error: 'Invalid JSON. Paste the full output from Meta Graph API Explorer.' };
+    }
+    const list = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.data) ? parsed.data : null);
+    if (!list) return { ok: false, error: 'JSON must be an array or { "data": [...] } from me/accounts.' };
+
+    const existing = await loadAllFacebookPages();
+    const byId = new Map(existing.map(p => [p.id, p]));
+    const nowIso = new Date().toISOString();
+    let imported = 0;
+    let updated = 0;
+    let skipped = 0;
+    const toInsert = [];
+
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i] || {};
+      const id = String(item.id || '').trim();
+      const name = String(item.name || '').trim();
+      const accessToken = String(item.access_token || item.accessToken || '').trim();
+      if (!/^\d{1,30}$/.test(id) || !name || !accessToken) {
+        skipped++;
+        continue;
+      }
+      const prev = byId.get(id);
+      const cfgObj = {
+        __type: 'facebook-page-config',
+        archivedAt: '__config__',
+        id,
+        name,
+        accessToken,
+        version,
+        agentEmails: prev && Array.isArray(prev.agentEmails) ? prev.agentEmails : [],
+        verifiedAt: nowIso,
+        connectedAt: (prev && (prev.connectedAt || prev.verifiedAt)) || nowIso
+      };
+      if (prev && prev._sheet_row) {
+        await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(prev._sheet_row))}`, {
+          method: 'PATCH',
+          body: { submission: JSON.stringify(cfgObj), db_updated_at: nowIso }
+        });
+        updated++;
+      } else {
+        toInsert.push({ _sheet_row: Date.now() + i, submission: JSON.stringify(cfgObj) });
+        imported++;
+      }
+    }
+
+    if (toInsert.length) {
+      await sbFetch('Facebook_Post_Log', { method: 'POST', body: toInsert });
+    }
+    invalidateMemo('fbPages:');
+    return { ok: true, imported, updated, skipped };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+function parsePostJsonCell(raw) {
+  let val = raw;
+  for (let d = 0; d < 3 && typeof val === 'string'; d++) {
+    val = JSON.parse(val || '{}');
+  }
+  return (val && typeof val === 'object' && !Array.isArray(val)) ? val : null;
+}
+
+async function publishFacebookPost(token, data) {
+  try {
+    const user = await inboxVerifyUser(token);
+    const input = data || {};
+    const requestId = String(input.requestId || '');
+    const message = String(input.message || '').trim();
+    let link = String(input.link || '').trim();
+    if (!/^[a-zA-Z0-9-]{1,100}$/.test(requestId)) return { ok: false, error: 'Invalid submission. Refresh the Post page.' };
+    if (message.length > 5000) return { ok: false, error: 'Write a message of up to 5,000 characters.' };
+    if (link && (!/^https?:\/\/[^\s]+$/i.test(link) || link.length > 2000)) return { ok: false, error: 'Enter a valid website link.' };
+
+    const photos = Array.isArray(input.photos) ? input.photos : [];
+    const gif = String(input.gifUrl || '').trim();
+    if (gif) { link = gif; }
+    if (!message && !photos.length && !gif && !link) {
+      return { ok: false, error: 'Add a message, photos or a link.' };
+    }
+    const ids = Array.isArray(input.pageIds) ? Array.from(new Set(input.pageIds.map(String))) : [];
+    if (!ids.length || ids.length > 25) return { ok: false, error: 'Select between 1 and 25 connected Pages per post.' };
+
+    const allPages = await loadAllFacebookPages();
+    const allowed = allPages.filter(p => user.admin || p.agentEmails.includes(user.email));
+    const selected = ids.map(id => allowed.find(p => p.id === id));
+    if (selected.some(p => !p)) return { ok: false, error: 'A selected Page is no longer connected. Refresh Pages and try again.' };
+
+    const existingRows = await sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.desc');
+    const key = `${user.email}:${requestId}`;
+    for (const r of existingRows) {
+      try {
+        const prev = parsePostJsonCell(r.submission);
+        if (prev && prev.key === key) return { ok: true, results: prev.results || [], replay: true };
+      } catch (ignore) {}
+    }
+
+    const [admins, agents] = await Promise.all([getCachedAdminAccounts(), getCachedAgentsAccounts()]);
+    const acct = (user.admin ? admins : agents).find(a => String(a.email || '').trim().toLowerCase() === user.email);
+    const publisherName = (acct && acct.name) || user.email;
+    const scheduledSec = input.scheduledAt ? Math.floor(Date.parse(input.scheduledAt) / 1000) : 0;
+    const nowIso = new Date().toISOString();
+    const rowId = Date.now();
+    const job = {
+      key,
+      email: user.email,
+      publisherName,
+      publisherRole: user.admin ? 'Admin' : 'Agent',
+      createdAt: nowIso,
+      message,
+      link,
+      photoCount: photos.length,
+      videoCount: 0,
+      scheduledAt: scheduledSec ? new Date(scheduledSec * 1000).toISOString() : '',
+      results: selected.map(p => ({ id: p.id, name: p.name, status: 'pending' }))
+    };
+
+    await sbFetch('Facebook_Post_Log', {
+      method: 'POST',
+      body: [{ _sheet_row: rowId, submission: JSON.stringify(job) }]
+    });
+
+    for (let i = 0; i < selected.length; i++) {
+      const p = selected[i];
+      const result = job.results[i];
+      result.status = 'uncertain';
+      try {
+        const payload = { message };
+        if (link && !photos.length) payload.link = link;
+        if (scheduledSec) {
+          payload.published = 'false';
+          payload.scheduled_publish_time = String(scheduledSec);
+        }
+        if (photos.length) {
+          const attached = [];
+          for (const ph of photos) {
+            const b64 = String(ph.data || '').replace(/^data:[^;]+;base64,/, '');
+            const buf = Buffer.from(b64, 'base64');
+            const form = new FormData();
+            form.append('published', 'false');
+            form.append('source', new Blob([buf], { type: ph.mimeType || 'image/jpeg' }), ph.name || 'photo.jpg');
+            const upRes = await fetch(`https://graph.facebook.com/${p.version}/${p.id}/photos`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${p.accessToken}` },
+              body: form
+            });
+            const upBody = await upRes.json().catch(() => ({}));
+            if (!upRes.ok || !upBody.id) throw new Error((upBody.error && upBody.error.message) || 'Photo upload failed.');
+            attached.push({ media_fbid: String(upBody.id) });
+          }
+          payload.attached_media = attached;
+        }
+
+        const feedRes = await fetch(`https://graph.facebook.com/${p.version}/${p.id}/feed`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${p.accessToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(payload)
+        });
+        const feedBody = await feedRes.json().catch(() => ({}));
+        if (feedRes.ok && feedBody.id) {
+          result.status = scheduledSec ? 'scheduled' : 'published';
+          result.postId = String(feedBody.id);
+          result.url = `https://www.facebook.com/${p.id}/posts/${String(feedBody.id).split('_').pop()}`;
+        } else {
+          result.status = 'failed';
+          result.error = (feedBody.error && feedBody.error.message) || 'Facebook rejected this post.';
+        }
+      } catch (err) {
+        result.status = 'failed';
+        result.error = String((err && err.message) || err);
+      }
+      await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(rowId))}`, {
+        method: 'PATCH',
+        body: { submission: JSON.stringify(job), db_updated_at: new Date().toISOString() }
+      }).catch(() => {});
+    }
+
+    return { ok: true, results: job.results };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function deleteFacebookPost(token, pageId, postId) {
+  try {
+    const user = await inboxVerifyUser(token);
+    const pid = String(pageId || '').trim();
+    const post = String(postId || '').trim();
+    const allPages = await loadAllFacebookPages();
+    const page = allPages.find(p => p.id === pid && (user.admin || p.agentEmails.includes(user.email)));
+    if (!page || !/^\d+(?:_\d+)?$/.test(post)) {
+      return { ok: false, error: 'This post is not available to your account.' };
+    }
+    const rows = await sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.desc');
+    let targetRow = null;
+    let targetJob = null;
+    let targetRes = null;
+    for (const r of rows) {
+      try {
+        const job = parsePostJsonCell(r.submission);
+        if (!job || (!user.admin && String(job.email || '').toLowerCase() !== user.email)) continue;
+        const match = (job.results || []).find(x => String(x.id) === pid && String(x.postId) === post);
+        if (match) { targetRow = r._sheet_row; targetJob = job; targetRes = match; break; }
+      } catch (ignore) {}
+    }
+    if (!targetRes) return { ok: false, error: 'Only your recorded published posts can be deleted.' };
+    if (targetRes.status === 'deleted') return { ok: true, status: 'deleted', result: targetRes, replay: true };
+
+    const res = await fetch(`https://graph.facebook.com/${page.version}/${encodeURIComponent(post)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${page.accessToken}` }
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.ok && (body === true || (body && body.success === true))) {
+      targetRes.status = 'deleted';
+      targetRes.deletionStatus = 'deleted';
+      targetRes.deletedAt = new Date().toISOString();
+      delete targetRes.deletionError;
+    } else {
+      targetRes.deletionStatus = 'failed';
+      targetRes.deletionError = (body && body.error && body.error.message) || 'Facebook rejected deletion.';
+    }
+    await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(targetRow))}`, {
+      method: 'PATCH',
+      body: { submission: JSON.stringify(targetJob), db_updated_at: new Date().toISOString() }
+    });
+    return { ok: true, status: targetRes.deletionStatus, result: targetRes };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function archiveFacebookPostHistory(token, key) {
+  try {
+    const user = await inboxVerifyUser(token);
+    if (!user.admin) return { ok: false, error: 'Only an admin can remove CRM history entries.' };
+    const rows = await sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.desc');
+    for (const r of rows) {
+      try {
+        const job = parsePostJsonCell(r.submission);
+        if (job && job.key === key) {
+          job.archivedAt = new Date().toISOString();
+          await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(r._sheet_row))}`, {
+            method: 'PATCH',
+            body: { submission: JSON.stringify(job), db_updated_at: job.archivedAt }
+          });
+          return { ok: true };
+        }
+      } catch (ignore) {}
+    }
+    return { ok: false, error: 'History entry not found.' };
   } catch (e) {
     return { ok: false, error: e.message };
   }
@@ -2726,6 +3002,10 @@ const HANDLERS = {
   connectFacebookPage,
   disconnectFacebookPage,
   saveFacebookPageAssignments,
+  bulkImportFacebookPages,
+  publishFacebookPost,
+  deleteFacebookPost,
+  archiveFacebookPostHistory,
   askSupportBot,
   getDatabaseStorageOverview,
   previewDatabaseArchive,
