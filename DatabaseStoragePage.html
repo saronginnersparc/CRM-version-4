@@ -53,10 +53,12 @@
           Stores older archived CRM records moved out of Supabase to keep live queries fast and within quota.
         </p>
       </div>
-      <div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+        <button type="button" id="db-sync-btn" class="btn btn-primary" onclick="runDbBackupSync()">Sync to Spreadsheet Now</button>
         <a id="db-sheet-link" href="https://docs.google.com/spreadsheets/d/1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc/edit" target="_blank" rel="noopener noreferrer" class="btn btn-outline" style="display:inline-flex;align-items:center;gap:6px;">
           Open Backup Spreadsheet ↗
         </a>
+        <div id="db-sync-result" role="status" aria-live="polite" style="flex-basis:100%;font-size:12px;color:var(--text-muted);"></div>
       </div>
     </div>
   </div>
@@ -75,6 +77,7 @@
           <option value="3m">Older than 3 months</option>
           <option value="6m" selected>Older than 6 months</option>
           <option value="12m">Older than 1 year (12 months)</option>
+                <option value="year_start">Before this year (e.g. all pre-2026)</option>
           <option value="custom_months">Custom (months)</option>
           <option value="custom_date">Custom exact date</option>
         </select>

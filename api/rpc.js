@@ -17,7 +17,9 @@ async function sbFetch(pathAndQuery, options = {}) {
   // Any write invalidates cached full-table reads of that table (clean cache invalidation on writes).
   const tableName = decodeURIComponent(String(pathAndQuery).split('?')[0]);
   try {
-    return await sbFetchInner(pathAndQuery, options);
+    const out = await sbFetchInner(pathAndQuery, options);
+    enqueueBackupMirror(tableName, String(options.method).toUpperCase(), pathAndQuery, options.body);
+    return out;
   } finally {
     invalidateMemo(`sb:${tableName}:`);
   }
@@ -88,6 +90,119 @@ async function memoRead(key, ttlMs, fn) {
 function invalidateMemo(prefix) {
   for (const k of MEMO_CACHE.keys()) {
     if (!prefix || k.startsWith(prefix)) MEMO_CACHE.delete(k);
+  }
+}
+
+// ---------- Backup Spreadsheet mirror (Supabase -> Backup Google Spreadsheet via Copy CRM bridge) ----------
+// Writes to these tables are queued by sbFetch, then flushed AFTER the RPC response is sent so the UI stays fast.
+const MIRROR_TABLES = { GMerged_Leads: 'id', Aftersales_Tracker: 'id', Lead_Activities: '_sheet_row' };
+const MIRROR_SYNC_ORDER = [['GMerged_Leads', 'id'], ['Aftersales_Tracker', 'id'], ['Lead_Activities', '_sheet_row']];
+const MIRROR_SYNC_CHUNK = 500;
+const MIRROR_PENDING = { pks: new Map(), filters: new Map() };
+
+function backupSheetId() {
+  return String(
+    process.env.BACKUP_SPREADSHEET_ID ||
+    process.env.AY_SOURCE_SPREADSHEET_ID ||
+    '1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc'
+  ).trim();
+}
+
+function enqueueBackupMirror(table, method, pathAndQuery, body) {
+  try {
+    if (process.env.BACKUP_MIRROR_DISABLED === '1') return;
+    const pk = MIRROR_TABLES[table];
+    if (!pk || method === 'DELETE') return;
+    if (method === 'POST') {
+      const list = Array.isArray(body) ? body : (body ? [body] : []);
+      if (!MIRROR_PENDING.pks.has(table)) MIRROR_PENDING.pks.set(table, new Set());
+      const set = MIRROR_PENDING.pks.get(table);
+      list.forEach(r => { if (r && r[pk] !== undefined && r[pk] !== null && String(r[pk]) !== '') set.add(String(r[pk])); });
+    } else {
+      const q = String(pathAndQuery).split('?')[1] || '';
+      if (!q || !/(^|&)[A-Za-z_"]+=(eq|in)\./.test(q)) return; // only row-targeted updates are mirrored
+      if (!MIRROR_PENDING.filters.has(table)) MIRROR_PENDING.filters.set(table, new Set());
+      MIRROR_PENDING.filters.get(table).add(q);
+    }
+  } catch (ignore) {}
+}
+
+async function flushBackupMirror() {
+  const pkMap = MIRROR_PENDING.pks;
+  const filterMap = MIRROR_PENDING.filters;
+  if (!pkMap.size && !filterMap.size) return null;
+  MIRROR_PENDING.pks = new Map();
+  MIRROR_PENDING.filters = new Map();
+  try {
+    const tables = [];
+    for (const [table, pk] of Object.entries(MIRROR_TABLES)) {
+      const rowsByKey = new Map();
+      const pks = Array.from((pkMap.get(table) || new Set()));
+      for (let i = 0; i < pks.length; i += 50) {
+        const chunk = pks.slice(i, i + 50);
+        const list = pk === '_sheet_row' ? chunk.join(',') : chunk.map(v => `"${String(v).replace(/"/g, '\\"')}"`).join(',');
+        const rows = await sbFetch(`${encodeURIComponent(table)}?select=*&${encodeURIComponent(pk)}=in.(${encodeURIComponent(list)})`);
+        (rows || []).forEach(r => rowsByKey.set(String(r[pk]), r));
+      }
+      for (const q of Array.from(filterMap.get(table) || [])) {
+        const base = q.split('&').filter(p => !/^(select|limit|offset|order)=/.test(p)).join('&');
+        const rows = await sbFetch(`${encodeURIComponent(table)}?select=*&${base}&limit=200`);
+        (rows || []).forEach(r => rowsByKey.set(String(r[pk]), r));
+      }
+      if (rowsByKey.size) tables.push({ name: table, pk, rows: Array.from(rowsByKey.values()) });
+    }
+    if (!tables.length) return null;
+    const res = await callBuyerPortalWebApp('mirrorUpsertRows', { backupSpreadsheetId: backupSheetId(), tables });
+    if (!res || !res.ok) console.warn('[backup-mirror] bridge rejected sync:', res && res.error);
+    return res;
+  } catch (err) {
+    console.warn('[backup-mirror] flush failed (use Sync to Spreadsheet Now to catch up):', err && err.message);
+    return null;
+  }
+}
+
+async function syncToBackupSpreadsheet(token, tableIndex, offset) {
+  try {
+    const s = verifySession(token);
+    if (s.role !== 'admin') throw new Error('Only admins can sync to the Backup Spreadsheet.');
+    const ti = Math.max(0, Math.floor(Number(tableIndex) || 0));
+    const off = Math.max(0, Math.floor(Number(offset) || 0));
+    if (ti >= MIRROR_SYNC_ORDER.length) {
+      return { ok: true, done: true, table: '', processed: 0, synced: 0, updated: 0, skipped: 0, nextTableIndex: ti, nextOffset: 0 };
+    }
+    const [table, pk] = MIRROR_SYNC_ORDER[ti];
+    const rows = await sbFetch(`${encodeURIComponent(table)}?select=*&order=${encodeURIComponent(pk)}.asc&limit=${MIRROR_SYNC_CHUNK}&offset=${off}`);
+    const list = Array.isArray(rows) ? rows : [];
+    let counts = { synced: 0, updated: 0, skipped: 0 };
+    if (list.length) {
+      const res = await callBuyerPortalWebApp('mirrorUpsertRows', {
+        backupSpreadsheetId: backupSheetId(),
+        tables: [{ name: table, pk, rows: list }]
+      });
+      if (!res || !res.ok) {
+        return { ok: false, error: (res && res.error) || 'Backup sync failed.', retryable: !!(res && res.retryable) };
+      }
+      const c = (res.results || [])[0] || {};
+      if (c.error) return { ok: false, error: c.error };
+      counts = { synced: Number(c.synced) || 0, updated: Number(c.updated) || 0, skipped: Number(c.skipped) || 0 };
+    }
+    const more = list.length === MIRROR_SYNC_CHUNK;
+    const nextTableIndex = more ? ti : ti + 1;
+    return {
+      ok: true,
+      table,
+      processed: list.length,
+      synced: counts.synced,
+      updated: counts.updated,
+      skipped: counts.skipped,
+      done: !more && nextTableIndex >= MIRROR_SYNC_ORDER.length,
+      nextTableIndex,
+      nextOffset: more ? off + MIRROR_SYNC_CHUNK : 0
+    };
+  } catch (e) {
+    const msg = String((e && e.message) || e);
+    if (msg.startsWith('SESSION_EXPIRED:')) throw e;
+    return { ok: false, error: msg };
   }
 }
 
@@ -2892,6 +3007,8 @@ function dbResolveCutoffDate(retentionMode, customValue) {
   else if (retentionMode === 'custom_months') {
     const m = Math.max(1, Math.min(120, Number(customValue || 3)));
     cutoff.setMonth(cutoff.getMonth() - m);
+  } else if (retentionMode === 'year_start') {
+    return new Date(cutoff.getFullYear(), 0, 1); // everything before Jan 1 of the current year
   } else if (retentionMode === 'custom_date') {
     const d = new Date(String(customValue || ''));
     if (isNaN(d.getTime())) throw new Error('Enter a valid custom cutoff date.');
@@ -3022,6 +3139,9 @@ async function maybeAutoArchiveWhenNearQuota(reason = 'auto') {
         }
       }
 
+      // Bridge deletes bypass sbFetch, so drop cached table reads and the backup search cache.
+      invalidateMemo('sb:');
+      invalidateMemo('backupTab:');
       await saveAutoArchiveConfig({
         lastRunAt: new Date().toISOString(),
         lastReason: String(reason || 'auto'),
@@ -3200,12 +3320,16 @@ async function transferToSpreadsheetDatabase(adminEmail, retentionMode, customVa
     process.env.AY_SOURCE_SPREADSHEET_ID ||
     '1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc'
   ).trim();
-  return callBuyerPortalWebApp('transferToSpreadsheetDatabase', {
+  const res = await callBuyerPortalWebApp('transferToSpreadsheetDatabase', {
     adminEmail: String(adminEmail || ''),
     retentionMode,
     customValue,
     backupSpreadsheetId: sheetId
   });
+  // The bridge deletes directly in Supabase, so drop cached table reads and the backup search cache.
+  invalidateMemo('sb:');
+  invalidateMemo('backupTab:');
+  return res;
 }
 
 // ---------- Aftersales steps + Downpayment (parity with Main Lead Center Code.js) ----------
@@ -4513,6 +4637,7 @@ const HANDLERS = {
   setAutoArchiveSettings,
   previewDatabaseArchive,
   transferToSpreadsheetDatabase,
+  syncToBackupSpreadsheet,
   searchArchivedRecords
 };
 
@@ -4534,6 +4659,14 @@ module.exports = async function handler(req, res) {
     }
     const result = await fn(...args);
     res.status(200).json({ result });
+    // Mirror writes to the Backup Spreadsheet AFTER the response is sent (never blocks the UI).
+    const pendingMirror = flushBackupMirror();
+    if (pendingMirror) {
+      const ctx = globalThis[Symbol.for('@vercel/request-context')];
+      const waitUntil = ctx && typeof ctx.get === 'function' && ctx.get() && ctx.get().waitUntil;
+      if (typeof waitUntil === 'function') waitUntil(pendingMirror);
+      else await pendingMirror;
+    }
   } catch (err) {
     const msg = String(err && err.message ? err.message : err);
     if (msg.startsWith('SESSION_EXPIRED:')) {

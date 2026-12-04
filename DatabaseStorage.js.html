@@ -189,6 +189,40 @@
       })
       .transferToSpreadsheetDatabase(CURRENT_USER && CURRENT_USER.email, args.mode, args.val);
   }
+  function runDbBackupSync() {
+    if (!isAdmin()) return;
+    var btn = document.getElementById('db-sync-btn');
+    var out = document.getElementById('db-sync-result');
+    var tot = { synced: 0, updated: 0, skipped: 0 }, retries = 0;
+    btn.disabled = true;
+    function fail(msg) {
+      btn.disabled = false; btn.textContent = 'Sync to Spreadsheet Now';
+      out.textContent = 'Sync stopped: ' + msg + ' (' + tot.synced + ' synced, ' + tot.updated + ' updated, ' + tot.skipped + ' skipped so far). Click again to resume — it never creates duplicates.';
+      showToast('Sync stopped: ' + msg, true);
+    }
+    function step(ti, off) {
+      google.script.run.withSuccessHandler(function (r) {
+        if (!r || !r.ok) {
+          if (r && r.retryable && retries < 3) { retries++; setTimeout(function () { step(ti, off); }, 3000); return; }
+          fail((r && r.error) || 'No response'); return;
+        }
+        retries = 0;
+        tot.synced += r.synced; tot.updated += r.updated; tot.skipped += r.skipped;
+        out.textContent = 'Syncing ' + (r.table || 'tables') + '… ' + tot.synced + ' synced, ' + tot.updated + ' updated, ' + tot.skipped + ' skipped';
+        btn.textContent = 'Syncing…';
+        if (r.done) {
+          btn.disabled = false; btn.textContent = 'Sync to Spreadsheet Now';
+          out.textContent = 'Done: ' + tot.synced + ' synced (new), ' + tot.updated + ' updated, ' + tot.skipped + ' skipped (unchanged).';
+          showToast('Backup sync complete: ' + tot.synced + ' synced, ' + tot.updated + ' updated, ' + tot.skipped + ' skipped.');
+          return;
+        }
+        step(r.nextTableIndex, r.nextOffset);
+      }).withFailureHandler(function (err) { fail((err && err.message) || String(err)); })
+        .syncToBackupSpreadsheet(CURRENT_USER.calendarToken, ti, off);
+    }
+    btn.textContent = 'Syncing…'; out.textContent = 'Starting sync…';
+    step(0, 0);
+  }
   function toggleDbAutoArchive() {
     if (!isAdmin()) return;
     var btn = document.getElementById('db-auto-archive-btn');

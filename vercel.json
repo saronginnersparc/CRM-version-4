@@ -1,10 +1,16 @@
 {
-  "functions": {
-    "api/app.js": {
-      "includeFiles": "*.html"
-    }
-  },
-  "rewrites": [
-    { "source": "/", "destination": "/api/app" }
-  ]
+    "functions":  {
+                      "api/app.js":  {
+                                         "includeFiles":  "*.html"
+                                     },
+                      "api/rpc.js":  {
+                                         "maxDuration":  60
+                                     }
+                  },
+    "rewrites":  [
+                     {
+                         "source":  "/",
+                         "destination":  "/api/app"
+                     }
+                 ]
 }
