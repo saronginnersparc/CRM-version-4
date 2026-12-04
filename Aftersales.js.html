@@ -2314,11 +2314,41 @@
                     'File uploaded successfully.'
                   );
 
-
-                  loadBuyerPortalCaseDetails_(
-                    clientRef,
-                    true
-                  );
+                  var cachedCase = AS_BUYER_CASE_CACHE[clientRef];
+                  if (cachedCase && Array.isArray(cachedCase.milestones)) {
+                    var newFileItem = (res && res.file) || {
+                      fileId: (res && (res.fileId || res.id)) || ('up-' + Date.now()),
+                      fileName: documentTitle || file.name,
+                      fileUrl: (res && (res.fileUrl || res.url)) || '',
+                      uploadedAt: new Date().toISOString()
+                    };
+                    var reqKey = String(docRequirementId || 'document').trim();
+                    cachedCase.milestones.forEach(function (m) {
+                      if (String(m.id || '') === String(milestoneId || '')) {
+                        if (Array.isArray(m.requirements)) {
+                          var reqObj = m.requirements.find(function (rq) { return String(rq.id || '') === reqKey; });
+                          if (!reqObj) {
+                            reqObj = { id: reqKey, label: documentTitle || reqKey, optional: false, files: [] };
+                            m.requirements.push(reqObj);
+                          }
+                          if (!Array.isArray(reqObj.files)) reqObj.files = [];
+                          reqObj.files.push(newFileItem);
+                        }
+                        if (monthIndex !== undefined && monthIndex !== null && monthIndex !== '' && Array.isArray(m.downpaymentMonths)) {
+                          m.downpaymentMonths.forEach(function (dm) {
+                            if (Number(dm.monthIndex) === Number(monthIndex)) {
+                              if (!Array.isArray(dm.files)) dm.files = [];
+                              dm.files.push(newFileItem);
+                            }
+                          });
+                        }
+                      }
+                    });
+                    AS_BUYER_CASE_CACHE_AT[clientRef] = Date.now();
+                    renderBuyerPortalCaseDetails_(cachedCase);
+                  } else {
+                    loadBuyerPortalCaseDetails_(clientRef, false);
+                  }
                 }
               )
 

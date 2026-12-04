@@ -1762,139 +1762,130 @@ async function getBuyerPortalCaseDataForCRM(userEmail, userRole, clientRef) {
     return { ok: false, error: 'This Aftersales case is not linked to a Buyer Portal account.' };
   }
 
-  // Prefer live Buyer Portal bridge response (exact match to BuyerPortal.crmGetBuyerCaseData)
-  if (process.env.BUYER_PORTAL_BRIDGE_URL || process.env.BUYER_PORTAL_WEBAPP_URL) {
-    const liveRes = await callBuyerPortalWebApp('getBuyerCaseData', {
-      userEmail: String(userEmail || ''),
-      userRole: role,
-      clientRef: ref
-    }).catch(() => null);
-    if (liveRes && (liveRes.ok === true || liveRes.success === true) && liveRes.buyer) {
-      const buyer = Object.assign({}, liveRes.buyer);
-      delete buyer.Password;
-      if (role === 'agent') {
-        const agentName = await getAgentNameByEmail(userEmail);
-        const assigned = String(buyer.AgentInCharge || '').trim().toLowerCase();
-        if (agentName && assigned && assigned !== agentName) {
-          return { ok: false, error: 'Not authorized to access this buyer.' };
-        }
+  const caseData = await memoRead(`bpCase:${ref}`, 60000, async () => {
+    // Prefer live Buyer Portal bridge response (exact match to BuyerPortal.crmGetBuyerCaseData)
+    if (process.env.BUYER_PORTAL_BRIDGE_URL || process.env.BUYER_PORTAL_WEBAPP_URL) {
+      const liveRes = await callBuyerPortalWebApp('getBuyerCaseData', {
+        userEmail: String(userEmail || ''),
+        userRole: role,
+        clientRef: ref
+      }).catch(() => null);
+      if (liveRes && (liveRes.ok === true || liveRes.success === true) && liveRes.buyer) {
+        const buyer = Object.assign({}, liveRes.buyer);
+        delete buyer.Password;
+        return {
+          ok: true,
+          data: {
+            buyer,
+            milestones: Array.isArray(liveRes.milestones) ? liveRes.milestones : []
+          }
+        };
       }
-      return {
-        ok: true,
-        data: {
-          buyer,
-          milestones: Array.isArray(liveRes.milestones) ? liveRes.milestones : []
-        }
-      };
     }
-  }
 
-  const [buyers, milestoneRows, fileRows, dpRows, dpMonthRows] = await Promise.all([
-    readBuyerPortalTab('Buyers'),
-    readBuyerPortalTab('MilestoneStatus'),
-    readBuyerPortalTab('Files'),
-    readBuyerPortalTab('Downpayment'),
-    readBuyerPortalTab('DownpaymentMonths')
-  ]);
+    const [buyers, milestoneRows, fileRows, dpRows, dpMonthRows] = await Promise.all([
+      readBuyerPortalTab('Buyers'),
+      readBuyerPortalTab('MilestoneStatus'),
+      readBuyerPortalTab('Files'),
+      readBuyerPortalTab('Downpayment'),
+      readBuyerPortalTab('DownpaymentMonths')
+    ]);
 
-  const rawBuyer = buyers.find(b => String(b.ClientReferenceCode || '').trim().toUpperCase() === ref);
-  if (!rawBuyer) {
-    return { ok: false, error: `Buyer Portal account not found for ${ref}.` };
-  }
+    const rawBuyer = buyers.find(b => String(b.ClientReferenceCode || '').trim().toUpperCase() === ref);
+    if (!rawBuyer) {
+      return { ok: false, error: `Buyer Portal account not found for ${ref}.` };
+    }
 
+    const buyer = Object.assign({}, rawBuyer);
+    delete buyer.Password;
+
+    const statusById = {};
+    milestoneRows
+      .filter(m => String(m.ClientReferenceCode || '').trim().toUpperCase() === ref)
+      .forEach(m => { statusById[String(m.MilestoneId || '').trim()] = m; });
+
+    const filesForRef = fileRows.filter(f => String(f.ClientReferenceCode || '').trim().toUpperCase() === ref);
+    const dpRec = dpRows.find(d => String(d.ClientReferenceCode || '').trim().toUpperCase() === ref);
+    const dpTerm = Number((dpRec && dpRec.TermMonths) || 3) || 3;
+
+    const dpMonthsForRef = dpMonthRows
+      .filter(m => String(m.ClientReferenceCode || '').trim().toUpperCase() === ref)
+      .map(m => {
+        const idx = Number(m.MonthIndex || 0);
+        const mFiles = filesForRef
+          .filter(f => String(f.MilestoneId || '').trim() === 'downpayment' && Number(f.MonthIndex || 0) === idx)
+          .map(f => ({
+            fileId: f.FileId || f.DriveFileId || '',
+            fileName: f.FileName || f.DocumentTitle || 'Receipt',
+            fileUrl: f.FileUrl || '',
+            uploadedAt: f.UploadedAt || ''
+          }));
+        return {
+          monthIndex: idx,
+          status: m.Status || 'PENDING',
+          markedCompleteAt: m.MarkedCompleteAt || '',
+          files: mFiles
+        };
+      })
+      .sort((a, b) => a.monthIndex - b.monthIndex);
+
+    const milestoneDefs = BP_MILESTONE_DEFS.map(d => Object.assign({}, d));
+    const knownMilestoneIds = new Set(milestoneDefs.map(d => d.id));
+    Object.keys(statusById).forEach(id => {
+      if (id && !knownMilestoneIds.has(id)) {
+        knownMilestoneIds.add(id);
+        milestoneDefs.push({ id, index: milestoneDefs.length + 1, label: bpFormatReqLabel(id) });
+      }
+    });
+
+    const milestones = milestoneDefs.map(def => {
+      const st = statusById[def.id] || {};
+      const mFiles = filesForRef.filter(f => String(f.MilestoneId || '').trim() === def.id);
+      const reqMap = {};
+      (BP_DEFAULT_REQUIREMENTS[def.id] || []).forEach(r => {
+        reqMap[r.id] = { id: r.id, label: r.label, optional: Boolean(r.optional), files: [] };
+      });
+      mFiles.forEach(f => {
+        const reqId = String(f.DocRequirementId || 'document').trim();
+        if (!reqMap[reqId]) {
+          reqMap[reqId] = { id: reqId, label: f.DocumentTitle || bpFormatReqLabel(reqId), optional: false, files: [] };
+        }
+        reqMap[reqId].files.push({
+          fileId: f.FileId || f.DriveFileId || '',
+          fileName: f.FileName || f.DocumentTitle || 'File',
+          fileUrl: f.FileUrl || '',
+          uploadedAt: f.UploadedAt || ''
+        });
+      });
+
+      const item = {
+        id: def.id,
+        index: def.index,
+        label: def.label,
+        status: st.Status || (def.index === 1 ? 'AVAILABLE' : 'LOCKED'),
+        submittedAt: st.SubmittedAt || '',
+        approvedAt: st.ApprovedAt || '',
+        requirements: Object.values(reqMap)
+      };
+      if (def.id === 'downpayment') {
+        item.downpaymentTerm = dpTerm;
+        item.downpaymentMonths = dpMonthsForRef;
+      }
+      return item;
+    });
+
+    return { ok: true, data: { buyer, milestones } };
+  });
+
+  if (!caseData || !caseData.ok) return caseData;
   if (role === 'agent') {
     const agentName = await getAgentNameByEmail(userEmail);
-    const assigned = String(rawBuyer.AgentInCharge || '').trim().toLowerCase();
+    const assigned = String((caseData.data && caseData.data.buyer && caseData.data.buyer.AgentInCharge) || '').trim().toLowerCase();
     if (agentName && assigned && assigned !== agentName) {
       return { ok: false, error: 'Not authorized to access this buyer.' };
     }
   }
-
-  const buyer = Object.assign({}, rawBuyer);
-  delete buyer.Password;
-
-  const statusById = {};
-  milestoneRows
-    .filter(m => String(m.ClientReferenceCode || '').trim().toUpperCase() === ref)
-    .forEach(m => { statusById[String(m.MilestoneId || '').trim()] = m; });
-
-  const filesForRef = fileRows.filter(f => String(f.ClientReferenceCode || '').trim().toUpperCase() === ref);
-  const dpRec = dpRows.find(d => String(d.ClientReferenceCode || '').trim().toUpperCase() === ref);
-  const dpTerm = Number((dpRec && dpRec.TermMonths) || 3) || 3;
-
-  const dpMonthsForRef = dpMonthRows
-    .filter(m => String(m.ClientReferenceCode || '').trim().toUpperCase() === ref)
-    .map(m => {
-      const idx = Number(m.MonthIndex || 0);
-      const mFiles = filesForRef
-        .filter(f => String(f.MilestoneId || '').trim() === 'downpayment' && Number(f.MonthIndex || 0) === idx)
-        .map(f => ({
-          fileId: f.FileId || f.DriveFileId || '',
-          fileName: f.FileName || f.DocumentTitle || 'Receipt',
-          fileUrl: f.FileUrl || '',
-          uploadedAt: f.UploadedAt || ''
-        }));
-      return {
-        monthIndex: idx,
-        status: m.Status || 'PENDING',
-        markedCompleteAt: m.MarkedCompleteAt || '',
-        files: mFiles
-      };
-    })
-    .sort((a, b) => a.monthIndex - b.monthIndex);
-
-  const milestoneDefs = BP_MILESTONE_DEFS.map(d => Object.assign({}, d));
-  const knownMilestoneIds = new Set(milestoneDefs.map(d => d.id));
-  Object.keys(statusById).forEach(id => {
-    if (id && !knownMilestoneIds.has(id)) {
-      knownMilestoneIds.add(id);
-      milestoneDefs.push({ id, index: milestoneDefs.length + 1, label: bpFormatReqLabel(id) });
-    }
-  });
-
-  const milestones = milestoneDefs.map(def => {
-    const st = statusById[def.id] || {};
-    const mFiles = filesForRef.filter(f => String(f.MilestoneId || '').trim() === def.id);
-    const reqMap = {};
-    (BP_DEFAULT_REQUIREMENTS[def.id] || []).forEach(r => {
-      reqMap[r.id] = { id: r.id, label: r.label, optional: Boolean(r.optional), files: [] };
-    });
-    mFiles.forEach(f => {
-      const reqId = String(f.DocRequirementId || 'document').trim();
-      if (!reqMap[reqId]) {
-        reqMap[reqId] = { id: reqId, label: f.DocumentTitle || bpFormatReqLabel(reqId), optional: false, files: [] };
-      }
-      reqMap[reqId].files.push({
-        fileId: f.FileId || f.DriveFileId || '',
-        fileName: f.FileName || f.DocumentTitle || 'File',
-        fileUrl: f.FileUrl || '',
-        uploadedAt: f.UploadedAt || ''
-      });
-    });
-
-    const item = {
-      id: def.id,
-      index: def.index,
-      label: def.label,
-      status: st.Status || (def.index === 1 ? 'AVAILABLE' : 'LOCKED'),
-      submittedAt: st.SubmittedAt || '',
-      approvedAt: st.ApprovedAt || '',
-      requirements: Object.values(reqMap)
-    };
-    if (def.id === 'downpayment') {
-      item.downpaymentTerm = dpTerm;
-      item.downpaymentMonths = dpMonthsForRef;
-    }
-    return item;
-  });
-
-  return {
-    ok: true,
-    data: {
-      buyer,
-      milestones
-    }
-  };
+  return caseData;
 }
 
 async function callBuyerPortalWebApp(action, payload) {
@@ -1921,7 +1912,7 @@ async function callBuyerPortalWebApp(action, payload) {
   } catch (netErr) {
     return { ok: false, retryable: true, error: `Bridge network error: ${String((netErr && netErr.message) || netErr).slice(0, 120)}` };
   }
-  if (action !== 'getBuyerCaseData') invalidateMemo('bpTab:');
+  if (action !== 'getBuyerCaseData') { invalidateMemo('bpTab:'); invalidateMemo('bpCase:'); }
   const text = await res.text();
   try {
     return JSON.parse(text);
