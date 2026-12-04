@@ -128,48 +128,10 @@ function parseTcpNumber(v) {
   return n > 0 ? n : null;
 }
 
-async function fetchProjectTcpRanges() {
-  const sheetId = String(process.env.PROJECTS_SPREADSHEET_ID || '1AH9T6_yPCBSzziHhNb8isGWpjgqoVSBPn8P1Hr3R6dI').trim();
-  const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=out:json&headers=1&gid=0`;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`Projects sheet HTTP ${res.status}`);
-  const text = await res.text();
-  const start = text.indexOf('{');
-  const end = text.lastIndexOf('}');
-  if (start < 0 || end < 0) throw new Error('Unexpected Projects sheet response');
-  const json = JSON.parse(text.slice(start, end + 1));
-  if (json.status !== 'ok' || !json.table) throw new Error('Projects sheet query failed');
-
-  const cols = (json.table.cols || []).map(c => String(c.label || c.id || '').trim());
-  const iProj = cols.findIndex(c => /project|development/i.test(c));
-  const iMin = cols.findIndex(c => /min.*tcp|tcp.*min|\bmin\b/i.test(c));
-  const iMax = cols.findIndex(c => /max.*tcp|tcp.*max|\bmax\b/i.test(c));
-  if (iProj < 0) return [];
-
-  const byKey = {};
-  const order = [];
-  (json.table.rows || []).forEach(r => {
-    const cells = r.c || [];
-    const name = cells[iProj] && cells[iProj].v != null ? String(cells[iProj].v).trim() : '';
-    if (!name) return;
-    const key = name.toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (!byKey[key]) {
-      byKey[key] = { project: name, min: null, max: null };
-      order.push(key);
-    }
-    const minVal = iMin >= 0 && cells[iMin] ? parseTcpNumber(cells[iMin].v) : null;
-    const maxVal = iMax >= 0 && cells[iMax] ? parseTcpNumber(cells[iMax].v) : null;
-    if (minVal !== null && (byKey[key].min === null || minVal < byKey[key].min)) byKey[key].min = minVal;
-    if (maxVal !== null && (byKey[key].max === null || maxVal > byKey[key].max)) byKey[key].max = maxVal;
-  });
-  return order.map(k => byKey[k]);
-}
-
 async function getLookups() {
-  const [agentsRes, modelRows, projectTcpRes] = await Promise.all([
+  const [agentsRes, modelRows] = await Promise.all([
     getAgents(),
-    sbSelectAll('Project Models', 'select=project,houseModel'),
-    fetchProjectTcpRanges().then(data => ({ ok: true, data })).catch(() => ({ ok: false, data: [] }))
+    sbSelectAll('Project Models', 'select=*')
   ]);
   const projectModels = modelRows
     .map(r => ({
@@ -177,13 +139,29 @@ async function getLookups() {
       houseModel: String(r.houseModel || '').trim()
     }))
     .filter(pm => pm.project);
+
+  // Build projectTcp from Project Models if TCP columns are present; otherwise empty (uniqueProjects falls back to PROJECT_MODELS)
+  const tcpByKey = {};
+  const tcpOrder = [];
+  modelRows.forEach(r => {
+    const p = String(r.project || '').trim();
+    if (!p) return;
+    const minVal = parseTcpNumber(r.min_tcp ?? r['Minimum TCP'] ?? r.minTcp);
+    const maxVal = parseTcpNumber(r.max_tcp ?? r['Maximum TCP'] ?? r.maxTcp);
+    if (minVal === null && maxVal === null) return;
+    const k = p.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (!tcpByKey[k]) { tcpByKey[k] = { project: p, min: null, max: null }; tcpOrder.push(k); }
+    if (minVal !== null && (tcpByKey[k].min === null || minVal < tcpByKey[k].min)) tcpByKey[k].min = minVal;
+    if (maxVal !== null && (tcpByKey[k].max === null || maxVal > tcpByKey[k].max)) tcpByKey[k].max = maxVal;
+  });
+
   return {
     ok: true,
     data: {
       agents: agentsRes.data,
       projectModels,
-      projectTcp: projectTcpRes.data,
-      projectTcpOk: projectTcpRes.ok
+      projectTcp: tcpOrder.map(k => tcpByKey[k]),
+      projectTcpOk: true
     }
   };
 }
