@@ -997,25 +997,8 @@
         <div class="page-header">
           <div><h1>Agents</h1><p>Sales team directory</p></div>
           <div class="page-header-actions">
-            <button type="button" class="btn btn-outline" id="btn-toggle-fb-access" style="display:none;" onclick="toggleFbPageAccessPanel()">Manage FB Page Access (Bulk)</button>
             <button type="button" class="btn btn-primary" id="btn-add-agent" onclick="openAddAgentModal()">+ Add Agent</button>
           </div>
-        </div>
-        <div id="fb-page-access-card" style="display:none;background:#fff;border:1px solid var(--border);border-radius:14px;padding:18px;margin-bottom:16px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
-            <div>
-              <h2 style="margin:0;font-size:17px;">Manage FB Page Access (Bulk)</h2>
-              <p style="margin:4px 0 0;font-size:12px;color:var(--text-muted);">Assign Agents per Facebook Page. Saves directly to Supabase <code>FB_Page_Access</code> and Backup Spreadsheet.</p>
-            </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-              <input type="text" id="fb-access-search" placeholder="Filter pages or agents..." oninput="renderFbPageAccessMatrix()" style="padding:7px 10px;border:1px solid var(--border);border-radius:8px;font-size:12px;">
-              <button type="button" class="btn btn-outline" onclick="bulkToggleAllFbAccess(true)">Select All</button>
-              <button type="button" class="btn btn-outline" onclick="bulkToggleAllFbAccess(false)">Clear</button>
-              <button type="button" class="btn btn-primary" id="fb-access-save-btn" onclick="saveFbPageAccessMatrix()">Save All Page Assignments</button>
-            </div>
-          </div>
-          <div id="fb-access-status" style="font-size:12px;color:var(--text-muted);margin-bottom:10px;"></div>
-          <div id="fb-access-matrix" style="max-height:420px;overflow:auto;border:1px solid var(--border);border-radius:10px;"></div>
         </div>
         <div class="search-bar">
           <input type="text" id="agents-search" placeholder="Search by name or team..." oninput="renderAgents()">
@@ -1027,7 +1010,7 @@
         </div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Name</th><th>Role</th><th>Team</th><th>Email</th><th>Contact</th><th>Status</th></tr></thead>
+            <thead><tr><th>Name</th><th>Role</th><th>Team</th><th>Email</th><th>Contact</th><th>Status</th><th id="agents-fb-col" style="display:none;">FB Pages</th></tr></thead>
             <tbody id="agents-tbody"></tbody>
           </table>
         </div>
@@ -1178,6 +1161,26 @@
       <div class="modal-actions">
         <button class="btn btn-outline" onclick="closeModal('modal-agent')">Cancel</button>
         <button class="btn btn-primary" id="btn-save-agent" onclick="submitAgentModal()">Save Agent</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Agent FB Page Access Modal -->
+  <div class="modal-overlay" id="modal-agent-fb-pages">
+    <div class="modal" style="max-width:560px;">
+      <h2>Agent FB Page Access</h2>
+      <p id="agent-fb-subtitle" style="margin:2px 0 12px;font-size:13px;color:var(--text-muted);"></p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+        <input type="text" id="agent-fb-search" placeholder="Search Facebook Pages..." oninput="renderAgentFbPagesList()" style="flex:1;min-width:180px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px;">
+        <button type="button" class="btn btn-outline" style="padding:6px 10px;font-size:12px;" onclick="toggleAllAgentFbPages(true)">Select All</button>
+        <button type="button" class="btn btn-outline" style="padding:6px 10px;font-size:12px;" onclick="toggleAllAgentFbPages(false)">Clear</button>
+      </div>
+      <div id="agent-fb-count" style="font-size:12px;color:var(--text-muted);margin-bottom:8px;"></div>
+      <div id="agent-fb-list" style="max-height:320px;overflow:auto;border:1px solid var(--border);border-radius:10px;padding:8px;display:flex;flex-direction:column;gap:6px;"></div>
+      <div id="agent-fb-status" style="font-size:12px;color:var(--text-muted);margin-top:8px;"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline" onclick="closeModal('modal-agent-fb-pages')">Cancel</button>
+        <button type="button" class="btn btn-primary" id="agent-fb-save-btn" onclick="saveAgentFbPageAccess()">Save Page Access</button>
       </div>
     </div>
   </div>

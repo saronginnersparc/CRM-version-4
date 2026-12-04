@@ -2379,6 +2379,40 @@ async function saveBulkPageAccessMatrix(token, assignments) {
   }
 }
 
+async function saveAgentPageAccess(token, agentEmail, selectedPageIds) {
+  try {
+    const session = verifySession(token);
+    if (session.role !== 'admin') throw new Error('Only admins can manage FB Page access.');
+    const email = String(agentEmail || '').trim().toLowerCase();
+    if (!email) throw new Error('Agent email is required.');
+    const selectedSet = new Set(
+      (Array.isArray(selectedPageIds) ? selectedPageIds : [])
+        .map(id => String(id || '').trim())
+        .filter(Boolean)
+    );
+    const allPages = await loadAllFacebookPages();
+    const assignments = allPages.map(p => {
+      const current = new Set(
+        (Array.isArray(p.agentEmails) ? p.agentEmails : [])
+          .map(e => String(e || '').trim().toLowerCase())
+          .filter(Boolean)
+      );
+      if (selectedSet.has(String(p.id))) current.add(email);
+      else current.delete(email);
+      return {
+        pageId: p.id,
+        pageName: p.name,
+        agentEmails: Array.from(current)
+      };
+    });
+    const res = await saveBulkPageAccessMatrix(token, assignments);
+    if (!res || !res.ok) return res;
+    return Object.assign({}, res, { agentEmail: email, selectedCount: selectedSet.size });
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
 async function getPostWorkspace(token) {
   const session = verifySession(token);
   const admin = session.role === 'admin';
@@ -4970,7 +5004,8 @@ const HANDLERS = {
   syncToBackupSpreadsheet,
   searchArchivedRecords,
   getBulkPageAccessMatrix,
-  saveBulkPageAccessMatrix
+  saveBulkPageAccessMatrix,
+  saveAgentPageAccess
 };
 
 module.exports = async function handler(req, res) {
