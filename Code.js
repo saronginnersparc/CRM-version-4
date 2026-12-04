@@ -12062,6 +12062,17 @@ function handleBuyerPortalBridgePost_(e) {
       ));
     }
 
+    if (action === 'searchBackupSpreadsheet') {
+      return bridgeJsonOutput_(searchBackupSpreadsheet(
+        payload.userEmail,
+        payload.isAdmin,
+        payload.agentName,
+        payload.scope,
+        payload.query,
+        payload.backupSpreadsheetId
+      ));
+    }
+
     return bridgeJsonOutput_({ ok: false, error: 'Unknown bridge action: ' + action });
   } catch (err) {
     return bridgeJsonOutput_({ ok: false, error: String(err && err.message ? err.message : err) });

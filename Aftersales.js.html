@@ -220,6 +220,34 @@
       .getProjectModels();
   }
 
+  var ARCHIVED_AS_CACHE = [];
+  var ARCHIVED_AS_QUERY = '';
+  var ARCHIVED_AS_TIMER = 0;
+
+  function triggerArchivedAsSearch_(q) {
+    var trimmed = String(q || '').trim();
+    if (trimmed.length < 2) {
+      if (ARCHIVED_AS_CACHE.length || ARCHIVED_AS_QUERY) {
+        ARCHIVED_AS_CACHE = [];
+        ARCHIVED_AS_QUERY = '';
+      }
+      return;
+    }
+    if (trimmed === ARCHIVED_AS_QUERY || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    clearTimeout(ARCHIVED_AS_TIMER);
+    ARCHIVED_AS_TIMER = setTimeout(function () {
+      var targetQ = trimmed;
+      google.script.run
+        .withSuccessHandler(function (res) {
+          if (String((document.getElementById('as-search') || {}).value || '').trim() !== targetQ) return;
+          ARCHIVED_AS_QUERY = targetQ;
+          ARCHIVED_AS_CACHE = (res && res.ok && Array.isArray(res.data)) ? res.data : [];
+          renderAftersalesCases();
+        })
+        .searchArchivedRecords(CURRENT_USER.calendarToken, 'aftersales', targetQ);
+    }, 350);
+  }
+
   function renderAftersalesCases() {
 
     var searchEl =
@@ -275,8 +303,16 @@
     // FILTER CASES
     // ==========================================================
 
+    triggerArchivedAsSearch_(search);
+    var combinedAsCases = AFTERSALES_CASES;
+    if (search.length >= 2 && ARCHIVED_AS_CACHE.length) {
+      var seenAsIds = Object.create(null);
+      AFTERSALES_CASES.forEach(function (item) { seenAsIds[String(item.id)] = true; });
+      combinedAsCases = AFTERSALES_CASES.concat(ARCHIVED_AS_CACHE.filter(function (a) { return !seenAsIds[String(a.id)]; }));
+    }
+
     var rows =
-      AFTERSALES_CASES.filter(
+      combinedAsCases.filter(
         function(c) {
 
           var matchesSearch =
@@ -375,6 +411,7 @@
                   c.buyerName || ''
                 ) +
               '</strong>' +
+              (c._archived ? ' <span class="pill" style="background:#eef3ff;color:#222689;font-size:10px;padding:1px 6px;">Archived</span>' : '') +
             '</td>' +
             // PROJECT
             '<td>' +

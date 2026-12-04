@@ -791,6 +791,34 @@
   }
 
   // ============= RENDER LEADS TABLE =============
+  var ARCHIVED_LEADS_CACHE = [];
+  var ARCHIVED_LEADS_QUERY = '';
+  var ARCHIVED_LEADS_TIMER = 0;
+
+  function triggerArchivedLeadsSearch_(q) {
+    var trimmed = String(q || '').trim();
+    if (trimmed.length < 2) {
+      if (ARCHIVED_LEADS_CACHE.length || ARCHIVED_LEADS_QUERY) {
+        ARCHIVED_LEADS_CACHE = [];
+        ARCHIVED_LEADS_QUERY = '';
+      }
+      return;
+    }
+    if (trimmed === ARCHIVED_LEADS_QUERY || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    clearTimeout(ARCHIVED_LEADS_TIMER);
+    ARCHIVED_LEADS_TIMER = setTimeout(function () {
+      var targetQ = trimmed;
+      google.script.run
+        .withSuccessHandler(function (res) {
+          if (String((document.getElementById('leads-search') || {}).value || '').trim() !== targetQ) return;
+          ARCHIVED_LEADS_QUERY = targetQ;
+          ARCHIVED_LEADS_CACHE = (res && res.ok && Array.isArray(res.data)) ? res.data : [];
+          renderLeads(true);
+        })
+        .searchArchivedRecords(CURRENT_USER.calendarToken, 'leads', targetQ);
+    }, 350);
+  }
+
   function renderLeads(keepPage) {
     if (keepPage !== true) LEADS_PAGE = 1;   // search/filter/toggle/reload starts at page 1
     if (LEADS_SORT_USER !== String((CURRENT_USER && CURRENT_USER.email) || '').toLowerCase()) loadLeadsSortPref_();
@@ -803,6 +831,14 @@
     var sourceFilter = document.getElementById('leads-filter-source').value;
     var tempFilter = document.getElementById('leads-filter-temp').value;
     var sourceList = SHOW_UNASSIGNED_ONLY ? (UNASSIGNED_LEADS_CACHE || []) : LEADS;
+    if (!SHOW_UNASSIGNED_ONLY) {
+      triggerArchivedLeadsSearch_(search);
+      if (search.trim().length >= 2 && ARCHIVED_LEADS_CACHE.length) {
+        var seenLeadIds = Object.create(null);
+        sourceList.forEach(function (item) { seenLeadIds[String(item.id)] = true; });
+        sourceList = sourceList.concat(ARCHIVED_LEADS_CACHE.filter(function (a) { return !seenLeadIds[String(a.id)]; }));
+      }
+    }
 
     var sourcePageFilterEl = document.getElementById('leads-filter-sourcepage');
     var sourcePageFilter = sourcePageFilterEl ? sourcePageFilterEl.value : '';
@@ -932,7 +968,7 @@
         '</div>';
       var potentialIncome = calculatePotentialIncome(l.budget);
       var row = '<tr>' +
-        '<td><div class="lead-name-cell">' + leadActivityDotHtml_(l) + '<strong>' + (l.name || '') + '</strong></div></td>' +
+        '<td><div class="lead-name-cell">' + leadActivityDotHtml_(l) + '<strong>' + (l.name || '') + '</strong>' + (l._archived ? ' <span class="pill" style="background:#eef3ff;color:#222689;font-size:10px;padding:1px 6px;">Archived</span>' : '') + '</div></td>' +
         '<td data-label="Email" title="' + (l.email || '').replace(/"/g, '&quot;') + '">' + (l.email || '') + '</td>' +
         '<td data-label="Phone">' + (l.contact || '') + '</td>' +
         '<td data-label="Temperature"><span class="pill pill-' + slug(l.temperature) + '">' + (l.temperature || '') + '</span></td>' +

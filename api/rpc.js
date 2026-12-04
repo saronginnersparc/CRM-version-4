@@ -2316,6 +2316,75 @@ async function previewDatabaseArchive(adminEmail, retentionMode, customValue) {
   };
 }
 
+async function readBackupTabCached(sheetId, tabName) {
+  return memoRead(`backupTab:${sheetId}:${tabName}`, 60000, async () => {
+    const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=out:json&headers=1&sheet=${encodeURIComponent(tabName)}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`Backup sheet read failed (${res.status})`);
+    const text = await res.text();
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start < 0 || end < 0) throw new Error('Unexpected backup sheet response.');
+    const json = JSON.parse(text.slice(start, end + 1));
+    if (json.status !== 'ok' || !json.table) throw new Error('Backup sheet query failed.');
+    const cols = (json.table.cols || []).map(c => String(c.label || c.id || '').trim());
+    return (json.table.rows || []).map(r => {
+      const obj = {};
+      cols.forEach((col, i) => {
+        if (!col) return;
+        const cell = r.c && r.c[i];
+        obj[col] = cell && cell.v !== undefined && cell.v !== null ? String(cell.v) : '';
+      });
+      return obj;
+    });
+  });
+}
+
+async function searchArchivedRecords(token, scope, query) {
+  const session = verifySession(token);
+  const q = String(query || '').trim().toLowerCase();
+  if (q.length < 2) return { ok: true, data: [] };
+
+  const isAdmin = session.role === 'admin';
+  const agentName = isAdmin ? '' : await getAgentNameByEmail(session.email);
+  if (!isAdmin && !agentName) return { ok: true, data: [] };
+
+  const sheetId = String(
+    process.env.BACKUP_SPREADSHEET_ID ||
+    process.env.AY_SOURCE_SPREADSHEET_ID ||
+    '1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc'
+  ).trim();
+  const tabName = scope === 'aftersales' ? 'Aftersales_Tracker' : 'GMerged_Leads';
+
+  try {
+    const rows = await readBackupTabCached(sheetId, tabName);
+    const matches = [];
+    for (let i = rows.length - 1; i >= 0 && matches.length < 80; i--) {
+      const r = scope === 'aftersales' ? rows[i] : normalizeLeadFromDb(rows[i]);
+      if (!isAdmin && String(r.agent || '').trim().toLowerCase() !== agentName) continue;
+      const hay = scope === 'aftersales'
+        ? [r.id, r.buyerName, r.project, r.houseModel, r.agent, r.clientReferenceCode].join(' ').toLowerCase()
+        : [r.id, r.name, r.contact, r.email, r.agent, r.location, r.property].join(' ').toLowerCase();
+      if (hay.includes(q)) {
+        const item = Object.assign({}, r, { _archived: true });
+        if (scope === 'aftersales' && !item.portalStageLabel) item.portalStageLabel = 'Archived';
+        if (scope === 'aftersales' && !item.accountStatus) item.accountStatus = 'ACTIVE';
+        matches.push(item);
+      }
+    }
+    return { ok: true, data: matches };
+  } catch (gvizErr) {
+    return callBuyerPortalWebApp('searchBackupSpreadsheet', {
+      userEmail: session.email,
+      isAdmin,
+      agentName,
+      scope,
+      query: q,
+      backupSpreadsheetId: sheetId
+    }).catch(() => ({ ok: true, data: [] }));
+  }
+}
+
 async function transferToSpreadsheetDatabase(adminEmail, retentionMode, customValue) {
   await requireActiveAdmin(adminEmail);
   const sheetId = String(
@@ -3223,7 +3292,8 @@ const HANDLERS = {
   askSupportBot,
   getDatabaseStorageOverview,
   previewDatabaseArchive,
-  transferToSpreadsheetDatabase
+  transferToSpreadsheetDatabase,
+  searchArchivedRecords
 };
 
 module.exports = async function handler(req, res) {
