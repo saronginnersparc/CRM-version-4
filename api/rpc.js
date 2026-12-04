@@ -1379,7 +1379,8 @@ async function getAgentCalendarMonthSummary(token) {
       if (String(n.email || '').trim().toLowerCase() !== email) return;
       const m = String(n.date || '').slice(0, 7);
       if (/^\d{4}-\d{2}$/.test(m)) {
-        months[m] = (months[m] || 0) + 1;
+        if (!months[m]) months[m] = { notes: 0, activities: 0 };
+        months[m].notes++;
       }
     });
     return { ok: true, months };
