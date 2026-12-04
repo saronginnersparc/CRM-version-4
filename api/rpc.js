@@ -1225,6 +1225,124 @@ async function sendForceTransferReminderEmail() {
   return { ok: true };
 }
 
+// ---------- Google Analytics (GA4) Report with 120s Cache ----------
+const GA_TRACKED_EVENTS = [
+  'crm_opened', 'login', 'logout', 'dashboard_opened', 'leads_opened', 'aftersales_opened', 'agents_opened',
+  'admin_opened', 'dp_tracker_opened', 'analytics_opened', 'lead_created', 'lead_edited', 'lead_deleted',
+  'lead_claimed', 'lead_transferred', 'email_automation_triggered'
+];
+
+async function getGoogleServiceAccountAccessToken_(saJson) {
+  const sa = typeof saJson === 'string' ? JSON.parse(saJson) : saJson;
+  if (!sa || !sa.client_email || !sa.private_key) throw new Error('Invalid GA4 service account JSON.');
+  const now = Math.floor(Date.now() / 1000);
+  const b64url = obj => Buffer.from(JSON.stringify(obj)).toString('base64url');
+  const header = b64url({ alg: 'RS256', typ: 'JWT' });
+  const claim = b64url({
+    iss: sa.client_email,
+    scope: 'https://www.googleapis.com/auth/analytics.readonly',
+    aud: 'https://oauth2.googleapis.com/token',
+    exp: now + 3600,
+    iat: now
+  });
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(`${header}.${claim}`);
+  const sig = signer.sign(sa.private_key, 'base64url');
+  const jwt = `${header}.${claim}.${sig}`;
+
+  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${encodeURIComponent(jwt)}`
+  });
+  const tokenJson = await tokenRes.json();
+  if (!tokenRes.ok || !tokenJson.access_token) {
+    throw new Error(tokenJson.error_description || tokenJson.error || 'Failed to get Google OAuth token.');
+  }
+  return tokenJson.access_token;
+}
+
+async function fetchGa4DirectBatch_(pid, days, accessToken) {
+  const dateRanges = [{ startDate: `${days}daysAgo`, endDate: 'today' }];
+  const evFilter = { filter: { fieldName: 'eventName', inListFilter: { values: GA_TRACKED_EVENTS } } };
+  const requests = [
+    { dateRanges, metrics: [{ name: 'activeUsers' }, { name: 'sessions' }, { name: 'screenPageViews' }, { name: 'eventCount' }] },
+    { dateRanges, dimensions: [{ name: 'eventName' }], metrics: [{ name: 'eventCount' }, { name: 'totalUsers' }], dimensionFilter: evFilter, orderBys: [{ metric: { metricName: 'eventCount' }, desc: true }] },
+    { dateRanges, dimensions: [{ name: 'date' }], metrics: [{ name: 'eventCount' }], dimensionFilter: evFilter, orderBys: [{ dimension: { dimensionName: 'date' } }] },
+    { dateRanges, dimensions: [{ name: 'customEvent:user_role' }], metrics: [{ name: 'eventCount' }], dimensionFilter: evFilter }
+  ];
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 10000);
+  try {
+    const res = await fetch(`https://analyticsdata.googleapis.com/v1beta/properties/${encodeURIComponent(pid)}:batchRunReports`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requests }),
+      signal: ctrl.signal
+    });
+    const body = await res.json();
+    if (!res.ok) {
+      throw new Error((body && body.error && body.error.message) || `GA4 API HTTP ${res.status}`);
+    }
+    const reports = body.reports || [];
+    const parseRows = rep => ((rep && rep.rows) || []).map(r => ({
+      d: (r.dimensionValues || []).map(x => x.value),
+      m: (r.metricValues || []).map(x => Number(x.value))
+    }));
+    const tot = parseRows(reports[0])[0] || { m: [0, 0, 0, 0] };
+    const events = parseRows(reports[1]).map(r => ({ name: r.d[0], count: r.m[0], users: r.m[1] }));
+    const daily = parseRows(reports[2]).map(r => ({ date: r.d[0], count: r.m[0] }));
+    const roles = parseRows(reports[3]).map(r => ({ role: r.d[0], count: r.m[0] }));
+    return {
+      ok: true,
+      data: {
+        days,
+        totals: { activeUsers: tot.m[0], sessions: tot.m[1], pageViews: tot.m[2], eventCount: tot.m[3] },
+        events,
+        daily,
+        roles,
+        rolesNote: ''
+      }
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function getAnalyticsReport(adminEmail, days, forceRefresh) {
+  try {
+    await requireActiveAdmin(adminEmail);
+    const d = [7, 28, 90].includes(Number(days)) ? Number(days) : 28;
+    const cacheKey = `ga4:${d}`;
+    if (forceRefresh === true) invalidateMemo(cacheKey);
+
+    return await memoRead(cacheKey, 120000, async () => {
+      const pid = String(process.env.GA4_PROPERTY_ID || '').trim();
+      const saRaw = String(process.env.GA4_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '').trim();
+      if (pid && saRaw) {
+        const accessToken = await getGoogleServiceAccountAccessToken_(saRaw);
+        return await fetchGa4DirectBatch_(pid, d, accessToken);
+      }
+
+      // Fallback via bridge with 10s timeout guard
+      const timeoutPromise = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('GA4 analytics request timed out after 10s. Please retry.')), 10000)
+      );
+      const bridgeRes = await Promise.race([
+        callBuyerPortalWebApp('getAnalyticsReport', { adminEmail: String(adminEmail || ''), days: d }),
+        timeoutPromise
+      ]);
+      if (!bridgeRes || !bridgeRes.ok) {
+        throw new Error((bridgeRes && bridgeRes.error) || 'GA4 analytics is not configured on Vercel (set GA4_PROPERTY_ID and GA4_SERVICE_ACCOUNT_JSON).');
+      }
+      return bridgeRes;
+    });
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
 // ---------- Agent Calendar Notes (stored in Facebook_Post_Log, 60s cached) ----------
 async function loadAllCalendarNotes_() {
   return memoRead('calNotes:all', 60000, async () => {
@@ -5340,6 +5458,7 @@ const HANDLERS = {
   forceTransferLead,
   manualTransferLead,
   sendForceTransferReminderEmail,
+  getAnalyticsReport,
   getAgentCalendarNotes,
   getAgentCalendarActivities,
   saveAgentCalendarNote,

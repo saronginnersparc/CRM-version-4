@@ -113,19 +113,43 @@ function gaSetStatus_(msg, isError) {
   ct.style.display = msg ? 'none' : '';
 }
 
-function loadAnalyticsPage() {
+var GA_REPORT_CACHE_ = {};
+var GA_REPORT_TTL_MS_ = 120000;
+
+function loadAnalyticsPage(forceRefresh) {
   if (typeof isAdmin !== 'function' || !isAdmin()) { gaSetStatus_('Analytics is available to Admins only.', true); return; }
-  var ticket = beginLoad('analytics');
-  gaSetStatus_('Loading analytics…');
   var rangeEl = document.getElementById('ga-range');
+  var days = rangeEl ? Number(rangeEl.value) || 28 : 28;
+  var cached = GA_REPORT_CACHE_[days];
+  if (!forceRefresh && cached && (Date.now() - cached.at) < GA_REPORT_TTL_MS_) {
+    gaSetStatus_('');
+    renderAnalyticsPage_(cached.data);
+    return;
+  }
+
+  var ticket = beginLoad('analytics');
+  var settled = false;
+  gaSetStatus_('Loading analytics…');
+  var timer = setTimeout(function () {
+    if (settled || isStale(ticket)) return;
+    settled = true;
+    gaSetStatus_('GA4 request timed out. Click Refresh to try again.', true);
+  }, 12000);
+
   google.script.run.withSuccessHandler(function (res) {
-    if (isStale(ticket)) return;
+    if (settled || isStale(ticket)) return;
+    settled = true;
+    clearTimeout(timer);
     if (!res || !res.ok) { gaSetStatus_((res && res.error) || 'Unable to load analytics.', true); return; }
+    GA_REPORT_CACHE_[days] = { at: Date.now(), data: res.data };
+    gaSetStatus_('');
     renderAnalyticsPage_(res.data);
   }).withFailureHandler(function (err) {
-    if (isStale(ticket)) return;
+    if (settled || isStale(ticket)) return;
+    settled = true;
+    clearTimeout(timer);
     gaSetStatus_((err && err.message) || 'Unable to load analytics.', true);
-  }).getAnalyticsReport(CURRENT_USER.email, rangeEl ? rangeEl.value : 28);
+  }).getAnalyticsReport(CURRENT_USER.email, days, forceRefresh === true);
 }
 
 function renderAnalyticsPage_(d) {
