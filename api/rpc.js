@@ -45,6 +45,11 @@ async function sbFetch(pathAndQuery, options = {}) {
         continue;
       }
     }
+    if (res.status >= 400 && /54000|disk full|storage|quota|exceeded|out of space/i.test(text)) {
+      if (typeof maybeAutoArchiveWhenNearQuota === 'function') {
+        maybeAutoArchiveWhenNearQuota('quota-error').catch(() => {});
+      }
+    }
     throw new Error(`Supabase ${res.status}: ${text}`);
   }
   throw new Error('Supabase request failed after dropping unknown columns: ' + dropped.join(', '));
@@ -616,6 +621,7 @@ async function addLeadForSession(token, data) {
   const aftersalesSync = await ensureAftersalesForClosedLead(row, session.email).catch(e => ({ ok: false, error: e.message }));
 
   const normalizedRow = normalizeLeadFromDb(row);
+  maybeAutoArchiveWhenNearQuota('lead-write').catch(() => {});
   return { ok: true, id, data: normalizedRow, lead: normalizedRow, aftersalesSync };
 }
 
@@ -669,6 +675,7 @@ async function createLead(userEmail, data) {
   });
   await sbFetch('GMerged_Leads', { method: 'POST', body: [toDbLeadRow(row)] });
   const aftersalesSync = await ensureAftersalesForClosedLead(row, userEmail).catch(e => ({ ok: false, error: e.message }));
+  maybeAutoArchiveWhenNearQuota('lead-write').catch(() => {});
   return { ok: true, id, aftersalesSync };
 }
 
@@ -2240,9 +2247,145 @@ function dbPickDate(row, dateCols) {
   return null;
 }
 
+const AUTO_ARCHIVE_THRESHOLD_MB = 425; // 85% of 500 MB quota
+const AUTO_ARCHIVE_COOLDOWN_MS = 6 * 3600 * 1000; // 6 hours between auto-runs
+const AUTO_ARCHIVE_CHECK_INTERVAL_MS = 10 * 60 * 1000; // 10 min stats check throttle
+let AUTO_ARCHIVE_IN_FLIGHT = null;
+let AUTO_ARCHIVE_LAST_CHECK_AT = 0;
+
+async function getAutoArchiveConfig() {
+  const defaults = {
+    enabled: true,
+    thresholdPct: 85,
+    thresholdMb: AUTO_ARCHIVE_THRESHOLD_MB,
+    lastRunAt: '',
+    lastReason: '',
+    rowsMoved: 0,
+    freedMb: 0
+  };
+  try {
+    const rows = await sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.desc');
+    for (const r of rows) {
+      const cfg = parsePostJsonCell(r.submission);
+      if (cfg && cfg.__type === 'auto-archive-config') {
+        return Object.assign({}, defaults, cfg, { _sheet_row: r._sheet_row });
+      }
+    }
+  } catch (ignore) {}
+  return defaults;
+}
+
+async function saveAutoArchiveConfig(patch) {
+  const current = await getAutoArchiveConfig();
+  const next = Object.assign({}, current, patch || {}, {
+    __type: 'auto-archive-config',
+    archivedAt: '__config__',
+    updatedAt: new Date().toISOString()
+  });
+  const rowId = next._sheet_row;
+  delete next._sheet_row;
+  if (rowId) {
+    await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(rowId))}`, {
+      method: 'PATCH',
+      body: { submission: JSON.stringify(next), db_updated_at: next.updatedAt }
+    });
+  } else {
+    await sbFetch('Facebook_Post_Log', {
+      method: 'POST',
+      body: [{ _sheet_row: Date.now(), submission: JSON.stringify(next) }]
+    });
+  }
+  return next;
+}
+
+async function maybeAutoArchiveWhenNearQuota(reason = 'auto') {
+  if (AUTO_ARCHIVE_IN_FLIGHT) return AUTO_ARCHIVE_IN_FLIGHT;
+  const now = Date.now();
+  if (reason !== 'quota-error' && (now - AUTO_ARCHIVE_LAST_CHECK_AT) < AUTO_ARCHIVE_CHECK_INTERVAL_MS) {
+    return { ok: true, skipped: 'throttled' };
+  }
+  AUTO_ARCHIVE_LAST_CHECK_AT = now;
+
+  AUTO_ARCHIVE_IN_FLIGHT = (async () => {
+    try {
+      const cfg = await getAutoArchiveConfig();
+      if (cfg.enabled === false) return { ok: true, skipped: 'disabled' };
+      const lastRunMs = cfg.lastRunAt ? Date.parse(cfg.lastRunAt) : 0;
+      if (lastRunMs && (Date.now() - lastRunMs) < AUTO_ARCHIVE_COOLDOWN_MS) {
+        return { ok: true, skipped: 'cooldown' };
+      }
+
+      const stats = await sbFetch('rpc/get_supabase_storage_stats', { method: 'POST', body: {} });
+      const usedMb = Number((stats && stats.db_size_mb) || 0);
+      if (reason !== 'quota-error' && usedMb < AUTO_ARCHIVE_THRESHOLD_MB) {
+        return { ok: true, skipped: 'below-threshold', usedMb };
+      }
+
+      const admins = await getCachedAdminAccounts();
+      const activeAdmin = admins.find(a => String(a.status || 'active').trim().toLowerCase() === 'active' && a.email);
+      if (!activeAdmin) return { ok: false, error: 'No active admin account found for auto-archive.' };
+
+      const sheetId = String(
+        process.env.BACKUP_SPREADSHEET_ID ||
+        process.env.AY_SOURCE_SPREADSHEET_ID ||
+        '1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc'
+      ).trim();
+
+      let movedTotal = 0;
+      let freedTotal = 0;
+      const run6m = await callBuyerPortalWebApp('transferToSpreadsheetDatabase', {
+        adminEmail: String(activeAdmin.email).trim(),
+        retentionMode: '6m',
+        customValue: 6,
+        backupSpreadsheetId: sheetId
+      });
+      if (run6m && run6m.ok) {
+        movedTotal += Number(run6m.rowsMoved || 0);
+        freedTotal += Number(run6m.freedMb || 0);
+      }
+
+      const afterMb = Number((run6m && run6m.stats && run6m.stats.db_size_mb) || usedMb);
+      if (afterMb >= AUTO_ARCHIVE_THRESHOLD_MB) {
+        const run3m = await callBuyerPortalWebApp('transferToSpreadsheetDatabase', {
+          adminEmail: String(activeAdmin.email).trim(),
+          retentionMode: '3m',
+          customValue: 3,
+          backupSpreadsheetId: sheetId
+        });
+        if (run3m && run3m.ok) {
+          movedTotal += Number(run3m.rowsMoved || 0);
+          freedTotal += Number(run3m.freedMb || 0);
+        }
+      }
+
+      await saveAutoArchiveConfig({
+        lastRunAt: new Date().toISOString(),
+        lastReason: String(reason || 'auto'),
+        rowsMoved: movedTotal,
+        freedMb: Number(freedTotal.toFixed(2))
+      });
+      return { ok: true, triggered: true, rowsMoved: movedTotal, freedMb: Number(freedTotal.toFixed(2)) };
+    } finally {
+      AUTO_ARCHIVE_IN_FLIGHT = null;
+    }
+  })();
+
+  return AUTO_ARCHIVE_IN_FLIGHT;
+}
+
+async function setAutoArchiveSettings(adminEmail, enabled) {
+  await requireActiveAdmin(adminEmail);
+  const next = await saveAutoArchiveConfig({ enabled: Boolean(enabled) });
+  return { ok: true, autoArchive: next };
+}
+
 async function getDatabaseStorageOverview(adminEmail) {
   await requireActiveAdmin(adminEmail);
-  const stats = await sbFetch('rpc/get_supabase_storage_stats', { method: 'POST', body: {} });
+  const [stats, autoArchive] = await Promise.all([
+    sbFetch('rpc/get_supabase_storage_stats', { method: 'POST', body: {} }),
+    getAutoArchiveConfig()
+  ]);
+  maybeAutoArchiveWhenNearQuota('storage-overview').catch(() => {});
   const match = SUPABASE_URL.match(/^https:\/\/([a-z0-9-]+)\.supabase\.co$/);
   const sheetId = String(
     process.env.BACKUP_SPREADSHEET_ID ||
@@ -2254,6 +2397,7 @@ async function getDatabaseStorageOverview(adminEmail) {
     projectRef: match ? match[1] : 'supabase',
     quotaMb: 500,
     stats,
+    autoArchive,
     backupSheet: {
       id: sheetId,
       name: 'Backup Google Spreadsheet (Archive)',
@@ -2643,6 +2787,7 @@ async function inboxFindOrEnsureLead(page, customer, conversationId) {
     notes: `Messenger Page ID: ${page.id}\nMessenger customer ID: ${customer.id}\nConversation: ${String(conversationId || '')}`
   };
   await sbFetch('GMerged_Leads', { method: 'POST', body: [toDbLeadRow(newLead)] });
+  maybeAutoArchiveWhenNearQuota('lead-write').catch(() => {});
   return newLead;
 }
 
@@ -3291,6 +3436,7 @@ const HANDLERS = {
   archiveFacebookPostHistory,
   askSupportBot,
   getDatabaseStorageOverview,
+  setAutoArchiveSettings,
   previewDatabaseArchive,
   transferToSpreadsheetDatabase,
   searchArchivedRecords

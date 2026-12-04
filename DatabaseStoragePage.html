@@ -34,6 +34,10 @@
         <span id="db-sb-remaining-label">Remaining: — MB</span>
         <span>Free-Tier Quota: 500 MB</span>
       </div>
+      <div style="margin-top:10px;padding-top:10px;border-top:1px solid #eef1f6;display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;">
+        <span id="db-auto-archive-label" style="color:var(--text-muted);">Auto-Archive (≥85% / 425 MB): Checking...</span>
+        <button type="button" class="btn btn-outline" id="db-auto-archive-btn" style="padding:4px 10px;font-size:11px;" onclick="toggleDbAutoArchive()">Pause</button>
+      </div>
     </div>
 
     <div class="card" style="padding:20px;display:flex;flex-direction:column;justify-content:space-between;">

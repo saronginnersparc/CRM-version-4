@@ -55,6 +55,19 @@
       barEl.style.background = pct > 85 ? '#d93025' : (pct >= 70 ? '#e37400' : '#2b9d77');
     }
 
+    var aa = res.autoArchive || {};
+    var aaEnabled = aa.enabled !== false;
+    var aaLabel = document.getElementById('db-auto-archive-label');
+    var aaBtn = document.getElementById('db-auto-archive-btn');
+    if (aaLabel) {
+      var lastTxt = aa.lastRunAt ? (' · Last run: ' + aa.lastRunAt.slice(0, 10) + ' (' + (aa.rowsMoved || 0) + ' rows)') : ' · No auto-run yet';
+      aaLabel.textContent = 'Auto-Archive (≥85% / 425 MB): ' + (aaEnabled ? 'Enabled' : 'Paused') + lastTxt;
+    }
+    if (aaBtn) {
+      aaBtn.dataset.enabled = aaEnabled ? '1' : '0';
+      aaBtn.textContent = aaEnabled ? 'Pause' : 'Enable';
+    }
+
     if (res.backupSheet) {
       var nameEl = document.getElementById('db-sheet-name');
       var linkEl = document.getElementById('db-sheet-link');
@@ -175,5 +188,26 @@
         showToast((err && err.message) || String(err), true);
       })
       .transferToSpreadsheetDatabase(CURRENT_USER && CURRENT_USER.email, args.mode, args.val);
+  }
+  function toggleDbAutoArchive() {
+    if (!isAdmin()) return;
+    var btn = document.getElementById('db-auto-archive-btn');
+    var nextEnabled = !(btn && btn.dataset.enabled === '1');
+    if (btn) btn.disabled = true;
+    google.script.run
+      .withSuccessHandler(function (res) {
+        if (btn) btn.disabled = false;
+        if (!res || !res.ok) {
+          showToast((res && res.error) || 'Failed to update Auto-Archive setting.', true);
+          return;
+        }
+        showToast('Auto-Archive ' + (nextEnabled ? 'enabled.' : 'paused.'));
+        loadDatabaseStoragePage();
+      })
+      .withFailureHandler(function (err) {
+        if (btn) btn.disabled = false;
+        showToast((err && err.message) || String(err), true);
+      })
+      .setAutoArchiveSettings(CURRENT_USER && CURRENT_USER.email, nextEnabled);
   }
 </script>
