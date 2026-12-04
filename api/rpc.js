@@ -372,11 +372,18 @@ function generateBuyerReference(lead, usedRefs) {
   }
 
   const used = new Set((usedRefs || []).map(v => String(v || '').trim().toUpperCase()).filter(Boolean));
-  const base = `${project}-${lastName}`;
-  if (!used.has(base)) return base;
-  let counter = 2;
-  while (used.has(`${base}-${counter}`)) counter++;
-  return `${base}-${counter}`;
+  const prefix = `${project}-${lastName}-`;
+  // Match Main Lead Center crm3GenerateBuyerReference_: PROJECT-LASTNAME-4DIGITS
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const digits = String(Math.floor(Math.random() * 10000)).padStart(4, '0');
+    const candidate = prefix + digits;
+    if (!used.has(candidate)) return candidate;
+  }
+  for (let n = 0; n < 10000; n++) {
+    const candidate = prefix + String(n).padStart(4, '0');
+    if (!used.has(candidate)) return candidate;
+  }
+  throw new Error(`No available 4-digit Buyer Portal codes left for ${project}-${lastName}.`);
 }
 
 async function collectUsedBuyerReferences() {
@@ -451,7 +458,7 @@ async function ensureAftersalesForClosedLead(leadInput, userEmail, explicitClien
     };
   }
 
-  if (!clientRef) {
+  if (!clientRef || (!existingBuyer && !/^[A-Z0-9]+(?:-[A-Z0-9]+)*-[0-9]{4}$/.test(clientRef))) {
     const usedRefs = await collectUsedBuyerReferences();
     clientRef = generateBuyerReference(lead, usedRefs);
   }
