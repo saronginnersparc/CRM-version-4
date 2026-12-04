@@ -283,6 +283,163 @@ async function getUnassignedLeadsForRole(email, isAdmin) {
   });
 }
 
+const SALES_FUNNEL_STAGE_MAP = {
+  'inquiry stage': 'Inquiry Stage', 'qualifying stage': 'Qualifying Stage',
+  'presentation stage': 'Presentation Stage', 'site tour': 'Site Tour',
+  'closed sales': 'Closed Sales', 'closed lost': 'Lost Sales',
+  'inquiry': 'Inquiry Stage', 'intake': 'Inquiry Stage',
+  'qualifying': 'Qualifying Stage', 'qualified': 'Qualifying Stage',
+  'presentation': 'Presentation Stage',
+  'tripping': 'Site Tour', 'site viewing': 'Site Tour', 'siteviewing': 'Site Tour',
+  'lost sales': 'Lost Sales',
+  'closed sale': 'Closed Sales', 'closed won': 'Closed Sales', 'closed': 'Closed Sales',
+  'converted': 'Closed Sales', 'sold': 'Closed Sales',
+  'lost': 'Lost Sales', 'dead': 'Lost Sales', 'dropped': 'Lost Sales'
+};
+
+function getSalesFunnelStage(leadStage) {
+  const key = String(leadStage == null ? '' : leadStage).trim().toLowerCase();
+  if (!key) return 'Inquiry Stage';
+  return SALES_FUNNEL_STAGE_MAP[key] || 'Unknown';
+}
+
+function isUnassignedLeadOwner(agent) {
+  const a = String(agent || '').trim().toLowerCase();
+  return a === '' || a === 'unassigned';
+}
+
+function buildUnassignedLeadVisibility(userEmail, isAdmin, pages) {
+  const email = String(userEmail || '').trim().toLowerCase();
+  const pageList = Array.isArray(pages) ? pages : [];
+  return (lead) => {
+    if (isAdmin) return true;
+    const key = String(lead.createRequestId || '');
+    const notes = String(lead.notes || '');
+    const match =
+      key.match(/^messenger-import:messenger-(\d+)-\d+$/) ||
+      notes.match(/(?:^|\n)Messenger Page ID: (\d+)(?:\r?\n|$)/);
+    const pageName = String(lead.leadSourcePage || '').trim();
+    const messenger = /^facebook messenger$/i.test(String(lead.source || '').trim());
+    if (!match && !pageName && !messenger) return true;
+    const candidates = pageList.filter(page =>
+      match ? String(page.id) === match[1] : String(page.name || '').trim() === pageName
+    );
+    if (!candidates.length) return !match && !messenger;
+    return candidates.every(page =>
+      (page.agentEmails || []).some(ae => String(ae || '').trim().toLowerCase() === email)
+    );
+  };
+}
+
+async function getUnassignedPageForSession(token, options) {
+  const started = Date.now();
+  const timings = {};
+  let mark = started;
+  function timing(name) {
+    const now = Date.now();
+    timings[name] = now - mark;
+    mark = now;
+  }
+
+  try {
+    const session = verifySession(token);
+    const isAdmin = session.role === 'admin';
+    const userEmail = String(session.email || '').trim().toLowerCase();
+    timing('accountCheckMs');
+
+    const opts = options && typeof options === 'object' ? options : {};
+    const page = Math.max(1, Math.min(100000, Math.floor(Number(opts.page) || 1)));
+
+    let stages = null;
+    const stage = String(opts.stage || '');
+    if (stage) {
+      stages = Object.keys(SALES_FUNNEL_STAGE_MAP).filter(raw =>
+        (raw === 'closed lost' ? 'Closed Lost' : getSalesFunnelStage(raw)) === stage
+      );
+      if (stage === 'Inquiry Stage') stages.push('');
+      if (stage === 'Unknown') throw new Error('Select a recognized stage for Unassigned leads.');
+    }
+
+    const allPages = isAdmin ? [] : await loadAllFacebookPages();
+    const pages = isAdmin ? [] : allPages.map(p => ({
+      id: String(p.id),
+      name: String(p.name || ''),
+      allowed: (p.agentEmails || []).some(ae => String(ae || '').trim().toLowerCase() === userEmail)
+    }));
+    timing('prepareAndPageAccessMs');
+
+    const search = String(opts.search || '').slice(0, 500);
+    const source = String(opts.source || '');
+    const temperature = String(opts.temperature || '');
+    const sourcePage = String(opts.sourcePage || '');
+    const followupIds = Array.isArray(opts.followupIds) ? opts.followupIds.map(String) : null;
+
+    let data;
+    try {
+      data = await sbFetch('rpc/crm_unassigned_page', {
+        method: 'POST',
+        body: {
+          p_admin: isAdmin,
+          p_pages: pages,
+          p_offset: (page - 1) * 30,
+          p_search: search,
+          p_source: source,
+          p_temperature: temperature,
+          p_source_page: sourcePage,
+          p_stages: stages,
+          p_followup_ids: followupIds
+        }
+      });
+    } catch (rpcErr) {
+      const msg = String((rpcErr && rpcErr.message) || rpcErr || '');
+      if (!/PGRST202|404|Could not find the function/i.test(msg)) throw rpcErr;
+      // Fallback if Postgres rpc/crm_unassigned_page is unavailable
+      const visible = buildUnassignedLeadVisibility(userEmail, isAdmin, allPages);
+      const q = search.trim().toLowerCase();
+      const stageSet = stages ? new Set(stages.map(s => String(s).trim().toLowerCase())) : null;
+      const followupSet = followupIds ? new Set(followupIds) : null;
+      const all = (await sbSelectAll('GMerged_Leads', 'select=*&order=db_created_at.desc,id.desc'))
+        .map(normalizeLeadFromDb)
+        .filter(l => !isInactiveLead(l) && isUnassignedLeadOwner(l.agent) && visible(l))
+        .filter(l => {
+          if (source && String(l.source || '') !== source) return false;
+          if (temperature && String(l.temperature || '') !== temperature) return false;
+          if (sourcePage && String(l.leadSourcePage || '') !== sourcePage) return false;
+          if (stageSet && !stageSet.has(String(l.stage || '').trim().toLowerCase())) return false;
+          if (followupSet && !followupSet.has(String(l.leadId || l.id || ''))) return false;
+          if (q) {
+            const hay = [l.name, l.email, l.contact, l.property, l.source, l.leadSourcePage, l.notes]
+              .map(v => String(v || '').toLowerCase()).join(' ');
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+      const offset = (page - 1) * 30;
+      data = { leads: all.slice(offset, offset + 30), total: all.length };
+    }
+    timing('supabaseMs');
+
+    if (data && data.databaseMs !== undefined) timings.databaseMs = Number(data.databaseMs);
+    const leads = (Array.isArray(data && data.leads) ? data.leads : []).map(normalizeLeadFromDb);
+    const visible = buildUnassignedLeadVisibility(userEmail, isAdmin, allPages);
+    if (leads.some(l => !isUnassignedLeadOwner(l.agent) || !visible(l))) {
+      throw new Error('Unassigned visibility verification failed.');
+    }
+    timing('mappingAndVisibilityMs');
+
+    return {
+      ok: true,
+      data: leads,
+      total: Number(data && data.total) || 0,
+      page,
+      elapsedMs: Date.now() - started,
+      timings
+    };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
 async function getFastDashboardForSession(token) {
   const session = verifySession(token);
   const isAdmin = session.role === 'admin';
@@ -4058,6 +4215,7 @@ const HANDLERS = {
     const s = verifySession(token);
     return { ok: true, data: await getUnassignedLeadsForRole(s.email, s.role === 'admin') };
   },
+  getUnassignedPageForSession,
   getLeadActivities,
   addLeadActivity,
   addLeadForSession,
