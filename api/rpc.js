@@ -1371,28 +1371,60 @@ async function ec_getCampaign(userEmail, campaignId) {
 }
 
 async function loadAllFacebookPages() {
-  const defaultVersion = String(process.env.FACEBOOK_API_VERSION || 'v21.0').trim() || 'v21.0';
-  const raw = String(process.env.FACEBOOK_PAGES_JSON || '').trim();
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter(p => p && /^\d+$/.test(String(p.id || '').trim()) && p.name)
-      .map(p => ({
-        id: String(p.id).trim(),
-        name: String(p.name).trim(),
-        version: String(p.version || defaultVersion).trim() || defaultVersion,
-        accessToken: String(p.messengerToken || p.accessToken || '').trim(),
-        agentEmails: Array.isArray(p.agentEmails)
-          ? p.agentEmails.map(e => String(e || '').trim().toLowerCase()).filter(Boolean)
-          : [],
-        verifiedAt: String(p.verifiedAt || ''),
-        connectedAt: String(p.connectedAt || p.verifiedAt || '')
-      }));
-  } catch (e) {
-    return [];
-  }
+  return memoRead('fbPages:all', 15000, async () => {
+    const defaultVersion = String(process.env.FACEBOOK_API_VERSION || 'v26.0').trim() || 'v26.0';
+    const byId = new Map();
+
+    // 1. Optional env fallback
+    try {
+      const raw = String(process.env.FACEBOOK_PAGES_JSON || '').trim();
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          parsed.forEach(p => {
+            const id = String((p && p.id) || '').trim();
+            if (!/^\d+$/.test(id) || !p.name) return;
+            byId.set(id, {
+              id,
+              name: String(p.name).trim(),
+              version: String(p.version || defaultVersion).trim() || defaultVersion,
+              accessToken: String(p.messengerToken || p.accessToken || '').trim(),
+              agentEmails: Array.isArray(p.agentEmails)
+                ? p.agentEmails.map(e => String(e || '').trim().toLowerCase()).filter(Boolean)
+                : [],
+              verifiedAt: String(p.verifiedAt || ''),
+              connectedAt: String(p.connectedAt || p.verifiedAt || '')
+            });
+          });
+        }
+      }
+    } catch (ignore) {}
+
+    // 2. UI-managed Pages persisted in existing Facebook_Post_Log table (scales to 50+ pages)
+    const rows = await sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.asc').catch(() => []);
+    rows.forEach(r => {
+      try {
+        const cfg = JSON.parse(r.submission || '{}');
+        if (!cfg || cfg.__type !== 'facebook-page-config') return;
+        const id = String(cfg.id || '').trim();
+        if (!/^\d+$/.test(id) || !cfg.name) return;
+        byId.set(id, {
+          id,
+          name: String(cfg.name).trim(),
+          version: String(cfg.version || defaultVersion).trim() || defaultVersion,
+          accessToken: String(cfg.accessToken || '').trim(),
+          agentEmails: Array.isArray(cfg.agentEmails)
+            ? cfg.agentEmails.map(e => String(e || '').trim().toLowerCase()).filter(Boolean)
+            : [],
+          verifiedAt: String(cfg.verifiedAt || ''),
+          connectedAt: String(cfg.connectedAt || cfg.verifiedAt || ''),
+          _sheet_row: r._sheet_row
+        });
+      } catch (ignore) {}
+    });
+
+    return Array.from(byId.values());
+  });
 }
 
 async function getPostWorkspace(token) {
@@ -1445,7 +1477,7 @@ async function getPostWorkspace(token) {
   return {
     ok: true,
     admin,
-    version: String(process.env.FACEBOOK_API_VERSION || (allPages[0] && allPages[0].version) || 'v21.0'),
+    version: String(process.env.FACEBOOK_API_VERSION || (allPages[0] && allPages[0].version) || 'v26.0'),
     pages,
     agents: activeAgents,
     history
@@ -1507,10 +1539,32 @@ async function connectFacebookPage(token, data) {
       return { ok: false, error: 'Unable to connect Page. Facebook could not verify this Page. Check the Page ID, API version, and Page token.' };
     }
 
-    return {
-      ok: false,
-      error: `Verified with Facebook (${body.name}). On Vercel without an extra DB table, add this Page to FACEBOOK_PAGES_JSON in Vercel Environment Variables.`
+    const nowIso = new Date().toISOString();
+    const cfgObj = {
+      __type: 'facebook-page-config',
+      archivedAt: '__config__',
+      id,
+      name: String(body.name),
+      accessToken,
+      version,
+      agentEmails: prev && Array.isArray(prev.agentEmails) ? prev.agentEmails : [],
+      verifiedAt: nowIso,
+      connectedAt: (prev && (prev.connectedAt || prev.verifiedAt)) || nowIso
     };
+
+    if (prev && prev._sheet_row) {
+      await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(prev._sheet_row))}`, {
+        method: 'PATCH',
+        body: { submission: JSON.stringify(cfgObj), db_updated_at: nowIso }
+      });
+    } else {
+      await sbFetch('Facebook_Post_Log', {
+        method: 'POST',
+        body: [{ _sheet_row: Date.now(), submission: JSON.stringify(cfgObj) }]
+      });
+    }
+    invalidateMemo('fbPages:');
+    return { ok: true, page: { id, name: String(body.name) } };
   } catch (e) {
     return { ok: false, error: 'Unable to connect Page. ' + String(e.message || e) };
   }
@@ -1522,10 +1576,15 @@ async function disconnectFacebookPage(token, id) {
     if (!user.admin) return { ok: false, error: 'Only an admin can disconnect Pages.' };
     const pageId = String(id || '').trim();
     if (!/^\d{1,30}$/.test(pageId)) return { ok: false, error: 'Invalid Facebook Page ID.' };
-    return {
-      ok: false,
-      error: 'On Vercel, remove this Page from FACEBOOK_PAGES_JSON in Vercel Environment Variables and redeploy.'
-    };
+    const allPages = await loadAllFacebookPages();
+    const target = allPages.find(p => p.id === pageId && p._sheet_row);
+    if (target) {
+      await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(target._sheet_row))}`, {
+        method: 'DELETE'
+      });
+    }
+    invalidateMemo('fbPages:');
+    return { ok: true, id: pageId };
   } catch (e) {
     return { ok: false, error: e.message };
   }
@@ -1536,10 +1595,43 @@ async function saveFacebookPageAssignments(token, id, emails) {
     const user = await inboxVerifyUser(token);
     if (!user.admin) return { ok: false, error: 'Only an admin can assign Pages.' };
     if (!Array.isArray(emails)) return { ok: false, error: 'Choose the agents for this Page.' };
-    return {
-      ok: false,
-      error: 'On Vercel, update agentEmails for this Page inside FACEBOOK_PAGES_JSON in Vercel Environment Variables and redeploy.'
+    const agentsRes = await getPostAssignmentAgents(token);
+    if (!agentsRes.ok) return agentsRes;
+    const allowed = new Set((agentsRes.agents || []).map(a => a.email));
+    const cleaned = Array.from(new Set(emails.map(e => String(e || '').trim().toLowerCase()).filter(Boolean)));
+    if (cleaned.some(e => !allowed.has(e))) {
+      return { ok: false, error: 'An agent is no longer active. Refresh Pages.' };
+    }
+    const pageId = String(id || '').trim();
+    const allPages = await loadAllFacebookPages();
+    const target = allPages.find(p => p.id === pageId);
+    if (!target) return { ok: false, error: 'Page is no longer connected.' };
+
+    const nowIso = new Date().toISOString();
+    const cfgObj = {
+      __type: 'facebook-page-config',
+      archivedAt: '__config__',
+      id: target.id,
+      name: target.name,
+      accessToken: target.accessToken,
+      version: target.version,
+      agentEmails: cleaned,
+      verifiedAt: target.verifiedAt || nowIso,
+      connectedAt: target.connectedAt || target.verifiedAt || nowIso
     };
+    if (target._sheet_row) {
+      await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(target._sheet_row))}`, {
+        method: 'PATCH',
+        body: { submission: JSON.stringify(cfgObj), db_updated_at: nowIso }
+      });
+    } else {
+      await sbFetch('Facebook_Post_Log', {
+        method: 'POST',
+        body: [{ _sheet_row: Date.now(), submission: JSON.stringify(cfgObj) }]
+      });
+    }
+    invalidateMemo('fbPages:');
+    return { ok: true };
   } catch (e) {
     return { ok: false, error: e.message };
   }
