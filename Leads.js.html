@@ -2393,12 +2393,15 @@ function viewLeadModal(lead) {
     var categories = [];
     NOTE_TAGS.forEach(function (t) { if (categories.indexOf(t.category) === -1) categories.push(t.category); });
 
-    document.getElementById('dl-tag-categories-container').innerHTML = categories.map(function (cat) {
-      var chips = NOTE_TAGS.filter(function (t) { return t.category === cat; }).map(function (t) {
+    document.getElementById('dl-tag-categories-container').innerHTML = categories.map(function (cat, idx) {
+      var catTags = NOTE_TAGS.filter(function (t) { return t.category === cat; });
+      var selCount = catTags.filter(function (t) { return selectedDetailsNoteTags.indexOf(t.id) > -1; }).length;
+      var chips = catTags.map(function (t) {
         var isSel = selectedDetailsNoteTags.indexOf(t.id) > -1;
         return '<span class="tag-chip' + (isSel ? ' selected' : '') + '" onclick="toggleDetailsNoteTag(\'' + t.id + '\')">' + t.label + '</span>';
       }).join('');
-      return '<label class="tag-category-label">' + cat + '</label><div>' + chips + '</div>';
+      var openAttr = (idx === 0 || selCount > 0) ? ' open' : '';
+      return '<details class="tag-cat-details"' + openAttr + '><summary><span>' + cat + '</span><span class="tag-cat-badge">' + selCount + '/' + catTags.length + '</span></summary><div class="tag-cat-chips">' + chips + '</div></details>';
     }).join('');
 
     var currentDlTemp = (document.getElementById('dl-temperature') || {}).value;
@@ -2439,18 +2442,17 @@ function viewLeadModal(lead) {
   function applyDetailsNoteTemplate(templateId) {
     var tpl = NOTE_TEMPLATES.filter(function (t) { return t.id === templateId; })[0];
     if (!tpl) return;
+    var beforeTags = selectedDetailsNoteTags.slice();
     selectedDetailsNoteTags = (tpl.tagIds || []).slice();
-    if (tpl.noteText) {
-      document.getElementById('dl-notes').value = tpl.noteText;
-      tagDetailsNotesAutoModeOn = false;
-      document.getElementById('dl-sync-tags-btn').style.display = '';
-    } else {
-      tagDetailsNotesAutoModeOn = true;
-      document.getElementById('dl-sync-tags-btn').style.display = 'none';
-      regenerateDetailsNotesFromTags();
+    if (tpl.recommendedWhenTemp) {
+      var tempEl = document.getElementById('dl-temperature');
+      if (tempEl) tempEl.value = tpl.recommendedWhenTemp;
     }
+    tagDetailsNotesAutoModeOn = true;
+    document.getElementById('dl-sync-tags-btn').style.display = 'none';
     renderDetailsTagCategories();
-    prepareNotesForTyping_(document.getElementById('dl-notes'), true);
+    applyTagDiffToNotes_('dl-notes', beforeTags, selectedDetailsNoteTags);
+    renderLeadSourceSuggestion_('dl');
   }
 
   function buildDetailsNoteFromTags_() {
