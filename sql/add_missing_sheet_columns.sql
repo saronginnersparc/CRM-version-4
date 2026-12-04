@@ -1,0 +1,131 @@
+-- ============================================================================
+-- Add all remaining live Google Sheet columns detected by BatchMirrorLoader
+-- Run this in Supabase SQL Editor, then re-run runExactMirrorBatchLoad().
+-- ============================================================================
+
+ALTER TABLE public."Agent_Accounts"
+  ADD COLUMN IF NOT EXISTS "role" TEXT;
+
+ALTER TABLE public."Admin_Accounts"
+  ADD COLUMN IF NOT EXISTS "role" TEXT;
+
+ALTER TABLE public."Leads"
+  ADD COLUMN IF NOT EXISTS "zzz" TEXT;
+
+ALTER TABLE public."Page_Message_Leads"
+  ADD COLUMN IF NOT EXISTS "stageEnteredAt" TEXT,
+  ADD COLUMN IF NOT EXISTS "originalAgent" TEXT;
+
+ALTER TABLE public."Chat_Leads"
+  ADD COLUMN IF NOT EXISTS "HubSpot Import
+              Last updated 1 day ago" TEXT,
+  ADD COLUMN IF NOT EXISTS "Facebook Chat Source" TEXT,
+  ADD COLUMN IF NOT EXISTS "inbox_url" TEXT;
+
+ALTER TABLE public."Users"
+  ADD COLUMN IF NOT EXISTS "UserID" TEXT,
+  ADD COLUMN IF NOT EXISTS "Name" TEXT,
+  ADD COLUMN IF NOT EXISTS "Username" TEXT,
+  ADD COLUMN IF NOT EXISTS "Email" TEXT,
+  ADD COLUMN IF NOT EXISTS "Phone" TEXT,
+  ADD COLUMN IF NOT EXISTS "Password" TEXT,
+  ADD COLUMN IF NOT EXISTS "AvailableRoles" TEXT,
+  ADD COLUMN IF NOT EXISTS "DefaultRole" TEXT,
+  ADD COLUMN IF NOT EXISTS "Team" TEXT,
+  ADD COLUMN IF NOT EXISTS "Roles in Inner SPARC" TEXT,
+  ADD COLUMN IF NOT EXISTS "Status" TEXT,
+  ADD COLUMN IF NOT EXISTS "CreatedAt" TEXT,
+  ADD COLUMN IF NOT EXISTS "UpdatedAt" TEXT;
+
+ALTER TABLE public."Lead_Activities"
+  ADD COLUMN IF NOT EXISTS "agent" TEXT;
+
+ALTER TABLE public."Aftersales-DST"
+  ADD COLUMN IF NOT EXISTS "step1Status" TEXT,
+  ADD COLUMN IF NOT EXISTS "step1Date" TEXT,
+  ADD COLUMN IF NOT EXISTS "step1Notes" TEXT,
+  ADD COLUMN IF NOT EXISTS "step1Files" TEXT,
+  ADD COLUMN IF NOT EXISTS "step2Status" TEXT,
+  ADD COLUMN IF NOT EXISTS "step2Date" TEXT,
+  ADD COLUMN IF NOT EXISTS "step2Notes" TEXT,
+  ADD COLUMN IF NOT EXISTS "step2Files" TEXT,
+  ADD COLUMN IF NOT EXISTS "step3Status" TEXT,
+  ADD COLUMN IF NOT EXISTS "step3Date" TEXT,
+  ADD COLUMN IF NOT EXISTS "step3Notes" TEXT,
+  ADD COLUMN IF NOT EXISTS "step3Files" TEXT,
+  ADD COLUMN IF NOT EXISTS "step4Status" TEXT,
+  ADD COLUMN IF NOT EXISTS "step4Date" TEXT,
+  ADD COLUMN IF NOT EXISTS "step4Notes" TEXT,
+  ADD COLUMN IF NOT EXISTS "step4Files" TEXT,
+  ADD COLUMN IF NOT EXISTS "step5Status" TEXT,
+  ADD COLUMN IF NOT EXISTS "step5Date" TEXT,
+  ADD COLUMN IF NOT EXISTS "step5Notes" TEXT,
+  ADD COLUMN IF NOT EXISTS "step5Files" TEXT,
+  ADD COLUMN IF NOT EXISTS "step6Status" TEXT,
+  ADD COLUMN IF NOT EXISTS "step6Date" TEXT,
+  ADD COLUMN IF NOT EXISTS "step6Notes" TEXT,
+  ADD COLUMN IF NOT EXISTS "step6Files" TEXT,
+  ADD COLUMN IF NOT EXISTS "folderId" TEXT,
+  ADD COLUMN IF NOT EXISTS "folderUrl" TEXT,
+  ADD COLUMN IF NOT EXISTS "CANCELLED" TEXT,
+  ADD COLUMN IF NOT EXISTS "Timestamp" TEXT,
+  ADD COLUMN IF NOT EXISTS "Reservation Date" TEXT,
+  ADD COLUMN IF NOT EXISTS "Buyer's Name" TEXT,
+  ADD COLUMN IF NOT EXISTS "Unit ID" TEXT,
+  ADD COLUMN IF NOT EXISTS "Total Contract Price" TEXT,
+  ADD COLUMN IF NOT EXISTS "Project" TEXT,
+  ADD COLUMN IF NOT EXISTS "Developer" TEXT,
+  ADD COLUMN IF NOT EXISTS "Sales Agent" TEXT,
+  ADD COLUMN IF NOT EXISTS "Sales Supervisor" TEXT,
+  ADD COLUMN IF NOT EXISTS "Sales Manager" TEXT,
+  ADD COLUMN IF NOT EXISTS "Team" TEXT,
+  ADD COLUMN IF NOT EXISTS "Source" TEXT,
+  ADD COLUMN IF NOT EXISTS "Buyer's Contact Number" TEXT,
+  ADD COLUMN IF NOT EXISTS "Buyer's Email Address" TEXT,
+  ADD COLUMN IF NOT EXISTS "CANCELLED AMOUNT" TEXT,
+  ADD COLUMN IF NOT EXISTS "ACTIVE SALES AMOUNT" TEXT,
+  ADD COLUMN IF NOT EXISTS "QUARTER" TEXT,
+  ADD COLUMN IF NOT EXISTS "Total Selling Price" TEXT,
+  ADD COLUMN IF NOT EXISTS "DP Term" TEXT,
+  ADD COLUMN IF NOT EXISTS "DEV TARGET" TEXT,
+  ADD COLUMN IF NOT EXISTS "DEVELOPER LOGO" TEXT,
+  ADD COLUMN IF NOT EXISTS "PROJECT LOGO" TEXT,
+  ADD COLUMN IF NOT EXISTS "SA PICTURE" TEXT,
+  ADD COLUMN IF NOT EXISTS "SS PICTURE" TEXT,
+  ADD COLUMN IF NOT EXISTS "SM PICTURE" TEXT,
+  ADD COLUMN IF NOT EXISTS "Financing Scheme" TEXT,
+  ADD COLUMN IF NOT EXISTS "Column 29" TEXT,
+  ADD COLUMN IF NOT EXISTS "Column 28" TEXT,
+  ADD COLUMN IF NOT EXISTS "Name from Portal" TEXT,
+  ADD COLUMN IF NOT EXISTS "Monthly Sales Target" TEXT,
+  ADD COLUMN IF NOT EXISTS "EMAIL_SENT" TEXT,
+  ADD COLUMN IF NOT EXISTS "Column 30" TEXT,
+  ADD COLUMN IF NOT EXISTS "sourceYear" TEXT,
+  ADD COLUMN IF NOT EXISTS "sourceRow" TEXT,
+  ADD COLUMN IF NOT EXISTS "sourceUrl" TEXT,
+  ADD COLUMN IF NOT EXISTS "saleStatus" TEXT,
+  ADD COLUMN IF NOT EXISTS "Canonical Name" TEXT,
+  ADD COLUMN IF NOT EXISTS "Aliases" TEXT,
+  ADD COLUMN IF NOT EXISTS "agentMatchStatus" TEXT,
+  ADD COLUMN IF NOT EXISTS "originalSalesAgent" TEXT;
+
+ALTER TABLE public."Buyer Follow-up Log"
+  ADD COLUMN IF NOT EXISTS "Tracking ID" TEXT;
+
+ALTER TABLE public."Buyer Follow-up Approval"
+  ADD COLUMN IF NOT EXISTS "Sending days" TEXT,
+  ADD COLUMN IF NOT EXISTS "3, 10, 17, 24, 31, 38, 45, 52, 59, 66" TEXT,
+  ADD COLUMN IF NOT EXISTS "Approve schedule" TEXT,
+  ADD COLUMN IF NOT EXISTS "true" TEXT;
+
+ALTER TABLE public."Buyer Follow-up Open Rates"
+  ADD COLUMN IF NOT EXISTS "Project" TEXT,
+  ADD COLUMN IF NOT EXISTS "Step" TEXT,
+  ADD COLUMN IF NOT EXISTS "Sent" TEXT,
+  ADD COLUMN IF NOT EXISTS "Tracked sends" TEXT,
+  ADD COLUMN IF NOT EXISTS "Unique opens" TEXT,
+  ADD COLUMN IF NOT EXISTS "Open rate" TEXT,
+  ADD COLUMN IF NOT EXISTS "Open rate = unique detected opens / tracked sends. Image blocking and preloading affect counts." TEXT;
+
+-- Refresh PostgREST schema cache
+NOTIFY pgrst, 'reload schema';
