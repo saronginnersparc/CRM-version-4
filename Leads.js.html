@@ -813,6 +813,8 @@
     if (followUpFilter === 'needs-followup') (NEEDS_FOLLOWUP_LEADS_CACHE || []).forEach(function (item) { followUpIds[String(item.leadId)] = true; });
 
     var rows = sourceList.filter(function (l) {
+      var st = String(l.lead_status || l.status || '').trim().toLowerCase();
+      if (st === 'inactive' || st === 'archived' || st === 'deleted') return false;
       if (!isAdmin() && (SHOW_UNASSIGNED_ONLY ? !isLeadUnassigned_(l) : !canEditLead_(l))) return false;
       var sourcePageMatches = !sourcePageFilter ||
         (sourcePageFilter === LEAD_SOURCE_PAGE_MISSING_FILTER_VALUE ? !l.leadSourcePage : l.leadSourcePage === sourcePageFilter);

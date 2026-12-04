@@ -308,13 +308,9 @@
 
 
           var matchesStatus =
-            !statusFilter ||
-            String(
-              c.accountStatus || ''
-            )
-              .toUpperCase() ===
-              String(statusFilter)
-                .toUpperCase();
+            !statusFilter
+              ? String(c.accountStatus || 'INACTIVE').toUpperCase() !== 'INACTIVE'
+              : String(c.accountStatus || '').toUpperCase() === String(statusFilter).toUpperCase();
 
 
           return (
