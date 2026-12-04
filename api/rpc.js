@@ -963,7 +963,15 @@ async function callBuyerPortalWebApp(action, payload) {
   try {
     return JSON.parse(text);
   } catch (e) {
-    return { ok: false, error: `Buyer Portal Web App returned non-JSON response (${res.status}).` };
+    const titleMatch = text.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const snippet = (titleMatch ? titleMatch[1] : text.replace(/<[^>]+>/g, ' '))
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 120);
+    return {
+      ok: false,
+      error: `Buyer Portal Web App returned non-JSON response (${res.status})${snippet ? ': ' + snippet : '.'}`
+    };
   }
 }
 
