@@ -2,7 +2,9 @@
     Index.html
     Main CRM application shell, sidebar navigation (including
     Install Inner SPARC App button), page containers, smart
-    PWA install modal, and non-intrusive "Update Now" SW toast.
+    PWA install modal (one-tap native install & Messenger
+    in-app browser Chrome redirect), and top-center "Update Now"
+    SW update banner.
 ========================================================= -->
 <!DOCTYPE html>
 <html>
@@ -1414,6 +1416,34 @@
     function isIos() {
       return /iPhone|iPad|iPod/i.test(navigator.userAgent || '');
     }
+    function isInAppBrowser() {
+      return /FBAN|FBAV|Instagram|Line/i.test(navigator.userAgent || '');
+    }
+    function copyAppLinkFallback(msg) {
+      var url = window.location.origin + '/';
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(url).catch(function () {});
+        } else {
+          var ta = document.createElement('textarea');
+          ta.value = url;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          try { document.execCommand('copy'); } catch (e) {}
+          document.body.removeChild(ta);
+        }
+      } catch (e) {}
+      var steps = document.getElementById('pwa-ios-steps');
+      if (steps) {
+        steps.innerHTML = msg || 'Link copied! Open Chrome and paste <strong>crm-version4.vercel.app</strong> to install.';
+        steps.style.display = '';
+        steps.classList.remove('pwa-steps-highlight');
+        void steps.offsetWidth;
+        steps.classList.add('pwa-steps-highlight');
+      }
+    }
 
     function updateSidebarInstallButton() {
       var btn = document.getElementById('sidebar-pwa-install-btn');
@@ -1461,9 +1491,14 @@
       var steps = document.getElementById('pwa-ios-steps');
       if (!banner) return;
       if (btn) btn.style.display = '';
-      if (hasNativePrompt && deferredPrompt) {
+      if (deferredPrompt || hasNativePrompt && deferredPrompt) {
+        if (btn) btn.textContent = 'Install App';
+        if (steps) steps.style.display = 'none';
+      } else if (isInAppBrowser()) {
+        if (btn) btn.textContent = 'Open in Chrome to Install';
         if (steps) steps.style.display = 'none';
       } else if (steps) {
+        if (btn) btn.textContent = 'Install App';
         if (isIos()) {
           steps.innerHTML = '1. Tap <strong>Share</strong> (<strong>&#9099;</strong>) at the bottom<br>2. Tap <strong>Add to Home Screen</strong><br>3. Tap <strong>Add</strong>';
         } else if (isMobileBrowser()) {
@@ -1497,6 +1532,19 @@
             try { localStorage.setItem(DISMISS_KEY, String(Date.now() + SNOOZE_MS)); } catch (e) {}
           }
         }).catch(function () {});
+        return;
+      }
+      if (isInAppBrowser()) {
+        if (/Android/i.test(navigator.userAgent || '')) {
+          window.location.href = 'intent://crm-version4.vercel.app/#Intent;scheme=https;package=com.android.chrome;end';
+          setTimeout(function () {
+            if (document.visibilityState === 'visible') {
+              copyAppLinkFallback('Link copied! Tap <strong>&hellip;</strong> &rarr; <strong>Open in Chrome</strong>, or paste into Chrome to install.');
+            }
+          }, 1200);
+        } else {
+          copyAppLinkFallback('Link copied! Open <strong>Safari</strong> and paste <strong>crm-version4.vercel.app</strong> to install.');
+        }
         return;
       }
       var steps = document.getElementById('pwa-ios-steps');
@@ -1553,25 +1601,42 @@
   })();
   </script>
 
-  <!-- Non-Intrusive Service Worker Update Toast -->
+  <!-- Non-Intrusive Service Worker Update Toast (Top-Center High Contrast) -->
   <style>
     #sw-update-toast {
-      position: fixed; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px));
-      z-index: 9998; display: none; align-items: center; gap: 10px;
-      background: #1a237e; color: #ffffff;
-      border: 1px solid rgba(255,255,255,0.18); border-radius: 12px;
-      box-shadow: 0 12px 30px rgba(15, 23, 42, 0.28);
+      position: fixed; top: calc(14px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%);
+      z-index: 10000; display: none; align-items: center; gap: 10px;
+      background: #0f172a; color: #f8fafc;
+      border: 2px solid #f59e0b; border-radius: 14px;
+      box-shadow: 0 14px 36px rgba(15, 23, 42, 0.36);
       padding: 10px 14px; font-family: inherit; font-size: 13px;
-      max-width: calc(100vw - 32px);
+      max-width: calc(100vw - 24px);
     }
-    #sw-update-toast.show { display: flex; animation: pwaFadeIn .2s ease-out; }
-    .sw-toast-msg { font-weight: 600; white-space: nowrap; }
+    #sw-update-toast.show { display: flex; animation: swToastDrop .22s ease-out; }
+    @keyframes swToastDrop {
+      from { opacity: 0; transform: translate(-50%, -10px); }
+      to { opacity: 1; transform: translate(-50%, 0); }
+    }
+    .sw-pulse-dot {
+      width: 9px; height: 9px; border-radius: 50%; background: #f59e0b; flex-shrink: 0;
+      box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.7);
+      animation: swPulseDot 1.6s infinite;
+    }
+    @keyframes swPulseDot {
+      0% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.7); }
+      70% { box-shadow: 0 0 0 7px rgba(245, 158, 11, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); }
+    }
+    .sw-toast-msg { font-weight: 700; white-space: nowrap; color: #fef3c7; }
     .sw-toast-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-    .sw-btn-later { border: 1px solid rgba(255,255,255,0.35); background: transparent; color: #e2e8f0; border-radius: 8px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
-    .sw-btn-now { border: 0; background: #ffffff; color: #1a237e; border-radius: 8px; padding: 5px 12px; font-size: 12px; font-weight: 700; cursor: pointer; }
+    .sw-btn-later { border: 1px solid rgba(248, 250, 252, 0.3); background: transparent; color: #e2e8f0; border-radius: 8px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
+    .sw-btn-later:hover { background: rgba(255, 255, 255, 0.08); }
+    .sw-btn-now { border: 0; background: #f59e0b; color: #0f172a; border-radius: 8px; padding: 6px 13px; font-size: 12px; font-weight: 800; cursor: pointer; box-shadow: 0 2px 8px rgba(245, 158, 11, 0.35); }
+    .sw-btn-now:hover { background: #fbbf24; }
     .sw-btn-now:disabled { opacity: 0.75; cursor: default; }
   </style>
   <div id="sw-update-toast" role="status" aria-live="polite">
+    <span class="sw-pulse-dot" aria-hidden="true"></span>
     <span class="sw-toast-msg">New CRM update available</span>
     <div class="sw-toast-actions">
       <button type="button" class="sw-btn-later" onclick="dismissSwUpdateToast()">Later</button>
