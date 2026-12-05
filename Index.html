@@ -17,7 +17,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Lead Center">
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
-  <link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
   <script>
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', function () {
@@ -1287,11 +1287,13 @@
       padding: 18px 20px;
     }
     .pwa-head { display: flex; align-items: flex-start; gap: 12px; }
-    .pwa-icon { width: 46px; height: 46px; border-radius: 12px; border: 1px solid #e2e8f0; flex-shrink: 0; object-fit: cover; }
+    .pwa-icon { width: 48px; height: 48px; border-radius: 12px; border: 1px solid #e2e8f0; flex-shrink: 0; object-fit: contain; padding: 4px; background: #ffffff; }
     .pwa-title { font-size: 15px; font-weight: 700; color: #1a237e; margin: 0; line-height: 1.35; }
     .pwa-sub { font-size: 13px; color: #64748b; margin: 4px 0 0; line-height: 1.45; }
     .pwa-close { margin-left: auto; border: 0; background: #f1f5f9; color: #475569; width: 28px; height: 28px; border-radius: 50%; font-size: 17px; line-height: 1; cursor: pointer; flex-shrink: 0; }
-    .pwa-ios-steps { margin-top: 12px; padding: 10px 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; font-size: 12.5px; color: #334155; line-height: 1.5; }
+    .pwa-ios-steps { margin-top: 12px; padding: 10px 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; font-size: 12.5px; color: #334155; line-height: 1.55; transition: border-color .2s, background-color .2s; }
+    .pwa-ios-steps.pwa-steps-highlight { border-color: #1a237e; background: #eef2ff; animation: pwaStepsPulse .6s ease; }
+    @keyframes pwaStepsPulse { 0% { transform: scale(1); } 50% { transform: scale(1.02); } 100% { transform: scale(1); } }
     .pwa-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
   </style>
   <aside id="pwa-install-banner" role="dialog" aria-modal="true" aria-label="Install Inner SPARC Lead Center">
@@ -1307,7 +1309,7 @@
       <div id="pwa-ios-steps" class="pwa-ios-steps" style="display:none;"></div>
       <div class="pwa-actions">
         <button type="button" class="btn btn-outline" style="padding:8px 14px;font-size:13px;" onclick="dismissPwaInstallBanner()">Not now</button>
-        <button type="button" id="pwa-install-btn" class="btn btn-primary" style="padding:8px 16px;font-size:13px;display:none;" onclick="triggerPwaInstall()">Install App</button>
+        <button type="button" id="pwa-install-btn" class="btn btn-primary" style="padding:8px 16px;font-size:13px;" onclick="triggerPwaInstall()">Install App</button>
       </div>
     </div>
   </aside>
@@ -1336,15 +1338,14 @@
       var btn = document.getElementById('pwa-install-btn');
       var steps = document.getElementById('pwa-ios-steps');
       if (!banner) return;
+      if (btn) btn.style.display = '';
       if (hasNativePrompt && deferredPrompt) {
         if (steps) steps.style.display = 'none';
-        if (btn) btn.style.display = '';
       } else {
-        if (btn) btn.style.display = 'none';
         if (steps) {
           steps.innerHTML = isIos()
-            ? 'Tap the <strong>Share</strong> button (<strong>&#9099;</strong>) at the bottom, then tap <strong>Add to Home Screen</strong>.'
-            : 'Tap your browser menu (<strong>&#8942;</strong>) at the top right, then tap <strong>Add to Home screen</strong> or <strong>Install app</strong>.';
+            ? '1. Tap <strong>Share</strong> (<strong>&#9099;</strong>) at the bottom<br>2. Tap <strong>Add to Home Screen</strong><br>3. Tap <strong>Add</strong>'
+            : '1. Tap your browser menu (<strong>&#8942;</strong>) at the top right<br>2. Tap <strong>Add to Home screen</strong> or <strong>Install app</strong>';
           steps.style.display = '';
         }
       }
@@ -1358,17 +1359,29 @@
     };
 
     window.triggerPwaInstall = function () {
-      if (!deferredPrompt) return;
-      var promptEvent = deferredPrompt;
-      deferredPrompt = null;
-      promptEvent.prompt();
-      promptEvent.userChoice.then(function (choice) {
-        var el = document.getElementById('pwa-install-banner');
-        if (el) el.classList.remove('show');
-        if (!choice || choice.outcome !== 'accepted') {
-          try { localStorage.setItem(DISMISS_KEY, String(Date.now() + SNOOZE_MS)); } catch (e) {}
-        }
-      }).catch(function () {});
+      if (deferredPrompt) {
+        var promptEvent = deferredPrompt;
+        deferredPrompt = null;
+        promptEvent.prompt();
+        promptEvent.userChoice.then(function (choice) {
+          var el = document.getElementById('pwa-install-banner');
+          if (el) el.classList.remove('show');
+          if (!choice || choice.outcome !== 'accepted') {
+            try { localStorage.setItem(DISMISS_KEY, String(Date.now() + SNOOZE_MS)); } catch (e) {}
+          }
+        }).catch(function () {});
+        return;
+      }
+      var steps = document.getElementById('pwa-ios-steps');
+      if (steps) {
+        steps.style.display = '';
+        steps.classList.remove('pwa-steps-highlight');
+        void steps.offsetWidth;
+        steps.classList.add('pwa-steps-highlight');
+      }
+      if (isIos() && navigator.share) {
+        navigator.share({ title: 'Inner SPARC Lead Center', url: window.location.origin }).catch(function () {});
+      }
     };
 
     if (isStandalone() || isSnoozed() || !isMobileBrowser()) return;
