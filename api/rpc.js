@@ -3331,6 +3331,7 @@ async function publishFacebookPost(token, data) {
       try {
         const payload = { message };
         if (link && !photos.length) payload.link = link;
+        if (link && photos.length) payload.message = (payload.message ? payload.message + '\n\n' : '') + link;
         if (scheduledSec) {
           payload.published = 'false';
           payload.scheduled_publish_time = String(scheduledSec);
@@ -3338,11 +3339,12 @@ async function publishFacebookPost(token, data) {
         if (photos.length) {
           const attached = [];
           for (const ph of photos) {
-            const b64 = String(ph.data || '').replace(/^data:[^;]+;base64,/, '');
-            const buf = Buffer.from(b64, 'base64');
+            const b64 = String((ph && (ph.base64 || ph.data)) || '').replace(/^data:[^;]+;base64,/, '').trim();
+            const buf = b64 ? Buffer.from(b64, 'base64') : Buffer.alloc(0);
+            if (!buf.length) throw new Error('Photo upload failed: image data is empty.');
             const form = new FormData();
             form.append('published', 'false');
-            form.append('source', new Blob([buf], { type: ph.mimeType || 'image/jpeg' }), ph.name || 'photo.jpg');
+            form.append('source', new Blob([buf], { type: (ph && ph.mimeType) || 'image/jpeg' }), (ph && ph.name) || 'photo.jpg');
             const upRes = await fetch(`https://graph.facebook.com/${p.version}/${p.id}/photos`, {
               method: 'POST',
               headers: { Authorization: `Bearer ${p.accessToken}` },
