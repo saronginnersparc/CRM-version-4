@@ -1154,7 +1154,9 @@
       if (btn) { btn.disabled = false; btn.textContent = 'Run Sync Now'; }
       if (!r || !r.ok) { showToast((r && r.error) || 'Sync failed.', true); return; }
       var checked = Number(r.fetchedTotal || 0);
-      showToast('Sync complete (' + checked + ' checked, ' + (r.synced || 0) + ' new, ' + (r.updated || 0) + ' updated).');
+      var msg = 'Sync complete (' + checked + ' checked, ' + (r.synced || 0) + ' new, ' + (r.updated || 0) + ' updated).';
+      if (r.bridgeNotice) msg += ' ' + r.bridgeNotice;
+      showToast(msg);
       loadItMonitorAndRaffle(true);
     }).withFailureHandler(function (err) {
       if (btn) { btn.disabled = false; btn.textContent = 'Run Sync Now'; }

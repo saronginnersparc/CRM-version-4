@@ -124,7 +124,8 @@ const MIRROR_SYNC_ORDER = [
   ['GMerged_Leads', 'id']
 ];
 const MIRROR_SYNC_CHUNK = 250;
-const MIRROR_FORCE_LIMIT = 500;
+const MIRROR_FORCE_LIMIT = 150;
+const MIRROR_BRIDGE_CORE_TABLES = new Set(['GMerged_Leads', 'Aftersales_Tracker', 'Lead_Activities']);
 const MIRROR_PENDING = { pks: new Map(), filters: new Map() };
 const PENDING_BG_TASKS = [];
 let INCREMENTAL_CRON_SYNC_LOCK = null;
@@ -365,7 +366,8 @@ async function runIncrementalCopySync(options) {
         'Admin_Accounts', 'Agent_Accounts', 'Agents', 'FB_Page_Access',
         'Agent_Calendar_Notes', 'Landing_Page_Leads', 'Lead_Transfer_Requests', 'Aftersales_Tracker'
       ]);
-      const tables = [];
+      const coreTables = [];
+      const extraTables = [];
       const perTableCounts = {};
 
       for (const [table, pk] of MIRROR_SYNC_ORDER) {
@@ -385,20 +387,46 @@ async function runIncrementalCopySync(options) {
           const list = Array.isArray(rows) ? rows : [];
           perTableCounts[table] = list.length;
           if (list.length > 0) {
-            tables.push({ name: table, pk, rows: normalizeMirrorTableRows_(table, list) });
+            const spec = { name: table, pk, rows: normalizeMirrorTableRows_(table, list) };
+            if (MIRROR_BRIDGE_CORE_TABLES.has(table)) coreTables.push(spec);
+            else extraTables.push(spec);
           }
         } catch (err) {
           perTableCounts[table] = 0;
         }
       }
 
+      const mode = forceFullRecent ? 'full-snapshot' : 'incremental';
+      const fetchedTotal = Object.values(perTableCounts).reduce((sum, n) => sum + (Number(n) || 0), 0);
+
+      // Write SYS_CRON_SYNC row to Supabase AND include it directly in the Lead_Activities mirror batch
+      // so Last Synced & SYS_CRON_SYNC appear in the Mirror Sheet atomically in the same bridge call.
+      const provisionalDurationMs = Date.now() - startedAt;
+      const syncLogRow = await logSystemExecution(
+        'SYS_CRON_SYNC',
+        'SUCCESS',
+        `[${mode}] Syncing ${fetchedTotal} checked row(s) (${provisionalDurationMs}ms)`,
+        { mode, fetchedTotal, perTableCounts, lastSyncedAt: runStartedIso }
+      ).catch(() => null);
+
+      if (syncLogRow && syncLogRow.row) {
+        let laSpec = coreTables.find(t => t.name === 'Lead_Activities');
+        if (!laSpec) {
+          laSpec = { name: 'Lead_Activities', pk: '_sheet_row', rows: [] };
+          coreTables.push(laSpec);
+        }
+        laSpec.rows = normalizeMirrorTableRows_('Lead_Activities', [syncLogRow.row].concat(laSpec.rows));
+      }
+
       let synced = 0;
       let updated = 0;
       let skipped = 0;
-      if (tables.length > 0) {
+      const tableErrors = [];
+
+      if (coreTables.length > 0) {
         const res = await callBuyerPortalWebApp('mirrorUpsertRows', {
           backupSpreadsheetId: backupSheetId(),
-          tables
+          tables: coreTables
         });
         if (!res || !res.ok) {
           const errMsg = (res && res.error) || 'Incremental Copy/Bridge sync failed.';
@@ -406,15 +434,45 @@ async function runIncrementalCopySync(options) {
           return { ok: false, error: errMsg, sinceIso, perTableCounts };
         }
         (res.results || []).forEach(c => {
+          if (c && c.error) tableErrors.push(`${c.tableName || 'table'}: ${c.error}`);
           synced += Number(c.synced) || 0;
           updated += Number(c.updated) || 0;
           skipped += Number(c.skipped) || 0;
         });
       }
 
+      // Also attempt extra tables (e.g. Admin_Accounts, Agent_Accounts); if bridge rejects them with
+      // "Table not allowed.", report cleanly in bridgeNotice without failing the core mirror sync.
+      const extraRejected = [];
+      if (extraTables.length > 0) {
+        const extraRes = await callBuyerPortalWebApp('mirrorUpsertRows', {
+          backupSpreadsheetId: backupSheetId(),
+          tables: extraTables
+        }).catch(e => ({ ok: false, error: e.message }));
+        if (extraRes && extraRes.ok && Array.isArray(extraRes.results)) {
+          extraRes.results.forEach(c => {
+            if (c && c.error) extraRejected.push(`${c.tableName}: ${c.error}`);
+            else {
+              synced += Number(c.synced) || 0;
+              updated += Number(c.updated) || 0;
+              skipped += Number(c.skipped) || 0;
+            }
+          });
+        } else if (extraRes && extraRes.error) {
+          extraRejected.push(extraRes.error);
+        }
+      }
+
+      if (tableErrors.length > 0) {
+        const errMsg = tableErrors.join('; ');
+        await logSystemExecution('SYS_CRON_SYNC', 'ERROR', errMsg, { perTableCounts }).catch(() => {});
+        return { ok: false, error: errMsg, sinceIso, perTableCounts };
+      }
+
       await saveBackupSyncCheckpoint_(runStartedIso, checkpoint._sheet_row);
-      const mode = forceFullRecent ? 'full-snapshot' : 'incremental';
-      const fetchedTotal = Object.values(perTableCounts).reduce((sum, n) => sum + (Number(n) || 0), 0);
+      const bridgeNotice = extraRejected.length
+        ? `Note: ${extraRejected.length} extra table(s) skipped by bridge allowlist (${extraRejected[0]}).`
+        : '';
       const summary = {
         ok: true,
         mode,
@@ -425,19 +483,12 @@ async function runIncrementalCopySync(options) {
         updated,
         skipped,
         perTableCounts,
+        bridgeNotice,
         durationMs: Date.now() - startedAt
       };
-      await logSystemExecution(
-        'SYS_CRON_SYNC',
-        'SUCCESS',
-        `[${mode}] Checked ${fetchedTotal} rows across ${tables.length} table(s): ${synced} new, ${updated} updated, ${skipped} unchanged (${summary.durationMs}ms)`,
-        { mode, fetchedTotal, synced, updated, skipped, perTableCounts, lastSyncedAt: runStartedIso }
-      ).catch(() => {});
-      await flushBackupMirror().catch(() => {});
       return summary;
     } catch (err) {
       await logSystemExecution('SYS_CRON_SYNC', 'ERROR', String((err && err.message) || err), {}).catch(() => {});
-      await flushBackupMirror().catch(() => {});
       throw err;
     } finally {
       INCREMENTAL_CRON_SYNC_LOCK = null;
@@ -1211,7 +1262,7 @@ async function logSystemExecution(jobId, status, message, counts) {
     createdAt: nowIso
   };
   await sbFetch('Lead_Activities', { method: 'POST', body: [row] });
-  return { ok: true, timestamp: nowIso };
+  return { ok: true, timestamp: nowIso, row };
 }
 
 function isClosedStage(stage) {
