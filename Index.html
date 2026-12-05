@@ -1,5 +1,8 @@
 <!-- =========================================================
     Index.html
+    Main CRM application shell, sidebar navigation (including
+    Install Inner SPARC App button), page containers, and smart
+    PWA install modal with standalone/installed-app detection.
 ========================================================= -->
 <!DOCTYPE html>
 <html>
@@ -703,10 +706,16 @@
   <div class="crm-sidebar-bottom">
     <button
       type="button"
+      id="sidebar-pwa-install-btn"
       class="crm-help-button"
-      onclick="openHelpModal()"
+      onclick="openPwaInstallFromSidebar()"
     >
-      &#9432; &nbsp; Help &amp; Support
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px;margin-right:6px;">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+        <polyline points="7 10 12 15 17 10"/>
+        <line x1="12" y1="15" x2="12" y2="3"/>
+      </svg>
+      <span id="sidebar-pwa-install-label">Install Inner SPARC App</span>
     </button>
 
     <button type="button" class="crm-report-button" onclick="openReportModal()">
@@ -1316,11 +1325,28 @@
   <script>
   (function () {
     var DISMISS_KEY = 'isparc_pwa_dismissed_until';
+    var INSTALLED_KEY = 'inner_sparc_pwa_installed';
     var SNOOZE_MS = 24 * 3600 * 1000; // 24 hours when user clicks Not now
     var deferredPrompt = null;
 
     function isStandalone() {
-      return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
+      return (
+        (window.matchMedia && (
+          window.matchMedia('(display-mode: standalone)').matches ||
+          window.matchMedia('(display-mode: minimal-ui)').matches ||
+          window.matchMedia('(display-mode: fullscreen)').matches
+        )) ||
+        window.navigator.standalone === true
+      );
+    }
+    function isMarkedInstalled() {
+      try { return localStorage.getItem(INSTALLED_KEY) === '1'; } catch (e) { return false; }
+    }
+    function markInstalled() {
+      try { localStorage.setItem(INSTALLED_KEY, '1'); } catch (e) {}
+      var banner = document.getElementById('pwa-install-banner');
+      if (banner) banner.classList.remove('show');
+      updateSidebarInstallButton();
     }
     function isSnoozed() {
       try { return Number(localStorage.getItem(DISMISS_KEY) || 0) > Date.now(); } catch (e) { return false; }
@@ -1332,8 +1358,47 @@
       return /iPhone|iPad|iPod/i.test(navigator.userAgent || '');
     }
 
-    function showPwaModal(hasNativePrompt) {
-      if (isStandalone() || isSnoozed()) return;
+    function updateSidebarInstallButton() {
+      var btn = document.getElementById('sidebar-pwa-install-btn');
+      var label = document.getElementById('sidebar-pwa-install-label');
+      if (!btn) return;
+      if (isStandalone()) {
+        btn.style.display = 'none';
+        return;
+      }
+      btn.style.display = '';
+      if (isMarkedInstalled()) {
+        if (label) label.textContent = 'Installed \u2713';
+        btn.disabled = true;
+        btn.style.opacity = '0.7';
+        btn.style.cursor = 'default';
+        btn.title = 'Inner SPARC App is already installed';
+      } else {
+        if (label) label.textContent = 'Install Inner SPARC App';
+        btn.disabled = false;
+        btn.style.opacity = '';
+        btn.style.cursor = '';
+        btn.title = 'Install Inner SPARC App';
+      }
+    }
+
+    function checkInstalledRelatedApps(onResult) {
+      try {
+        if (navigator.getInstalledRelatedApps) {
+          navigator.getInstalledRelatedApps().then(function (apps) {
+            var found = Array.isArray(apps) && apps.length > 0;
+            if (found) markInstalled();
+            if (onResult) onResult(found);
+          }).catch(function () { if (onResult) onResult(false); });
+          return;
+        }
+      } catch (e) {}
+      if (onResult) onResult(false);
+    }
+
+    function showPwaModal(hasNativePrompt, forceShow) {
+      if (isStandalone() || isMarkedInstalled()) return;
+      if (!forceShow && isSnoozed()) return;
       var banner = document.getElementById('pwa-install-banner');
       var btn = document.getElementById('pwa-install-btn');
       var steps = document.getElementById('pwa-ios-steps');
@@ -1341,13 +1406,15 @@
       if (btn) btn.style.display = '';
       if (hasNativePrompt && deferredPrompt) {
         if (steps) steps.style.display = 'none';
-      } else {
-        if (steps) {
-          steps.innerHTML = isIos()
-            ? '1. Tap <strong>Share</strong> (<strong>&#9099;</strong>) at the bottom<br>2. Tap <strong>Add to Home Screen</strong><br>3. Tap <strong>Add</strong>'
-            : '1. Tap your browser menu (<strong>&#8942;</strong>) at the top right<br>2. Tap <strong>Add to Home screen</strong> or <strong>Install app</strong>';
-          steps.style.display = '';
+      } else if (steps) {
+        if (isIos()) {
+          steps.innerHTML = '1. Tap <strong>Share</strong> (<strong>&#9099;</strong>) at the bottom<br>2. Tap <strong>Add to Home Screen</strong><br>3. Tap <strong>Add</strong>';
+        } else if (isMobileBrowser()) {
+          steps.innerHTML = '1. Tap your browser menu (<strong>&#8942;</strong>) at the top right<br>2. Tap <strong>Add to Home screen</strong> or <strong>Install app</strong>';
+        } else {
+          steps.innerHTML = 'Click the <strong>Install</strong> icon in your browser address bar, or open the browser menu (<strong>&#8942;</strong>) &rarr; <strong>Install Inner SPARC Lead Center</strong>.';
         }
+        steps.style.display = '';
       }
       banner.classList.add('show');
     }
@@ -1359,6 +1426,7 @@
     };
 
     window.triggerPwaInstall = function () {
+      if (isStandalone() || isMarkedInstalled()) return;
       if (deferredPrompt) {
         var promptEvent = deferredPrompt;
         deferredPrompt = null;
@@ -1366,7 +1434,9 @@
         promptEvent.userChoice.then(function (choice) {
           var el = document.getElementById('pwa-install-banner');
           if (el) el.classList.remove('show');
-          if (!choice || choice.outcome !== 'accepted') {
+          if (choice && choice.outcome === 'accepted') {
+            markInstalled();
+          } else {
             try { localStorage.setItem(DISMISS_KEY, String(Date.now() + SNOOZE_MS)); } catch (e) {}
           }
         }).catch(function () {});
@@ -1384,25 +1454,44 @@
       }
     };
 
-    if (isStandalone() || isSnoozed() || !isMobileBrowser()) return;
+    window.openPwaInstallFromSidebar = function () {
+      if (isStandalone() || isMarkedInstalled()) return;
+      if (deferredPrompt) {
+        triggerPwaInstall();
+      } else {
+        showPwaModal(false, true);
+      }
+    };
+
+    updateSidebarInstallButton();
+    if (isStandalone()) return;
 
     window.addEventListener('beforeinstallprompt', function (e) {
       e.preventDefault();
       deferredPrompt = e;
-      showPwaModal(true);
+      checkInstalledRelatedApps(function (found) {
+        updateSidebarInstallButton();
+        if (!found && isMobileBrowser() && !isStandalone() && !isMarkedInstalled() && !isSnoozed()) {
+          showPwaModal(true, false);
+        }
+      });
     });
 
     window.addEventListener('appinstalled', function () {
       deferredPrompt = null;
-      var banner = document.getElementById('pwa-install-banner');
-      if (banner) banner.classList.remove('show');
+      markInstalled();
     });
 
     window.addEventListener('load', function () {
-      setTimeout(function () {
-        if (isStandalone() || isSnoozed()) return;
-        showPwaModal(!!deferredPrompt);
-      }, 900);
+      updateSidebarInstallButton();
+      checkInstalledRelatedApps(function (found) {
+        updateSidebarInstallButton();
+        if (found || isStandalone() || isMarkedInstalled() || isSnoozed() || !isMobileBrowser()) return;
+        setTimeout(function () {
+          if (isStandalone() || isMarkedInstalled() || isSnoozed()) return;
+          showPwaModal(!!deferredPrompt, false);
+        }, 900);
+      });
     });
   })();
   </script>
