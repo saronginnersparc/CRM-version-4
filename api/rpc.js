@@ -129,6 +129,21 @@ function backupSheetId() {
   ).trim();
 }
 
+function normalizeMirrorTableRows_(table, rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (table !== 'Lead_Activities') return list;
+  return list.map(r => ({
+    id: String((r && r.id) || ''),
+    leadId: String((r && r.leadId) || ''),
+    type: String((r && r.type) || 'Note'),
+    description: String((r && r.description) || ''),
+    agent: String((r && (r.agent || r.author)) || ''),
+    createdAt: String((r && r.createdAt) || ''),
+    _sheet_row: (r && r._sheet_row != null) ? r._sheet_row : '',
+    author: String((r && (r.author || r.agent)) || '')
+  }));
+}
+
 function enqueueBackupMirror(table, method, pathAndQuery, body) {
   try {
     if (process.env.BACKUP_MIRROR_DISABLED === '1') return;
@@ -170,7 +185,7 @@ async function flushBackupMirror() {
         const rows = await sbFetch(`${encodeURIComponent(table)}?select=*&${base}&limit=200`);
         (rows || []).forEach(r => rowsByKey.set(String(r[pk]), r));
       }
-      if (rowsByKey.size) tables.push({ name: table, pk, rows: Array.from(rowsByKey.values()) });
+      if (rowsByKey.size) tables.push({ name: table, pk, rows: normalizeMirrorTableRows_(table, Array.from(rowsByKey.values())) });
     }
     if (!tables.length) return null;
     const res = await callBuyerPortalWebApp('mirrorUpsertRows', { backupSpreadsheetId: backupSheetId(), tables });
@@ -272,7 +287,7 @@ async function syncToBackupSpreadsheet(token, tableIndex, offset, fullSync) {
     if (list.length) {
       const res = await callBuyerPortalWebApp('mirrorUpsertRows', {
         backupSpreadsheetId: backupSheetId(),
-        tables: [{ name: table, pk, rows: list }]
+        tables: [{ name: table, pk, rows: normalizeMirrorTableRows_(table, list) }]
       });
       if (!res || !res.ok) {
         return { ok: false, error: (res && res.error) || 'Backup sync failed.', retryable: !!(res && res.retryable) };
@@ -354,7 +369,7 @@ async function runIncrementalCopySync(options) {
           const list = Array.isArray(rows) ? rows : [];
           perTableCounts[table] = list.length;
           if (list.length > 0) {
-            tables.push({ name: table, pk, rows: list });
+            tables.push({ name: table, pk, rows: normalizeMirrorTableRows_(table, list) });
           }
         } catch (err) {
           perTableCounts[table] = 0;
@@ -1115,24 +1130,42 @@ async function getLeadActivities(userEmail, leadId) {
   return { ok: true, data: rows };
 }
 
-async function addLeadActivity(userEmail, leadId, type, description) {
+async function resolveActorDisplayName(actor, fallbackName) {
+  const raw = String(actor || '').trim();
+  const fb = String(fallbackName || '').trim();
+  if (!raw) return fb;
+  if (raw.toUpperCase() === 'SYSTEM') return 'SYSTEM';
+  const lower = raw.toLowerCase();
+  try {
+    const [agents, admins] = await Promise.all([
+      getCachedAgentsAccounts().catch(() => []),
+      getCachedAdminAccounts().catch(() => [])
+    ]);
+    const match = agents.concat(admins).find(u =>
+      String(u.email || '').trim().toLowerCase() === lower ||
+      String(u.username || '').trim().toLowerCase() === lower ||
+      String(u.name || '').trim().toLowerCase() === lower
+    );
+    if (match && String(match.name || '').trim()) return String(match.name).trim();
+  } catch (ignore) {}
+  return fb || raw;
+}
+
+async function addLeadActivity(userEmail, leadId, type, description, agentNameOpt) {
   if (!description || !String(description).trim()) return { ok: false, error: 'Description is required.' };
   const id = 'ACT-' + Date.now() + '-' + Math.floor(Math.random() * 1000);
   const createdAt = new Date().toISOString();
   const actor = String(userEmail || '').trim();
-  let agentDisplay = '';
-  if (actor && actor.toUpperCase() !== 'SYSTEM') {
-    agentDisplay = await getAgentDisplayNameByEmail(actor).catch(() => '');
-  }
+  const agentDisplay = await resolveActorDisplayName(actor, agentNameOpt);
   const row = {
-    _sheet_row: Date.now(),
     id,
     leadId: String(leadId || ''),
     type: String(type || 'Note'),
     description: String(description).trim(),
     agent: agentDisplay || actor,
-    author: actor,
-    createdAt
+    createdAt,
+    _sheet_row: Date.now(),
+    author: actor || agentDisplay
   };
   await sbFetch('Lead_Activities', { method: 'POST', body: [row] });
   return { ok: true, id };
@@ -1445,7 +1478,7 @@ async function updateLead(userEmail, id, data) {
     : normalizeLeadFromDb(Object.assign({ id: leadId }, data || {}));
   if (userEmail) {
     const desc = patch.stage ? `Lead updated (Stage: ${patch.stage})` : 'Lead details updated';
-    addLeadActivity(userEmail, leadId, 'Update', desc).catch(() => {});
+    addLeadActivity(userEmail, leadId, 'Update', desc, savedLead.agent || '').catch(() => {});
   }
 
   if (isClosedStage(patch.stage)) {
@@ -5496,7 +5529,13 @@ async function saveMessengerContactToLeads(token, id, conversation, manualContac
       });
       lead = Object.assign({}, lead, patch);
       invalidateMemo('leads:');
-      await addLeadActivity(user.email, lead.id, 'Note', `Messenger contact captured (${[patch.contact, patch.email].filter(Boolean).join(' / ') || 'updated'})`).catch(() => {});
+      await addLeadActivity(
+        user.email,
+        lead.id,
+        'Note',
+        `Messenger contact captured (${[patch.contact, patch.email].filter(Boolean).join(' / ') || 'updated'})`,
+        assignedTo || lead.agent || ''
+      ).catch(() => {});
     }
 
     return {
