@@ -1,9 +1,10 @@
 /**
  * api/cron-sync.js
- * Lightweight incremental sync endpoint (Supabase vrghumdniniprisqrvan ->
- * Copy/Bridge Spreadsheet 1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc).
- * Designed to be triggered every 15 minutes by Copy Bridge Apps Script
- * (or Vercel Cron on Pro plans) without hitting Supabase egress or timeouts.
+ * Lightweight scheduled sync endpoint:
+ * 1. Runs autoCaptureMessengerContactsBatch() to capture PH mobile numbers &
+ *    emails from recent Messenger Inbox threads into Supabase GMerged_Leads.
+ * 2. Runs runIncrementalCopySync() to mirror recent Supabase updates into
+ *    Copy/Bridge Spreadsheet (1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc).
  */
 const rpcHandler = require('./rpc');
 
@@ -30,8 +31,11 @@ module.exports = async function handler(req, res) {
   }
 
   try {
-    const result = await rpcHandler.runIncrementalCopySync();
-    res.status(200).json(result);
+    const messengerCapture = typeof rpcHandler.autoCaptureMessengerContactsBatch === 'function'
+      ? await rpcHandler.autoCaptureMessengerContactsBatch({ force: true }).catch(e => ({ ok: false, error: e.message }))
+      : { ok: false, skipped: true };
+    const copySync = await rpcHandler.runIncrementalCopySync();
+    res.status(200).json(Object.assign({}, copySync, { messengerCapture }));
   } catch (err) {
     res.status(500).json({ ok: false, error: String((err && err.message) || err) });
   }

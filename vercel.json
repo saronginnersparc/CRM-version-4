@@ -5,8 +5,17 @@
                                      },
                       "api/rpc.js":  {
                                          "maxDuration":  60
-                                     }
+                                     },
+                      "api/cron-sync.js":  {
+                                               "maxDuration":  60
+                                           }
                   },
+    "crons":  [
+                  {
+                      "path":  "/api/cron-sync",
+                      "schedule":  "0 0 * * *"
+                  }
+              ],
     "rewrites":  [
                      {
                          "source":  "/",

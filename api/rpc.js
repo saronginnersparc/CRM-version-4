@@ -4916,18 +4916,116 @@ async function getMessengerRevision(token, id) {
   }
 }
 
+const MESSENGER_AUTOCAPTURE_LAST = new Map();
+const MESSENGER_AUTOCAPTURE_INFLIGHT = new Map();
+const MESSENGER_AUTOCAPTURE_COOLDOWN_MS = 2 * 60 * 1000;
+
+async function autoCapturePageConversations_(page, preloadedConversations, existingLeadRowsOpt, force) {
+  if (!page || !page.id || !page.token) return { pageId: '', checked: 0, captured: 0 };
+  const pid = String(page.id);
+  const now = Date.now();
+  if (!force && (now - (MESSENGER_AUTOCAPTURE_LAST.get(pid) || 0)) < MESSENGER_AUTOCAPTURE_COOLDOWN_MS) {
+    return { pageId: pid, checked: 0, captured: 0, skippedCooldown: true };
+  }
+  if (MESSENGER_AUTOCAPTURE_INFLIGHT.has(pid)) {
+    return MESSENGER_AUTOCAPTURE_INFLIGHT.get(pid);
+  }
+
+  const run = (async () => {
+    MESSENGER_AUTOCAPTURE_LAST.set(pid, Date.now());
+    let checked = 0;
+    let captured = 0;
+    try {
+      let conversations = Array.isArray(preloadedConversations) ? preloadedConversations : null;
+      if (!conversations) {
+        const fields = 'id,participants,updated_time,messages.limit(30){from,created_time,message}';
+        const body = await inboxGraph(page, `${pid}/conversations?platform=messenger&limit=20&fields=${encodeURIComponent(fields)}`);
+        conversations = (body && body.data) || [];
+      }
+      if (!conversations.length) return { pageId: pid, checked: 0, captured: 0 };
+
+      const prefix = `messenger-import:messenger-${pid}-`;
+      const leadRows = Array.isArray(existingLeadRowsOpt)
+        ? existingLeadRowsOpt
+        : await sbSelectAll('GMerged_Leads', `select=id,createRequestId,contact,email&createRequestId=like.${encodeURIComponent(prefix + '%')}`).catch(() => []);
+      const byReqId = new Map();
+      leadRows.forEach(r => { if (r && r.createRequestId) byReqId.set(String(r.createRequestId), r); });
+
+      for (let i = 0; i < conversations.length; i++) {
+        const c = conversations[i];
+        const people = (c && c.participants && c.participants.data) || [];
+        if (!people.some(p => String(p.id) === pid)) continue;
+        const others = people.filter(p => String(p.id) !== pid);
+        if (others.length !== 1) continue;
+        const customer = others[0];
+        checked++;
+
+        const reqId = `${prefix}${String(customer.id)}`;
+        const existing = byReqId.get(reqId);
+        if (existing && !isBlankLeadContactValue(existing.contact) && !isBlankLeadContactValue(existing.email)) {
+          continue; // Already has both contact & email; skip Graph/DB writes
+        }
+
+        const msgs = (c.messages && c.messages.data) || [];
+        const extracted = extractContactFromMessages(msgs, pid, {
+          customerName: customer.name,
+          pageName: page.name
+        });
+        if (!extracted.contact && !extracted.email) continue;
+
+        const beforeContact = existing ? existing.contact : '';
+        const beforeEmail = existing ? existing.email : '';
+        await inboxFindOrEnsureLead(page, customer, c.id, extracted);
+        if (!existing || (isBlankLeadContactValue(beforeContact) && extracted.contact) || (isBlankLeadContactValue(beforeEmail) && extracted.email)) {
+          captured++;
+        }
+      }
+      if (captured > 0) invalidateMemo('leads:');
+      return { pageId: pid, checked, captured };
+    } catch (err) {
+      return { pageId: pid, checked, captured, error: err.message };
+    }
+  })();
+
+  MESSENGER_AUTOCAPTURE_INFLIGHT.set(pid, run);
+  try {
+    return await run;
+  } finally {
+    MESSENGER_AUTOCAPTURE_INFLIGHT.delete(pid);
+  }
+}
+
+async function autoCaptureMessengerContactsBatch(options) {
+  try {
+    const opts = options && typeof options === 'object' ? options : {};
+    const pages = await inboxGetConfiguredPages();
+    const maxPages = Math.max(1, Math.min(20, Number(opts.maxPages) || 10));
+    const slice = pages.slice(0, maxPages);
+    let pagesChecked = 0;
+    let leadsCaptured = 0;
+    for (let i = 0; i < slice.length; i++) {
+      const r = await autoCapturePageConversations_(slice[i], null, null, !!opts.force);
+      if (!r.skippedCooldown) pagesChecked++;
+      leadsCaptured += Number(r.captured) || 0;
+    }
+    return { ok: true, pagesChecked, leadsCaptured };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
 async function getMessengerConversations(token, id, cursor) {
   try {
     const { page } = await inboxGetPageForUser(token, id);
     const cur = String(cursor || '');
     if (cur.length > 2048) throw new Error('Invalid cursor.');
     const cursorParam = cur ? `&after=${encodeURIComponent(cur)}` : '';
-    const fields = 'id,participants,updated_time,snippet,messages.limit(100){from,created_time}';
+    const fields = 'id,participants,updated_time,snippet,messages.limit(50){from,created_time,message}';
     const body = await inboxGraph(page, `${page.id}/conversations?platform=messenger&limit=25&fields=${encodeURIComponent(fields)}${cursorParam}`);
     const prefix = `messenger-import:messenger-${page.id}-`;
     const leadRows = await sbSelectAll(
       'GMerged_Leads',
-      `select=createRequestId,notes&createRequestId=like.${encodeURIComponent(prefix + '%')}`
+      `select=id,createRequestId,contact,email,notes&createRequestId=like.${encodeURIComponent(prefix + '%')}`
     ).catch(() => []);
     const tagsByCustomerId = {};
     leadRows.forEach(r => {
@@ -4936,8 +5034,13 @@ async function getMessengerConversations(token, id, cursor) {
         tagsByCustomerId[req.slice(prefix.length)] = parseLeadTagsFromNotes(r.notes);
       }
     });
+    const rawConversations = body.data || [];
+    // Non-blocking background contact auto-capture on already-fetched messages (zero extra Graph calls)
+    if (!cur && rawConversations.length) {
+      autoCapturePageConversations_(page, rawConversations, leadRows, false).catch(() => {});
+    }
     const now = Date.now();
-    const items = (body.data || [])
+    const items = rawConversations
       .filter(c => {
         const people = (c.participants && c.participants.data) || [];
         return people.some(p => String(p.id) === page.id) && people.filter(p => String(p.id) !== page.id).length === 1;
@@ -5900,6 +6003,7 @@ const HANDLERS = {
   claimMessengerLead,
   updateMessengerLeadContact,
   saveMessengerContactToLeads,
+  autoCaptureMessengerContactsBatch,
   sendMessengerReply,
   sendMessengerAttachment,
   sendMessengerBundle,
@@ -6027,3 +6131,4 @@ module.exports = async function handler(req, res) {
   }
 };
 module.exports.runIncrementalCopySync = runIncrementalCopySync;
+module.exports.autoCaptureMessengerContactsBatch = autoCaptureMessengerContactsBatch;
