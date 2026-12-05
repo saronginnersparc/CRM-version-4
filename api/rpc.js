@@ -104,16 +104,27 @@ const MIRROR_TABLES = {
   Aftersales_Tracker: 'id',
   Lead_Activities: '_sheet_row',
   Admin_Accounts: 'id',
-  Agent_Accounts: 'id'
+  Agent_Accounts: 'id',
+  Agents: 'name',
+  FB_Page_Access: 'page_id',
+  Agent_Calendar_Notes: '_sheet_row',
+  Landing_Page_Leads: 'id',
+  Lead_Transfer_Requests: 'requestId'
 };
 const MIRROR_SYNC_ORDER = [
   ['Admin_Accounts', 'id'],
   ['Agent_Accounts', 'id'],
-  ['GMerged_Leads', 'id'],
+  ['Agents', 'name'],
+  ['FB_Page_Access', 'page_id'],
+  ['Agent_Calendar_Notes', '_sheet_row'],
+  ['Landing_Page_Leads', 'id'],
+  ['Lead_Transfer_Requests', 'requestId'],
   ['Aftersales_Tracker', 'id'],
-  ['Lead_Activities', '_sheet_row']
+  ['Lead_Activities', '_sheet_row'],
+  ['GMerged_Leads', 'id']
 ];
 const MIRROR_SYNC_CHUNK = 250;
+const MIRROR_FORCE_LIMIT = 500;
 const MIRROR_PENDING = { pks: new Map(), filters: new Map() };
 const PENDING_BG_TASKS = [];
 let INCREMENTAL_CRON_SYNC_LOCK = null;
@@ -350,22 +361,27 @@ async function runIncrementalCopySync(options) {
 
       const filter = `&or=(db_updated_at.gte.${encodeURIComponent(sinceIso)},db_created_at.gte.${encodeURIComponent(sinceIso)})`;
       const forceFullRecent = !!(options && options.force);
-      const SMALL_ACCOUNT_TABLES = new Set(['Admin_Accounts', 'Agent_Accounts']);
+      const SMALL_SYNC_TABLES = new Set([
+        'Admin_Accounts', 'Agent_Accounts', 'Agents', 'FB_Page_Access',
+        'Agent_Calendar_Notes', 'Landing_Page_Leads', 'Lead_Transfer_Requests', 'Aftersales_Tracker'
+      ]);
       const tables = [];
       const perTableCounts = {};
 
       for (const [table, pk] of MIRROR_SYNC_ORDER) {
         try {
-          let query;
-          if (SMALL_ACCOUNT_TABLES.has(table)) {
-            // Always sync small account tables (including Agent_Accounts gid=1654474071) so manual Supabase UI edits are never skipped
-            query = `${encodeURIComponent(table)}?select=*&order=${encodeURIComponent(pk)}.asc&limit=${MIRROR_SYNC_CHUNK}`;
+          let rows;
+          if (SMALL_SYNC_TABLES.has(table)) {
+            rows = await sbFetch(`${encodeURIComponent(table)}?select=*&order=${encodeURIComponent(pk)}.asc&limit=${MIRROR_FORCE_LIMIT}`);
           } else if (forceFullRecent) {
-            query = `${encodeURIComponent(table)}?select=*&order=db_updated_at.desc.nullslast,${encodeURIComponent(pk)}.desc&limit=${MIRROR_SYNC_CHUNK}`;
+            try {
+              rows = await sbFetch(`${encodeURIComponent(table)}?select=*&order=db_updated_at.desc.nullslast,${encodeURIComponent(pk)}.desc&limit=${MIRROR_FORCE_LIMIT}`);
+            } catch (sortErr) {
+              rows = await sbFetch(`${encodeURIComponent(table)}?select=*&order=${encodeURIComponent(pk)}.desc&limit=${MIRROR_FORCE_LIMIT}`);
+            }
           } else {
-            query = `${encodeURIComponent(table)}?select=*${filter}&order=${encodeURIComponent(pk)}.asc&limit=${MIRROR_SYNC_CHUNK}`;
+            rows = await sbFetch(`${encodeURIComponent(table)}?select=*${filter}&order=${encodeURIComponent(pk)}.asc&limit=${MIRROR_FORCE_LIMIT}`);
           }
-          const rows = await sbFetch(query);
           const list = Array.isArray(rows) ? rows : [];
           perTableCounts[table] = list.length;
           if (list.length > 0) {
@@ -397,9 +413,10 @@ async function runIncrementalCopySync(options) {
       }
 
       await saveBackupSyncCheckpoint_(runStartedIso, checkpoint._sheet_row);
+      const mode = forceFullRecent ? 'full-snapshot' : 'incremental';
       const summary = {
         ok: true,
-        mode: 'incremental',
+        mode,
         sinceIso,
         lastSyncedAt: runStartedIso,
         synced,
@@ -411,8 +428,8 @@ async function runIncrementalCopySync(options) {
       await logSystemExecution(
         'SYS_CRON_SYNC',
         'SUCCESS',
-        `Synced ${synced} new, ${updated} updated (${skipped} skipped) in ${summary.durationMs}ms`,
-        { synced, updated, skipped, perTableCounts, lastSyncedAt: runStartedIso }
+        `[${mode}] Synced ${synced} new, ${updated} updated (${skipped} skipped) across ${tables.length} table(s) in ${summary.durationMs}ms`,
+        { mode, synced, updated, skipped, perTableCounts, lastSyncedAt: runStartedIso }
       ).catch(() => {});
       return summary;
     } catch (err) {
