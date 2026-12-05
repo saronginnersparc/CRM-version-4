@@ -34,7 +34,8 @@ module.exports = async function handler(req, res) {
     const messengerCapture = typeof rpcHandler.autoCaptureMessengerContactsBatch === 'function'
       ? await rpcHandler.autoCaptureMessengerContactsBatch({ force: true }).catch(e => ({ ok: false, error: e.message }))
       : { ok: false, skipped: true };
-    const copySync = await rpcHandler.runIncrementalCopySync();
+    const forceSync = String((req.query && req.query.force) || '') === '1';
+    const copySync = await rpcHandler.runIncrementalCopySync({ force: forceSync });
     res.status(200).json(Object.assign({}, copySync, { messengerCapture }));
   } catch (err) {
     res.status(500).json({ ok: false, error: String((err && err.message) || err) });

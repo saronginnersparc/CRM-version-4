@@ -23,7 +23,7 @@ Production web CRM hosted on Vercel (`crm-version4.vercel.app`), backed by **Sup
 | Connection / Resource | ID / Tab GID | Access | Used For |
 |---|---|---|---|
 | **Supabase Project** | `vrghumdniniprisqrvan` | Read / Write (no new tables) | Live CRM tables: `GMerged_Leads`, `Aftersales_Tracker`, `Lead_Activities`, `Admin_Accounts`, `Agent_Accounts`, `Agents`, `Agent_Calendar_Notes`, `FB_Page_Access`, `Facebook_Post_Log`, `Landing_Page_Leads`, `Lead_Transfer_Requests` |
-| **Primary Mirror / Bridge Spreadsheet** | `1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc` (`gid=596312028`; `Agent_Accounts`, `Admin_Accounts`, `Lead_Activities`, etc.) | Read / Write (via `_copy_crm_bridge`) | Sole active spreadsheet paired with Supabase: backup mirror & archive, fallback account/PIN lookup, and **zero-egress** data source for `IT` System Monitor (`SYS_CRON_SYNC`, `SYS_MSG_AUTOCAPTURE`, `Last Synced` timestamp) & **1 CRM Entry = 1 Raffle Draw** Top 15 leaderboard |
+| **Primary Mirror / Bridge Spreadsheet** | `1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc` (`gid=596312028` overview; `gid=1654474071` = `Agent_Accounts`; `Admin_Accounts`, `GMerged_Leads`, `Aftersales_Tracker`, `Lead_Activities`) | Read / Write (via `COPY_BRIDGE_WEBAPP_URL` / `BUYER_PORTAL_BRIDGE_URL`) | Sole active spreadsheet paired with Supabase: backup mirror & archive, fallback account/PIN lookup, and **zero-egress** data source for `IT` System Monitor (`SYS_CRON_SYNC`, `SYS_MSG_AUTOCAPTURE`, `Last Synced` timestamp) & **1 CRM Entry = 1 Raffle Draw** Top 15 leaderboard |
 | **All Agents Spreadsheet** | `1iW7QBTdePbT05Id-Dk7scd5vDKe0pO29x7702E7Vtjk` (`All Agents`, `gid=0`) | **STRICTLY READ-ONLY** | Read-only directory feed for `getAllAgents` (`gviz` query) |
 | **Buyer's Portal Spreadsheet** | `1IAVKGT3ZG2mi5dHTyneWPD6iAMerZjJKdGb21qn8Zho` | **STRICTLY READ-ONLY / UNTOUCHED** | Buyer Portal bridge reference (`BUYER_PORTAL_SPREADSHEET_ID`) |
 
@@ -65,7 +65,8 @@ Also **do not add new Supabase tables** without explicit approval.
 ### 15-Minute Incremental Auto-Sync Setup (Copy/Bridge Only)
 1. Open the Apps Script project attached to **`1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc`** (never Main Lead Center or Buyer's Portal).
 2. Add [modules/sync-automation/CopyBridgeAutoSync.js](modules/sync-automation/CopyBridgeAutoSync.js), optionally set `CRON_SECRET` in Script Properties (matching Vercel env), and run `setup15MinCopySyncTrigger()` once to enable the `everyMinutes(15)` schedule.
-3. `vercel.json` includes a daily `0 0 * * *` cron entry for `/api/cron-sync` (compatible with Vercel Hobby; on Vercel Pro you can change it to `*/15 * * * *`). With `CopyBridgeAutoSync.js` enabled, `/api/cron-sync` runs every 15 minutes even when no user has Messenger Inbox open.
+3. `vercel.json` includes a daily `0 0 * * *` cron entry for `/api/cron-sync` (compatible with Vercel Hobby; on Vercel Pro you can change it to `*/15 * * * *`, or point `cron-job.org` / `CopyBridgeAutoSync.js` to `https://crm-version4.vercel.app/api/cron-sync` every 15 minutes).
+4. **Required Vercel Env Vars for Mirror Writes:** Ensure `COPY_BRIDGE_WEBAPP_URL` (or `BUYER_PORTAL_BRIDGE_URL`) is set to the deployed Copy/Bridge Apps Script Web App URL in Vercel Environment Variables (`SYS_CRON_SYNC` logs a clear error in the IT System Monitor if missing). Small account tables (`Admin_Accounts`, `Agent_Accounts` `gid=1654474071`) always sync in full so manual Supabase Table Editor edits are never skipped.
 
 ---
 

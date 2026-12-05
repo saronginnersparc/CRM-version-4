@@ -115,6 +115,7 @@ const MIRROR_SYNC_ORDER = [
 ];
 const MIRROR_SYNC_CHUNK = 250;
 const MIRROR_PENDING = { pks: new Map(), filters: new Map() };
+const PENDING_BG_TASKS = [];
 let INCREMENTAL_CRON_SYNC_LOCK = null;
 
 const COPY_BRIDGE_SPREADSHEET_ID = '1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc';
@@ -333,12 +334,23 @@ async function runIncrementalCopySync(options) {
       }
 
       const filter = `&or=(db_updated_at.gte.${encodeURIComponent(sinceIso)},db_created_at.gte.${encodeURIComponent(sinceIso)})`;
+      const forceFullRecent = !!(options && options.force);
+      const SMALL_ACCOUNT_TABLES = new Set(['Admin_Accounts', 'Agent_Accounts']);
       const tables = [];
       const perTableCounts = {};
 
       for (const [table, pk] of MIRROR_SYNC_ORDER) {
         try {
-          const rows = await sbFetch(`${encodeURIComponent(table)}?select=*${filter}&order=${encodeURIComponent(pk)}.asc&limit=${MIRROR_SYNC_CHUNK}`);
+          let query;
+          if (SMALL_ACCOUNT_TABLES.has(table)) {
+            // Always sync small account tables (including Agent_Accounts gid=1654474071) so manual Supabase UI edits are never skipped
+            query = `${encodeURIComponent(table)}?select=*&order=${encodeURIComponent(pk)}.asc&limit=${MIRROR_SYNC_CHUNK}`;
+          } else if (forceFullRecent) {
+            query = `${encodeURIComponent(table)}?select=*&order=db_updated_at.desc.nullslast,${encodeURIComponent(pk)}.desc&limit=${MIRROR_SYNC_CHUNK}`;
+          } else {
+            query = `${encodeURIComponent(table)}?select=*${filter}&order=${encodeURIComponent(pk)}.asc&limit=${MIRROR_SYNC_CHUNK}`;
+          }
+          const rows = await sbFetch(query);
           const list = Array.isArray(rows) ? rows : [];
           perTableCounts[table] = list.length;
           if (list.length > 0) {
@@ -2277,14 +2289,20 @@ async function getBuyerPortalCaseDataForCRM(userEmail, userRole, clientRef) {
 
 async function callBuyerPortalWebApp(action, payload) {
   const webAppUrl = String(
+    process.env.COPY_BRIDGE_WEBAPP_URL ||
+    process.env.BACKUP_BRIDGE_URL ||
     process.env.BUYER_PORTAL_BRIDGE_URL ||
     process.env.BUYER_PORTAL_WEBAPP_URL ||
     ''
   ).trim();
   if (!webAppUrl) {
-    return { ok: false, error: 'BUYER_PORTAL_BRIDGE_URL (or BUYER_PORTAL_WEBAPP_URL) is not configured in Vercel Environment Variables.' };
+    return { ok: false, error: 'Bridge Web App URL is not configured (set COPY_BRIDGE_WEBAPP_URL or BUYER_PORTAL_BRIDGE_URL in Vercel Env).' };
   }
-  const bridgeSecret = String(process.env.BUYER_PORTAL_BRIDGE_SECRET || '').trim();
+  const bridgeSecret = String(
+    process.env.COPY_BRIDGE_SECRET ||
+    process.env.BUYER_PORTAL_BRIDGE_SECRET ||
+    ''
+  ).trim();
   const bodyObj = Object.assign({ action }, payload || {});
   if (bridgeSecret) bodyObj.bridgeSecret = bridgeSecret;
 
@@ -4970,7 +4988,7 @@ const MESSENGER_AUTOCAPTURE_INFLIGHT = new Map();
 const MESSENGER_AUTOCAPTURE_COOLDOWN_MS = 2 * 60 * 1000;
 
 async function autoCapturePageConversations_(page, preloadedConversations, existingLeadRowsOpt, force) {
-  if (!page || !page.id || !page.token) return { pageId: '', checked: 0, captured: 0 };
+  if (!page || !page.id || !page.accessToken) return { pageId: String((page && page.id) || ''), checked: 0, captured: 0, error: 'Missing Page accessToken' };
   const pid = String(page.id);
   const now = Date.now();
   if (!force && (now - (MESSENGER_AUTOCAPTURE_LAST.get(pid) || 0)) < MESSENGER_AUTOCAPTURE_COOLDOWN_MS) {
@@ -5048,22 +5066,32 @@ async function autoCaptureMessengerContactsBatch(options) {
   try {
     const opts = options && typeof options === 'object' ? options : {};
     const pages = await inboxGetConfiguredPages();
+    const withToken = pages.filter(p => p && p.accessToken);
+    if (!withToken.length) {
+      const msg = 'No Facebook Pages with an accessToken found in FB_Page_Access.';
+      await logSystemExecution('SYS_MSG_AUTOCAPTURE', 'ERROR', msg, { pagesTotal: pages.length }).catch(() => {});
+      return { ok: false, error: msg, pagesChecked: 0, leadsCaptured: 0 };
+    }
     const maxPages = Math.max(1, Math.min(20, Number(opts.maxPages) || 10));
-    const slice = pages.slice(0, maxPages);
+    const slice = withToken.slice(0, maxPages);
     let pagesChecked = 0;
     let leadsCaptured = 0;
+    const errors = [];
     for (let i = 0; i < slice.length; i++) {
       const r = await autoCapturePageConversations_(slice[i], null, null, !!opts.force);
       if (!r.skippedCooldown) pagesChecked++;
       leadsCaptured += Number(r.captured) || 0;
+      if (r.error) errors.push(`${slice[i].name || slice[i].id}: ${r.error}`);
     }
+    const status = errors.length && leadsCaptured === 0 ? 'ERROR' : 'SUCCESS';
+    const summaryMsg = `Scanned ${pagesChecked} Page(s), captured ${leadsCaptured} contact(s)` + (errors.length ? ` | Errors: ${errors.slice(0, 2).join('; ')}` : '');
     await logSystemExecution(
       'SYS_MSG_AUTOCAPTURE',
-      'SUCCESS',
-      `Scanned ${pagesChecked} Page(s), captured ${leadsCaptured} contact(s)`,
-      { pagesChecked, leadsCaptured }
+      status,
+      summaryMsg,
+      { pagesChecked, leadsCaptured, errorCount: errors.length }
     ).catch(() => {});
-    return { ok: true, pagesChecked, leadsCaptured };
+    return { ok: status === 'SUCCESS', pagesChecked, leadsCaptured, errors };
   } catch (e) {
     await logSystemExecution('SYS_MSG_AUTOCAPTURE', 'ERROR', e.message, {}).catch(() => {});
     return { ok: false, error: e.message };
@@ -5093,7 +5121,7 @@ async function getMessengerConversations(token, id, cursor) {
     const rawConversations = body.data || [];
     // Non-blocking background contact auto-capture on already-fetched messages (zero extra Graph calls)
     if (!cur && rawConversations.length) {
-      autoCapturePageConversations_(page, rawConversations, leadRows, false).catch(() => {});
+      PENDING_BG_TASKS.push(autoCapturePageConversations_(page, rawConversations, leadRows, false).catch(() => {}));
     }
     const now = Date.now();
     const items = rawConversations
@@ -6226,7 +6254,7 @@ async function runItManualSync(token) {
   if (s.role !== 'it' && s.role !== 'admin') {
     return { ok: false, error: 'Restricted to IT and Admin accounts.' };
   }
-  const res = await runIncrementalCopySync();
+  const res = await runIncrementalCopySync({ force: true });
   invalidateMemo('mirrorTab:');
   return res;
 }
@@ -6379,13 +6407,16 @@ module.exports = async function handler(req, res) {
     }
     const result = await fn(...args);
     res.status(200).json({ result });
-    // Mirror writes to the Backup Spreadsheet AFTER the response is sent (never blocks the UI).
+    // Mirror writes to the Backup Spreadsheet & background tasks AFTER the response is sent (never blocks the UI).
     const pendingMirror = flushBackupMirror();
-    if (pendingMirror) {
+    const bgTasks = PENDING_BG_TASKS.splice(0, PENDING_BG_TASKS.length);
+    if (pendingMirror) bgTasks.push(pendingMirror);
+    if (bgTasks.length) {
+      const allBg = Promise.allSettled(bgTasks);
       const ctx = globalThis[Symbol.for('@vercel/request-context')];
       const waitUntil = ctx && typeof ctx.get === 'function' && ctx.get() && ctx.get().waitUntil;
-      if (typeof waitUntil === 'function') waitUntil(pendingMirror);
-      else pendingMirror.catch(() => {});
+      if (typeof waitUntil === 'function') waitUntil(allBg);
+      else allBg.catch(() => {});
     }
   } catch (err) {
     const msg = String(err && err.message ? err.message : err);
