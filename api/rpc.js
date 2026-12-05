@@ -1,7 +1,8 @@
 // Plain Node.js Vercel Serverless API for Inner SPARC CRM v4
 // Connects directly to Supabase (vrghumdniniprisqrvan) REST API using Vercel Environment Variables.
-// Copy/Bridge Spreadsheet: 1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc (default tab gid=1925965208; Agent_Accounts/Admin_Accounts tabs).
-// Strictly READ-ONLY on Main Lead Center (1C3sigfsBohetQv8RjgZAuwNutvqK6TQHYieIEy7imjU) & All Agents (1iW7QBTdePbT05Id-Dk7scd5vDKe0pO29x7702E7Vtjk).
+// Primary Mirror/Bridge Spreadsheet: 1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc (gid=596312028; Agent_Accounts, Admin_Accounts, Lead_Activities, etc.).
+// Strictly READ-ONLY on All Agents (1iW7QBTdePbT05Id-Dk7scd5vDKe0pO29x7702E7Vtjk) & Buyer's Portal (1IAVKGT3ZG2mi5dHTyneWPD6iAMerZjJKdGb21qn8Zho).
+// Old Main Lead Center spreadsheet is retired and never accessed.
 // Includes in-flight & short-window duplicate-lead guards for addLeadForSession.
 const crypto = require('crypto');
 
@@ -117,7 +118,7 @@ const MIRROR_PENDING = { pks: new Map(), filters: new Map() };
 let INCREMENTAL_CRON_SYNC_LOCK = null;
 
 const COPY_BRIDGE_SPREADSHEET_ID = '1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc';
-const COPY_BRIDGE_DEFAULT_GID = '1925965208';
+const COPY_BRIDGE_DEFAULT_GID = '596312028';
 
 function backupSheetId() {
   return String(
@@ -357,7 +358,9 @@ async function runIncrementalCopySync(options) {
           tables
         });
         if (!res || !res.ok) {
-          return { ok: false, error: (res && res.error) || 'Incremental Copy/Bridge sync failed.', sinceIso, perTableCounts };
+          const errMsg = (res && res.error) || 'Incremental Copy/Bridge sync failed.';
+          await logSystemExecution('SYS_CRON_SYNC', 'ERROR', errMsg, { perTableCounts }).catch(() => {});
+          return { ok: false, error: errMsg, sinceIso, perTableCounts };
         }
         (res.results || []).forEach(c => {
           synced += Number(c.synced) || 0;
@@ -367,16 +370,27 @@ async function runIncrementalCopySync(options) {
       }
 
       await saveBackupSyncCheckpoint_(runStartedIso, checkpoint._sheet_row);
-      return {
+      const summary = {
         ok: true,
         mode: 'incremental',
         sinceIso,
+        lastSyncedAt: runStartedIso,
         synced,
         updated,
         skipped,
         perTableCounts,
         durationMs: Date.now() - startedAt
       };
+      await logSystemExecution(
+        'SYS_CRON_SYNC',
+        'SUCCESS',
+        `Synced ${synced} new, ${updated} updated (${skipped} skipped) in ${summary.durationMs}ms`,
+        { synced, updated, skipped, perTableCounts, lastSyncedAt: runStartedIso }
+      ).catch(() => {});
+      return summary;
+    } catch (err) {
+      await logSystemExecution('SYS_CRON_SYNC', 'ERROR', String((err && err.message) || err), {}).catch(() => {});
+      throw err;
     } finally {
       INCREMENTAL_CRON_SYNC_LOCK = null;
     }
@@ -565,18 +579,21 @@ async function loginWithPin(identifier, pin) {
     const email = String(match.email || '').trim();
     const name = String(match.name || '').trim();
     const phone = String(match.phone || '').trim();
+    const resolvedRole = (table === 'Admin_Accounts' && String(match.role || '').trim().toUpperCase() === 'IT')
+      ? 'IT'
+      : role;
 
     // If authenticated via Copy/Bridge sheet, sync into Supabase in the background
     if (source === 'sheet') {
       const syncRow = {
         _sheet_row: Date.now(),
-        id: match.id || ((role === 'Admin' ? 'AD' : 'AG') + Date.now()),
+        id: match.id || ((resolvedRole === 'Agent' ? 'AG' : 'AD') + Date.now()),
         name,
         email,
         username: String(match.username || '').trim(),
         phone,
         pin: pinStr,
-        role,
+        role: resolvedRole,
         status: 'active',
         createdAt: match.createdAt || new Date().toISOString().split('T')[0]
       };
@@ -588,8 +605,8 @@ async function loginWithPin(identifier, pin) {
       email: email || name,
       name,
       phone,
-      role,
-      calendarToken: signSession(email || name, role)
+      role: resolvedRole,
+      calendarToken: signSession(email || name, resolvedRole)
     };
   }
 
@@ -1088,19 +1105,47 @@ async function getLeadActivities(userEmail, leadId) {
 
 async function addLeadActivity(userEmail, leadId, type, description) {
   if (!description || !String(description).trim()) return { ok: false, error: 'Description is required.' };
-  const id = 'ACT-' + Date.now();
+  const id = 'ACT-' + Date.now() + '-' + Math.floor(Math.random() * 1000);
   const createdAt = new Date().toISOString();
+  const actor = String(userEmail || '').trim();
+  let agentDisplay = '';
+  if (actor && actor.toUpperCase() !== 'SYSTEM') {
+    agentDisplay = await getAgentDisplayNameByEmail(actor).catch(() => '');
+  }
   const row = {
     _sheet_row: Date.now(),
     id,
     leadId: String(leadId || ''),
     type: String(type || 'Note'),
     description: String(description).trim(),
-    author: String(userEmail || ''),
+    agent: agentDisplay || actor,
+    author: actor,
     createdAt
   };
   await sbFetch('Lead_Activities', { method: 'POST', body: [row] });
   return { ok: true, id };
+}
+
+async function logSystemExecution(jobId, status, message, counts) {
+  const nowIso = new Date().toISOString();
+  const payload = {
+    status: String(status || 'INFO').toUpperCase(),
+    message: String(message || ''),
+    counts: counts && typeof counts === 'object' ? counts : {},
+    timestamp: nowIso
+  };
+  const row = {
+    _sheet_row: Date.now(),
+    id: 'SYS-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+    leadId: String(jobId || 'SYS_JOB'),
+    type: 'System',
+    description: JSON.stringify(payload),
+    agent: 'SYSTEM',
+    author: 'SYSTEM',
+    createdAt: nowIso
+  };
+  await sbFetch('Lead_Activities', { method: 'POST', body: [row] });
+  return { ok: true, timestamp: nowIso };
 }
 
 function isClosedStage(stage) {
@@ -1386,6 +1431,10 @@ async function updateLead(userEmail, id, data) {
   const savedLead = Array.isArray(updatedRows) && updatedRows[0]
     ? normalizeLeadFromDb(updatedRows[0])
     : normalizeLeadFromDb(Object.assign({ id: leadId }, data || {}));
+  if (userEmail) {
+    const desc = patch.stage ? `Lead updated (Stage: ${patch.stage})` : 'Lead details updated';
+    addLeadActivity(userEmail, leadId, 'Update', desc).catch(() => {});
+  }
 
   if (isClosedStage(patch.stage)) {
     // Fast exact-ID check & insert in Aftersales_Tracker (limit=1, no full-table scan)
@@ -5008,8 +5057,15 @@ async function autoCaptureMessengerContactsBatch(options) {
       if (!r.skippedCooldown) pagesChecked++;
       leadsCaptured += Number(r.captured) || 0;
     }
+    await logSystemExecution(
+      'SYS_MSG_AUTOCAPTURE',
+      'SUCCESS',
+      `Scanned ${pagesChecked} Page(s), captured ${leadsCaptured} contact(s)`,
+      { pagesChecked, leadsCaptured }
+    ).catch(() => {});
     return { ok: true, pagesChecked, leadsCaptured };
   } catch (e) {
+    await logSystemExecution('SYS_MSG_AUTOCAPTURE', 'ERROR', e.message, {}).catch(() => {});
     return { ok: false, error: e.message };
   }
 }
@@ -5978,6 +6034,213 @@ async function updateSupportReportStatus(adminEmail, id, status, adminNotes) {
   }
 }
 
+async function readMirrorSheetTab(sheetName, ttlMs) {
+  return memoRead(`mirrorTab:${sheetName}`, ttlMs || 30000, async () => {
+    const sheetId = backupSheetId();
+    const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=out:json&headers=1&sheet=${encodeURIComponent(sheetName)}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`Mirror sheet ${sheetName} read failed (${res.status})`);
+    const text = await res.text();
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start < 0 || end < 0) throw new Error(`Unexpected response from Mirror sheet ${sheetName}.`);
+    const json = JSON.parse(text.slice(start, end + 1));
+    if (json.status !== 'ok' || !json.table) throw new Error(`Mirror sheet ${sheetName} query failed.`);
+
+    const cols = (json.table.cols || []).map(c => String(c.label || c.id || '').trim());
+    const rows = (json.table.rows || []).map(r => {
+      const obj = {};
+      cols.forEach((colName, idx) => {
+        if (!colName) return;
+        const c = r.c && r.c[idx];
+        obj[colName] = (!c || c.v === undefined || c.v === null)
+          ? ''
+          : String(c.f !== undefined && c.f !== null ? c.f : c.v).trim();
+      });
+      return obj;
+    });
+    return rows;
+  });
+}
+
+function getManilaDateBounds_(period) {
+  const p = String(period || 'all').trim().toLowerCase();
+  if (p === 'all') return 0;
+  const manilaOffsetMs = 8 * 3600 * 1000;
+  const nowManila = new Date(Date.now() + manilaOffsetMs);
+  const y = nowManila.getUTCFullYear();
+  const m = nowManila.getUTCMonth();
+  const d = nowManila.getUTCDate();
+  if (p === 'today') {
+    return Date.UTC(y, m, d) - manilaOffsetMs;
+  }
+  if (p === 'week') {
+    const dow = nowManila.getUTCDay(); // 0=Sun..6=Sat
+    return Date.UTC(y, m, d - dow) - manilaOffsetMs;
+  }
+  if (p === 'month') {
+    return Date.UTC(y, m, 1) - manilaOffsetMs;
+  }
+  return 0;
+}
+
+async function getItSystemAndRaffleReport(paramsOrToken, periodOpt, forceRefreshOpt) {
+  try {
+    const isObj = paramsOrToken && typeof paramsOrToken === 'object';
+    const token = isObj ? paramsOrToken.token : paramsOrToken;
+    const period = isObj ? (paramsOrToken.period || 'all') : (periodOpt || 'all');
+    const forceRefresh = isObj ? !!paramsOrToken.forceRefresh : !!forceRefreshOpt;
+
+    const s = verifySession(token);
+    if (s.role !== 'it' && s.role !== 'admin') {
+      return { ok: false, error: 'Restricted to IT and Admin accounts.' };
+    }
+    if (forceRefresh) invalidateMemo('mirrorTab:');
+
+    // ZERO Supabase egress: read exclusively from Primary Mirror Spreadsheet (1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc)
+    const [rawActivities, rawAgents] = await Promise.all([
+      readMirrorSheetTab('Lead_Activities', 30000),
+      readMirrorSheetTab('Agent_Accounts', 60000).catch(() => [])
+    ]);
+
+    const emailToAgentName = new Map();
+    const nameLowerToAgent = new Map();
+    (rawAgents || []).forEach(a => {
+      const em = String(a.email || '').trim().toLowerCase();
+      const nm = String(a.name || '').trim();
+      if (em && nm) emailToAgentName.set(em, { name: nm, email: em });
+      if (nm) nameLowerToAgent.set(nm.toLowerCase(), { name: nm, email: em });
+    });
+
+    const jobLogs = [];
+    const latestJob = { SYS_CRON_SYNC: null, SYS_MSG_AUTOCAPTURE: null };
+    let lastSyncedAt = '';
+    const cutoffMs = getManilaDateBounds_(period);
+    const activityFeed = [];
+    const raffleByKey = new Map();
+
+    // Sort newest first by createdAt / _sheet_row
+    const sorted = (rawActivities || []).slice().sort((a, b) => {
+      const ta = Date.parse(a.createdAt || '') || Number(a._sheet_row || 0) || 0;
+      const tb = Date.parse(b.createdAt || '') || Number(b._sheet_row || 0) || 0;
+      return tb - ta;
+    });
+
+    sorted.forEach(r => {
+      const leadId = String(r.leadId || '').trim();
+      const type = String(r.type || '').trim();
+      const desc = String(r.description || '').trim();
+      const createdAt = String(r.createdAt || '').trim();
+      const author = String(r.author || '').trim();
+      const agentCol = String(r.agent || '').trim();
+      const ts = Date.parse(createdAt) || 0;
+
+      if (leadId === 'SYS_CRON_SYNC' || leadId === 'SYS_MSG_AUTOCAPTURE' || type.toLowerCase() === 'system') {
+        let parsed = null;
+        try { parsed = JSON.parse(desc); } catch (ignore) {}
+        const jobEntry = {
+          jobId: leadId || 'SYS_JOB',
+          status: (parsed && parsed.status) || 'INFO',
+          message: (parsed && parsed.message) || desc,
+          counts: (parsed && parsed.counts) || {},
+          timestamp: (parsed && parsed.timestamp) || createdAt
+        };
+        if (jobLogs.length < 40) jobLogs.push(jobEntry);
+        if ((leadId === 'SYS_CRON_SYNC' || leadId === 'SYS_MSG_AUTOCAPTURE') && !latestJob[leadId]) {
+          latestJob[leadId] = jobEntry;
+        }
+        if (leadId === 'SYS_CRON_SYNC' && jobEntry.status === 'SUCCESS' && !lastSyncedAt) {
+          lastSyncedAt = (jobEntry.counts && jobEntry.counts.lastSyncedAt) || jobEntry.timestamp || createdAt;
+        }
+        return;
+      }
+
+      if (leadId === 'PIN_RESET' || author.toUpperCase() === 'SYSTEM' || agentCol.toUpperCase() === 'SYSTEM') return;
+      if (cutoffMs > 0 && ts > 0 && ts < cutoffMs) return;
+
+      const rawActor = agentCol || author;
+      if (!rawActor) return;
+      const lowerActor = rawActor.toLowerCase();
+      const matched = emailToAgentName.get(lowerActor) || nameLowerToAgent.get(lowerActor);
+      const displayName = matched ? matched.name : rawActor;
+      const displayEmail = matched ? matched.email : (author.includes('@') ? author.toLowerCase() : '');
+      const key = (displayEmail || displayName).toLowerCase();
+
+      if (activityFeed.length < 150) {
+        activityFeed.push({
+          id: String(r.id || ''),
+          leadId,
+          type: type || 'Note',
+          description: desc,
+          agentName: displayName,
+          agentEmail: displayEmail,
+          createdAt
+        });
+      }
+
+      if (!raffleByKey.has(key)) {
+        raffleByKey.set(key, {
+          name: displayName,
+          email: displayEmail,
+          tickets: 0,
+          breakdown: { created: 0, updated: 0, messenger: 0, notes: 0 }
+        });
+      }
+      const rec = raffleByKey.get(key);
+      rec.tickets += 1;
+      const dl = desc.toLowerCase();
+      if (dl.includes('lead created')) rec.breakdown.created += 1;
+      else if (type.toLowerCase() === 'update' || dl.includes('updated')) rec.breakdown.updated += 1;
+      else if (dl.includes('messenger')) rec.breakdown.messenger += 1;
+      else rec.breakdown.notes += 1;
+    });
+
+    if (!lastSyncedAt && sorted.length) {
+      lastSyncedAt = String(sorted[0].createdAt || '');
+    }
+
+    const allAgentsRaffle = Array.from(raffleByKey.values())
+      .sort((a, b) => b.tickets - a.tickets || a.name.localeCompare(b.name))
+      .map((a, idx) => Object.assign({ rank: idx + 1 }, a));
+
+    return {
+      ok: true,
+      source: 'Mirror Spreadsheet (Zero Supabase Egress)',
+      mirrorSheetUrl: `https://docs.google.com/spreadsheets/d/${backupSheetId()}/edit?gid=${COPY_BRIDGE_DEFAULT_GID}#gid=${COPY_BRIDGE_DEFAULT_GID}`,
+      period,
+      lastSyncedAt,
+      jobs: latestJob,
+      jobLogs,
+      top15: allAgentsRaffle.slice(0, 15),
+      allAgentsRaffle,
+      totalRaffleTickets: allAgentsRaffle.reduce((sum, a) => sum + a.tickets, 0),
+      activityFeed
+    };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function runItManualSync(token) {
+  const s = verifySession(token);
+  if (s.role !== 'it' && s.role !== 'admin') {
+    return { ok: false, error: 'Restricted to IT and Admin accounts.' };
+  }
+  const res = await runIncrementalCopySync();
+  invalidateMemo('mirrorTab:');
+  return res;
+}
+
+async function runItManualAutoCapture(token) {
+  const s = verifySession(token);
+  if (s.role !== 'it' && s.role !== 'admin') {
+    return { ok: false, error: 'Restricted to IT and Admin accounts.' };
+  }
+  const res = await autoCaptureMessengerContactsBatch({ force: true });
+  invalidateMemo('mirrorTab:');
+  return res;
+}
+
 const HANDLERS = {
   getSupportReportCatalog,
   submitProblemReport,
@@ -6092,7 +6355,10 @@ const HANDLERS = {
   searchArchivedRecords,
   getBulkPageAccessMatrix,
   saveBulkPageAccessMatrix,
-  saveAgentPageAccess
+  saveAgentPageAccess,
+  getItSystemAndRaffleReport,
+  runItManualSync,
+  runItManualAutoCapture
 };
 
 module.exports = async function handler(req, res) {

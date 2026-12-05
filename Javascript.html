@@ -227,12 +227,26 @@
       navItem.classList.add('active');
       targetPage.classList.add('active');
       loadPage(saved.page);
+    } else if (isItRole()) {
+      showItDefaultPage_();
     } else {
       loadDashboard();
     }
   }
   function isAdmin() {
     return !!(CURRENT_USER && String((CURRENT_USER && CURRENT_USER.role) || '').toLowerCase() === 'admin');
+  }
+  function isItRole() {
+    return !!(CURRENT_USER && String((CURRENT_USER && CURRENT_USER.role) || '').toLowerCase() === 'it');
+  }
+  function showItDefaultPage_() {
+    document.querySelectorAll('.nav-item').forEach(function (i) { i.classList.remove('active'); });
+    document.querySelectorAll('.page').forEach(function (p) { p.classList.remove('active'); });
+    var nav = document.getElementById('nav-it-monitor');
+    var pg = document.getElementById('page-it-monitor');
+    if (nav) nav.classList.add('active');
+    if (pg) pg.classList.add('active');
+    loadPage('it-monitor');
   }
 
   /* ===================== APP LIFECYCLE ===================== */
@@ -313,6 +327,14 @@
     if (typeof crmPhotoLoad === 'function') crmPhotoLoad();
     crmToggleNavigation(false);
 
+    var itRole = isItRole();
+    var wsLabel = document.querySelector('.crm-workspace-label');
+    if (wsLabel) wsLabel.style.display = itRole ? 'none' : 'block';
+    ['dashboard', 'leads', 'aftersales', 'post', 'inbox', 'reports'].forEach(function (pg) {
+      var el = document.querySelector('.nav-item[data-page="' + pg + '"]');
+      if (el) el.style.display = itRole ? 'none' : 'flex';
+    });
+
     var navAdmin = document.getElementById('nav-admin');
     if (navAdmin) navAdmin.style.display = isAdmin() ? 'flex' : 'none';
 
@@ -322,7 +344,7 @@
     var navCalendar = document.getElementById('nav-calendar');
     if (navCalendar) {
       navCalendar.style.display =
-        ['agent','admin'].indexOf(String((CURRENT_USER && CURRENT_USER.role) || '').toLowerCase()) !== -1
+        (!itRole && ['agent','admin'].indexOf(String((CURRENT_USER && CURRENT_USER.role) || '').toLowerCase()) !== -1)
           ? 'flex'
           : 'none';
     }
@@ -335,7 +357,7 @@
 
     var navEmails = document.getElementById('nav-emails');
     if (navEmails) navEmails.style.display =
-      (isAdmin() || String((CURRENT_USER && CURRENT_USER.role) || '').toLowerCase() === 'agent') ? 'flex' : 'none';
+      (!itRole && (isAdmin() || String((CURRENT_USER && CURRENT_USER.role) || '').toLowerCase() === 'agent')) ? 'flex' : 'none';
     if (navEmails && navEmails.style.display === 'flex' && typeof emLoad === 'function') setTimeout(emLoad, 2500);
 
     var navTechReports = document.getElementById('nav-tech-reports');
@@ -344,6 +366,24 @@
 
     var adminOnlyLabel = document.getElementById('admin-only-label');
     if (adminOnlyLabel) adminOnlyLabel.style.display = isAdmin() ? 'block' : 'none';
+
+    var itOnlyLabel = document.getElementById('it-only-label');
+    if (itOnlyLabel) itOnlyLabel.style.display = (itRole || isAdmin()) ? 'block' : 'none';
+    var navItMonitor = document.getElementById('nav-it-monitor');
+    if (navItMonitor) navItMonitor.style.display = (itRole || isAdmin()) ? 'flex' : 'none';
+    var navItRaffle = document.getElementById('nav-it-raffle');
+    if (navItRaffle) navItRaffle.style.display = (itRole || isAdmin()) ? 'flex' : 'none';
+
+    if (itRole) {
+      var savedIt = null;
+      try { savedIt = JSON.parse(localStorage.getItem('innersparc_page') || 'null'); } catch (e) {}
+      if (savedIt && (savedIt.page === 'it-monitor' || savedIt.page === 'it-raffle')) {
+        restoreLastPage_();
+      } else {
+        showItDefaultPage_();
+      }
+      return;
+    }
 
     updateDashboardGreeting();
     setupInputTrappings_();
@@ -1023,6 +1063,142 @@
     if (page === 'reports') loadReportsPage();
     if (page === 'tech-reports' && typeof loadTechReportsPage === 'function') loadTechReportsPage();
     if (page === 'database-storage' && typeof loadDatabaseStoragePage === 'function') loadDatabaseStoragePage();
+    if (page === 'it-monitor' || page === 'it-raffle') loadItMonitorAndRaffle(false);
+  }
+
+  var IT_REPORT_CACHE_ = null;
+  function formatItDateTime_(iso) {
+    if (!iso) return 'Not synced yet';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso);
+    return d.toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Manila' });
+  }
+  function escIt_(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function loadItMonitorAndRaffle(forceRefresh) {
+    if (!CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    var periodEl = document.getElementById('it-raffle-period');
+    var period = periodEl ? periodEl.value : 'month';
+    google.script.run
+      .withSuccessHandler(function (res) {
+        if (!res || !res.ok) {
+          showToast((res && res.error) || 'Could not load IT report.', true);
+          return;
+        }
+        IT_REPORT_CACHE_ = res;
+        renderItMonitorAndRaffle_(res);
+      })
+      .withFailureHandler(onError)
+      .getItSystemAndRaffleReport({ token: CURRENT_USER.calendarToken, period: period, forceRefresh: !!forceRefresh });
+  }
+  function renderItMonitorAndRaffle_(res) {
+    var syncedLabel = 'Last Synced: ' + formatItDateTime_(res.lastSyncedAt);
+    setText('it-last-synced-text', syncedLabel);
+    setText('it-raffle-last-synced', syncedLabel);
+    setText('it-raffle-total-tickets', 'Total Raffle Tickets: ' + (res.totalRaffleTickets || 0));
+
+    var syncJob = res.jobs && res.jobs.SYS_CRON_SYNC;
+    setText('it-job-sync-status', syncJob ? syncJob.status : 'NO RUNS YET');
+    setText('it-job-sync-meta', syncJob ? (formatItDateTime_(syncJob.timestamp) + ' — ' + syncJob.message) : 'Waiting for first 15-min sync run.');
+
+    var capJob = res.jobs && res.jobs.SYS_MSG_AUTOCAPTURE;
+    setText('it-job-cap-status', capJob ? capJob.status : 'NO RUNS YET');
+    setText('it-job-cap-meta', capJob ? (formatItDateTime_(capJob.timestamp) + ' — ' + capJob.message) : 'Waiting for Messenger auto-capture run.');
+
+    var logsBody = document.getElementById('it-job-logs-body');
+    if (logsBody) {
+      var logs = res.jobLogs || [];
+      logsBody.innerHTML = logs.length
+        ? logs.map(function (l) {
+            var color = l.status === 'ERROR' ? '#dc2626' : (l.status === 'SUCCESS' ? '#059669' : '#475569');
+            return '<tr><td>' + escIt_(formatItDateTime_(l.timestamp)) + '</td><td><strong>' + escIt_(l.jobId) + '</strong></td><td><span style="font-weight:700;color:' + color + ';">' + escIt_(l.status) + '</span></td><td>' + escIt_(l.message) + '</td></tr>';
+          }).join('')
+        : '<tr><td colspan="4" style="text-align:center;color:#64748b;padding:20px;">No background job logs recorded yet.</td></tr>';
+    }
+
+    var topBody = document.getElementById('it-raffle-top15-body');
+    if (topBody) {
+      var top15 = res.top15 || [];
+      topBody.innerHTML = top15.length
+        ? top15.map(function (a) {
+            var badgeBg = a.rank === 1 ? '#fef3c7' : (a.rank === 2 ? '#e2e8f0' : (a.rank === 3 ? '#ffedd5' : '#f1f5f9'));
+            var bd = a.breakdown || {};
+            return '<tr>' +
+              '<td><span style="display:inline-block;padding:2px 8px;border-radius:999px;font-weight:700;background:' + badgeBg + ';">#' + a.rank + '</span></td>' +
+              '<td><strong>' + escIt_(a.name) + '</strong>' + (a.email ? '<br><small style="color:#64748b;">' + escIt_(a.email) + '</small>' : '') + '</td>' +
+              '<td><strong style="font-size:15px;color:#1a237e;">' + a.tickets + '</strong></td>' +
+              '<td>' + (bd.created || 0) + '</td>' +
+              '<td>' + (bd.updated || 0) + '</td>' +
+              '<td>' + (bd.messenger || 0) + '</td>' +
+              '<td>' + (bd.notes || 0) + '</td>' +
+            '</tr>';
+          }).join('')
+        : '<tr><td colspan="7" style="text-align:center;color:#64748b;padding:20px;">No agent CRM entries found for this period.</td></tr>';
+    }
+
+    var feedBody = document.getElementById('it-activity-feed-body');
+    if (feedBody) {
+      var feed = res.activityFeed || [];
+      feedBody.innerHTML = feed.length
+        ? feed.map(function (f) {
+            return '<tr><td>' + escIt_(formatItDateTime_(f.createdAt)) + '</td><td><strong>' + escIt_(f.agentName) + '</strong></td><td>' + escIt_(f.type) + '</td><td>' + escIt_(f.leadId) + '</td><td>' + escIt_(f.description) + '</td></tr>';
+          }).join('')
+        : '<tr><td colspan="5" style="text-align:center;color:#64748b;padding:20px;">No agent activity found for this period.</td></tr>';
+    }
+  }
+  function triggerItManualSync() {
+    var btn = document.getElementById('it-btn-sync');
+    if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
+    google.script.run.withSuccessHandler(function (r) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Run Sync Now'; }
+      if (!r || !r.ok) { showToast((r && r.error) || 'Sync failed.', true); return; }
+      showToast('Sync complete (' + (r.synced || 0) + ' new, ' + (r.updated || 0) + ' updated).');
+      loadItMonitorAndRaffle(true);
+    }).withFailureHandler(function (err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Run Sync Now'; }
+      onError(err);
+    }).runItManualSync(CURRENT_USER.calendarToken);
+  }
+  function triggerItManualCapture() {
+    var btn = document.getElementById('it-btn-capture');
+    if (btn) { btn.disabled = true; btn.textContent = 'Scanning…'; }
+    google.script.run.withSuccessHandler(function (r) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Run Auto-Capture Now'; }
+      if (!r || !r.ok) { showToast((r && r.error) || 'Auto-capture failed.', true); return; }
+      showToast('Auto-capture complete (' + (r.leadsCaptured || 0) + ' captured).');
+      loadItMonitorAndRaffle(true);
+    }).withFailureHandler(function (err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Run Auto-Capture Now'; }
+      onError(err);
+    }).runItManualAutoCapture(CURRENT_USER.calendarToken);
+  }
+  function exportItRaffleCsv() {
+    var rows = (IT_REPORT_CACHE_ && IT_REPORT_CACHE_.allAgentsRaffle) || [];
+    if (!rows.length) { showToast('No raffle data to export.', true); return; }
+    var lines = ['Rank,Agent Name,Email,Raffle Tickets,Leads Created,Leads Updated,Messenger Captures,Notes/Other'];
+    rows.forEach(function (a) {
+      var bd = a.breakdown || {};
+      lines.push([
+        a.rank,
+        '"' + String(a.name || '').replace(/"/g, '""') + '"',
+        '"' + String(a.email || '').replace(/"/g, '""') + '"',
+        a.tickets,
+        bd.created || 0,
+        bd.updated || 0,
+        bd.messenger || 0,
+        bd.notes || 0
+      ].join(','));
+    });
+    var blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = 'innersparc-raffle-leaderboard-' + ((IT_REPORT_CACHE_ && IT_REPORT_CACHE_.period) || 'all') + '.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
   }
 
   function showToast(msg, isError) {
