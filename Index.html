@@ -2,9 +2,10 @@
     Index.html
     Main CRM application shell, sidebar navigation (including
     Install Inner SPARC App button), page containers, smart
-    PWA install modal (iOS/Android/Messenger detection, Go to
-    Chrome intent, & stale-flag cleanup on beforeinstallprompt),
-    and top-center "Update Now" SW update banner.
+    PWA install modal (iOS/Android/Messenger detection, 10-min
+    iOS Safari TTL + visibilitychange/pageshow re-check, Go to
+    Chrome intent, & stale-flag cleanup), and top-center
+    "Update Now" SW update banner.
 ========================================================= -->
 <!DOCTYPE html>
 <html>
@@ -1385,7 +1386,9 @@
   (function () {
     var DISMISS_KEY = 'isparc_pwa_dismissed_until';
     var INSTALLED_KEY = 'inner_sparc_pwa_installed';
+    var IOS_ADDED_KEY = 'isparc_ios_added_until';
     var SNOOZE_MS = 24 * 3600 * 1000; // 24 hours when user clicks Not now
+    var IOS_ADDED_TTL_MS = 10 * 60 * 1000; // 10-min TTL on iOS Safari (no OS uninstall API)
     var deferredPrompt = null;
 
     function isStandalone() {
@@ -1399,16 +1402,28 @@
       );
     }
     function isMarkedInstalled() {
+      if (isIos()) return false; // iOS Safari has no uninstall API; never permanently suppress
       try { return localStorage.getItem(INSTALLED_KEY) === '1'; } catch (e) { return false; }
     }
+    function isIosAddedSnoozed() {
+      if (!isIos()) return false;
+      try { return Number(localStorage.getItem(IOS_ADDED_KEY) || 0) > Date.now(); } catch (e) { return false; }
+    }
     function markInstalled() {
-      try { localStorage.setItem(INSTALLED_KEY, '1'); } catch (e) {}
+      if (isIos()) {
+        try { localStorage.setItem(IOS_ADDED_KEY, String(Date.now() + IOS_ADDED_TTL_MS)); } catch (e) {}
+      } else {
+        try { localStorage.setItem(INSTALLED_KEY, '1'); } catch (e) {}
+      }
       var banner = document.getElementById('pwa-install-banner');
       if (banner) banner.classList.remove('show');
       updateSidebarInstallButton();
     }
     function clearInstalledFlag() {
-      try { localStorage.removeItem(INSTALLED_KEY); } catch (e) {}
+      try {
+        localStorage.removeItem(INSTALLED_KEY);
+        localStorage.removeItem(IOS_ADDED_KEY);
+      } catch (e) {}
     }
     function isSnoozed() {
       try { return Number(localStorage.getItem(DISMISS_KEY) || 0) > Date.now(); } catch (e) { return false; }
@@ -1492,8 +1507,8 @@
 
     function showPwaModal(hasNativePrompt, forceShow) {
       if (isStandalone()) return;
-      if (isMarkedInstalled() && !deferredPrompt) return;
-      if (!forceShow && isSnoozed()) return;
+      if (!isIos() && isMarkedInstalled() && !deferredPrompt) return;
+      if (!forceShow && (isSnoozed() || isIosAddedSnoozed())) return;
       var banner = document.getElementById('pwa-install-banner');
       var btn = document.getElementById('pwa-install-btn');
       var steps = document.getElementById('pwa-ios-steps');
@@ -1519,7 +1534,14 @@
       } else if (steps) {
         if (btn) btn.textContent = 'Install App';
         if (isIos()) {
-          steps.innerHTML = '1. Tap the <strong>Share</strong> button (<strong>&#9099;</strong>)<br>2. Scroll down or tap <strong>More</strong>, then tap <strong>Add to Home Screen</strong><br>3. Tap <strong>Add</strong>';
+          steps.innerHTML =
+            '1. Tap the <strong>Share</strong> button (<strong>&#9099;</strong>)<br>' +
+            '2. Scroll down or tap <strong>More</strong>, then tap <strong>Add to Home Screen</strong><br>' +
+            '3. Tap <strong>Add</strong>' +
+            '<div style="margin-top:8px;padding-top:8px;border-top:1px dashed #cbd5e1;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+              '<span style="color:#64748b;font-size:11.5px;">Icon removed?</span>' +
+              '<button type="button" onclick="resetIosPwaPrompt()" style="border:0;background:none;color:#1a237e;font-weight:700;font-size:11.5px;cursor:pointer;padding:0;text-decoration:underline;">Show Add to Home Screen steps</button>' +
+            '</div>';
         } else if (isAndroid()) {
           steps.innerHTML = '1. Tap Chrome menu (<strong>&#8942;</strong>) at the top right<br>2. Tap <strong>Add to Home screen</strong> or <strong>Install app</strong>';
         } else {
@@ -1530,10 +1552,31 @@
       banner.classList.add('show');
     }
 
+    window.resetIosPwaPrompt = function () {
+      try {
+        localStorage.removeItem(DISMISS_KEY);
+        localStorage.removeItem(IOS_ADDED_KEY);
+        localStorage.removeItem(INSTALLED_KEY);
+      } catch (e) {}
+      updateSidebarInstallButton();
+      showPwaModal(false, true);
+      var steps = document.getElementById('pwa-ios-steps');
+      if (steps) {
+        steps.style.display = '';
+        steps.classList.remove('pwa-steps-highlight');
+        void steps.offsetWidth;
+        steps.classList.add('pwa-steps-highlight');
+      }
+    };
+
     window.dismissPwaInstallBanner = function () {
       var el = document.getElementById('pwa-install-banner');
       if (el) el.classList.remove('show');
-      try { localStorage.setItem(DISMISS_KEY, String(Date.now() + SNOOZE_MS)); } catch (e) {}
+      if (isIos()) {
+        try { localStorage.setItem(IOS_ADDED_KEY, String(Date.now() + IOS_ADDED_TTL_MS)); } catch (e) {}
+      } else {
+        try { localStorage.setItem(DISMISS_KEY, String(Date.now() + SNOOZE_MS)); } catch (e) {}
+      }
     };
 
     window.triggerPwaInstall = function () {
@@ -1566,6 +1609,9 @@
         }
         return;
       }
+      if (isIos()) {
+        try { localStorage.setItem(IOS_ADDED_KEY, String(Date.now() + IOS_ADDED_TTL_MS)); } catch (e) {}
+      }
       var steps = document.getElementById('pwa-ios-steps');
       if (steps) {
         steps.style.display = '';
@@ -1580,13 +1626,29 @@
 
     window.openPwaInstallFromSidebar = function () {
       if (isStandalone()) return;
-      if (isMarkedInstalled() && !deferredPrompt) return;
+      if (!isIos() && isMarkedInstalled() && !deferredPrompt) return;
       if (deferredPrompt) {
         triggerPwaInstall();
       } else {
         showPwaModal(false, true);
       }
     };
+
+    function recheckPwaOnReturn() {
+      updateSidebarInstallButton();
+      if (isStandalone() || !isMobileBrowser()) return;
+      if (isIos() && !isSnoozed() && !isIosAddedSnoozed()) {
+        var banner = document.getElementById('pwa-install-banner');
+        if (banner && !banner.classList.contains('show')) {
+          showPwaModal(false, false);
+        }
+      }
+    }
+
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') recheckPwaOnReturn();
+    });
+    window.addEventListener('pageshow', recheckPwaOnReturn);
 
     updateSidebarInstallButton();
     if (isStandalone()) return;
