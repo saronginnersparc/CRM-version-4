@@ -15,7 +15,7 @@
   <meta name="theme-color" content="#1a237e">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="Inner SPARC">
+  <meta name="apple-mobile-web-app-title" content="Lead Center">
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
   <link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png">
   <script>
@@ -1268,6 +1268,121 @@
   </dialog>
 
   <?!= include('Javascript'); ?>
+
+  <!-- Mobile PWA Install Pop-up -->
+  <style>
+    #pwa-install-banner {
+      position: fixed; left: 12px; right: 12px; bottom: 14px; z-index: 950;
+      max-width: 440px; margin: 0 auto;
+      background: #ffffff; color: #1e293b;
+      border: 1px solid #dbe2f0; border-radius: 16px;
+      box-shadow: 0 12px 32px rgba(26, 35, 126, 0.18);
+      padding: 14px 16px; display: none;
+      font-family: inherit;
+    }
+    #pwa-install-banner.show { display: block; animation: pwaSlideUp .25s ease-out; }
+    @keyframes pwaSlideUp { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: translateY(0); } }
+    .pwa-head { display: flex; align-items: flex-start; gap: 12px; }
+    .pwa-icon { width: 42px; height: 42px; border-radius: 10px; border: 1px solid #e2e8f0; flex-shrink: 0; object-fit: cover; }
+    .pwa-title { font-size: 14px; font-weight: 700; color: #1a237e; margin: 0; line-height: 1.3; }
+    .pwa-sub { font-size: 12.5px; color: #64748b; margin: 3px 0 0; line-height: 1.4; }
+    .pwa-close { margin-left: auto; border: 0; background: #f1f5f9; color: #475569; width: 26px; height: 26px; border-radius: 50%; font-size: 16px; line-height: 1; cursor: pointer; flex-shrink: 0; }
+    .pwa-ios-steps { margin-top: 10px; padding: 9px 11px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; font-size: 12.5px; color: #334155; line-height: 1.45; }
+    .pwa-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+  </style>
+  <aside id="pwa-install-banner" role="dialog" aria-label="Install Inner SPARC Lead Center">
+    <div class="pwa-head">
+      <img class="pwa-icon" src="/icon-192.png" alt="Inner SPARC">
+      <div style="flex:1;min-width:0;">
+        <p class="pwa-title">Install Inner SPARC Lead Center to your phone?</p>
+        <p class="pwa-sub">Access your leads and chats with one tap from your Home Screen.</p>
+      </div>
+      <button type="button" class="pwa-close" aria-label="Dismiss install prompt" onclick="dismissPwaInstallBanner()">&times;</button>
+    </div>
+    <div id="pwa-ios-steps" class="pwa-ios-steps" style="display:none;">
+      Tap the <strong>Share</strong> button (<strong>&#9099;</strong>) at the bottom, then tap <strong>Add to Home Screen</strong>.
+    </div>
+    <div class="pwa-actions">
+      <button type="button" class="btn btn-outline" style="padding:7px 12px;font-size:12.5px;" onclick="dismissPwaInstallBanner()">Not now</button>
+      <button type="button" id="pwa-install-btn" class="btn btn-primary" style="padding:7px 14px;font-size:12.5px;display:none;" onclick="triggerPwaInstall()">Install App</button>
+    </div>
+  </aside>
+  <script>
+  (function () {
+    var DISMISS_KEY = 'isparc_pwa_dismissed_until';
+    var SNOOZE_MS = 3 * 86400 * 1000;
+    var deferredPrompt = null;
+
+    function isStandalone() {
+      return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
+    }
+    function isSnoozed() {
+      try { return Number(localStorage.getItem(DISMISS_KEY) || 0) > Date.now(); } catch (e) { return false; }
+    }
+    function isMobileBrowser() {
+      return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+    }
+    function isIosSafari() {
+      var ua = navigator.userAgent || '';
+      return /iPhone|iPad|iPod/i.test(ua) && /Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS/i.test(ua);
+    }
+
+    window.dismissPwaInstallBanner = function () {
+      var el = document.getElementById('pwa-install-banner');
+      if (el) el.classList.remove('show');
+      try { localStorage.setItem(DISMISS_KEY, String(Date.now() + SNOOZE_MS)); } catch (e) {}
+    };
+
+    window.triggerPwaInstall = function () {
+      if (!deferredPrompt) return;
+      var promptEvent = deferredPrompt;
+      deferredPrompt = null;
+      promptEvent.prompt();
+      promptEvent.userChoice.then(function (choice) {
+        var el = document.getElementById('pwa-install-banner');
+        if (el) el.classList.remove('show');
+        if (!choice || choice.outcome !== 'accepted') {
+          try { localStorage.setItem(DISMISS_KEY, String(Date.now() + SNOOZE_MS)); } catch (e) {}
+        }
+      }).catch(function () {});
+    };
+
+    if (isStandalone() || isSnoozed() || !isMobileBrowser()) return;
+
+    window.addEventListener('beforeinstallprompt', function (e) {
+      e.preventDefault();
+      deferredPrompt = e;
+      if (isStandalone() || isSnoozed()) return;
+      var banner = document.getElementById('pwa-install-banner');
+      var btn = document.getElementById('pwa-install-btn');
+      var ios = document.getElementById('pwa-ios-steps');
+      if (ios) ios.style.display = 'none';
+      if (btn) btn.style.display = '';
+      if (banner) banner.classList.add('show');
+    });
+
+    window.addEventListener('appinstalled', function () {
+      deferredPrompt = null;
+      var banner = document.getElementById('pwa-install-banner');
+      if (banner) banner.classList.remove('show');
+    });
+
+    if (isIosSafari()) {
+      window.addEventListener('load', function () {
+        if (isStandalone() || isSnoozed()) return;
+        setTimeout(function () {
+          if (isStandalone() || isSnoozed()) return;
+          var banner = document.getElementById('pwa-install-banner');
+          var btn = document.getElementById('pwa-install-btn');
+          var ios = document.getElementById('pwa-ios-steps');
+          if (btn) btn.style.display = 'none';
+          if (ios) ios.style.display = '';
+          if (banner) banner.classList.add('show');
+        }, 1200);
+      });
+    }
+  })();
+  </script>
 
 </body>
 </html>
