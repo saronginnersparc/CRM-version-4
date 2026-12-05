@@ -1005,9 +1005,7 @@
         <div class="search-bar">
           <input type="text" id="agents-search" placeholder="Search by name, team, or email..." oninput="renderAgents()">
           <select id="agents-filter-status" onchange="renderAgents()">
-            <option value="">All statuses</option>
-            <option>Active - Old</option><option>Active - New</option>
-            <option>Inactive - Old</option><option>Inactive - New</option>
+            <option value="">All Agent Statuses</option>
           </select>
         </div>
         <div class="table-wrap agents-table-wrap">
@@ -1015,13 +1013,11 @@
             <thead>
               <tr>
                 <th class="agents-sticky-col">Name</th>
-                <th>Role</th>
                 <th>Team</th>
                 <th>Facebook Link</th>
                 <th>Application Status</th>
-                <th>Agent Status</th>
                 <th>Email</th>
-                <th>Phone Number</th>
+                <th>Agent Status</th>
                 <th id="agents-fb-col" style="display:none;">Actions / Access</th>
               </tr>
             </thead>

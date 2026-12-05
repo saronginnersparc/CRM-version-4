@@ -1747,16 +1747,36 @@
   }
 
   /* ===================== AGENTS ===================== */
+  function populateAgentStatusFilter_() {
+    var sel = document.getElementById('agents-filter-status');
+    if (!sel) return;
+    var prev = sel.value;
+    var seen = {};
+    var vals = [];
+    (AGENTS_FULL || []).forEach(function (a) {
+      var st = String((a && a.status) || '').trim();
+      if (st && !seen[st.toLowerCase()]) {
+        seen[st.toLowerCase()] = true;
+        vals.push(st);
+      }
+    });
+    vals.sort(function (a, b) { return a.localeCompare(b); });
+    sel.innerHTML = '<option value="">All Agent Statuses</option>' +
+      vals.map(function (v) { return '<option value="' + escapeHtml(v) + '">' + escapeHtml(v) + '</option>'; }).join('');
+    if (prev && vals.indexOf(prev) >= 0) sel.value = prev;
+  }
+
   function loadAgentsPage(forceRefresh) {
     var fbCol = document.getElementById('agents-fb-col');
     if (fbCol) fbCol.style.display = isAdmin() ? '' : 'none';
     var ticket = beginLoad('agents');
-    var cols = isAdmin() ? 9 : 8;
+    var cols = isAdmin() ? 7 : 6;
     document.getElementById('agents-tbody').innerHTML = '<tr><td colspan="' + cols + '" class="empty-state">Loading…</td></tr>';
     google.script.run.withSuccessHandler(function (res) {
       if (isStale(ticket)) return;
       if (!res || !res.ok) { onError(res); showLoadError('agents-tbody', res, cols); return; }
       AGENTS_FULL = res.data || res.agents || [];
+      populateAgentStatusFilter_();
       renderAgents();
       if (isAdmin()) loadFbPageAccessCounts_();
     }).withFailureHandler(function (err) {
@@ -1923,14 +1943,14 @@
 
   function renderAgents() {
     var admin = isAdmin();
-    var cols = admin ? 9 : 8;
+    var cols = admin ? 7 : 6;
     var fbCol = document.getElementById('agents-fb-col');
     if (fbCol) fbCol.style.display = admin ? '' : 'none';
     var searchEl = document.getElementById('agents-search');
     var search = (searchEl ? searchEl.value : '').toLowerCase();
     var statusFilter = document.getElementById('agents-filter-status').value;
     var rows = AGENTS_FULL.filter(function (a) {
-      return (!statusFilter || a.status === statusFilter) &&
+      return (!statusFilter || String(a.status || '').trim() === statusFilter) &&
         (!search || [a.name, a.team, a.email].join(' ').toLowerCase().indexOf(search) > -1);
     });
     var tbody = document.getElementById('agents-tbody');
@@ -1959,13 +1979,11 @@
       }
       return '<tr>' +
         '<td class="agents-sticky-col"><div class="agent-name-cell">' + avatarHtml + '<strong>' + escapeHtml(a.name || '') + '</strong></div></td>' +
-        '<td>' + escapeHtml(a.role || '—') + '</td>' +
         '<td>' + escapeHtml(a.team || '—') + '</td>' +
         '<td>' + fbLinkHtml + '</td>' +
         '<td>' + (appStatus ? '<span class="pill pill-' + appSlug + '">' + escapeHtml(appStatus) + '</span>' : '—') + '</td>' +
-        '<td>' + (a.status ? '<span class="pill pill-' + statusSlug + '">' + escapeHtml(a.status) + '</span>' : '—') + '</td>' +
         '<td>' + escapeHtml(a.email || '—') + '</td>' +
-        '<td>' + escapeHtml(a.contact || '—') + '</td>' +
+        '<td>' + (a.status ? '<span class="pill pill-' + statusSlug + '">' + escapeHtml(a.status) + '</span>' : '—') + '</td>' +
         accessCell +
         '</tr>';
     }).join('');
