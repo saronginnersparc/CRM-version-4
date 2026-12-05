@@ -1,4 +1,4 @@
-<!-- @module Messenger & Post | Facebook Messenger Inbox UI, 24h reply window, Conversation Tags, and phone actions. | Dependencies: api/rpc.js, Meta Graph API, GMerged_Leads -->
+<!-- @module Messenger & Post | Facebook Messenger Inbox UI, 24h reply window, Conversation Tags, phone actions, and automatic/one-tap Save Contact to Leads capture into Supabase GMerged_Leads. | Dependencies: api/rpc.js, Meta Graph API, GMerged_Leads -->
 <!-- =========================================================
      Inbox.html
 ========================================================= -->
@@ -65,6 +65,10 @@
   </div>
   <p id="inbox-lead-status" role="status" style="font-size:12px;margin-top:8px"></p>
   <form id="inbox-lead-form" class="inbox-lead-form" hidden novalidate>
+  <div id="inbox-capture-bar" hidden style="margin:0 0 10px;padding:9px 10px;border:1px solid #dbe2f0;border-radius:10px;background:#f8fafc;">
+    <div id="inbox-detected-contact-preview" style="font-size:11.5px;color:#475569;margin-bottom:7px;line-height:1.4;">Checking messages for phone/email…</div>
+    <button type="button" id="inbox-save-contact-btn" class="btn btn-primary" style="width:100%;padding:7px 10px;font-size:12px;">Save Contact to Leads</button>
+  </div>
     <label for="inbox-lead-stage">Stage</label>
     <select id="inbox-lead-stage"></select>
     <label for="inbox-lead-contact">Contact No.</label>
@@ -727,6 +731,7 @@ function inboxRenderLeadForm_(){
   inboxEl('lead-contact').disabled=!editable;inboxEl('lead-email').disabled=!editable;
   inboxSyncLeadContactBtn_();
   inboxEl('lead-save').hidden=!INBOX.leadCanEdit;inboxEl('lead-save').disabled=!editable;
+  inboxUpdateDetectedContactPreview_();
   var note=inboxEl('lead-readonly');note.hidden=INBOX.leadCanEdit;
   note.textContent=String(lead.agent||'').trim()?'Assigned to '+lead.agent+'. Only that agent or an admin can edit.':'Reply to this customer to claim the lead, then you can edit these details.';
 }
@@ -754,6 +759,38 @@ function inboxApplyWindow_(){
  
  ['text','send','attach','emoji'].forEach(function(id){var el=inboxEl(id);if(el)el.disabled=INBOX.windowClosed||INBOX.busy||!!INBOX.messageLoading;});
  var row=Array.from(inboxEl('list').querySelectorAll('button')).find(function(b){return b.dataset.id===INBOX.conversation;});if(row)row.dataset.lastCustomerAt=String(INBOX.lastCustomerAt);inboxFilterThreads();
+}
+function inboxUpdateDetectedContactPreview_(){
+  var bar=document.getElementById('inbox-capture-bar');
+  var prev=document.getElementById('inbox-detected-contact-preview');
+  var btn=document.getElementById('inbox-save-contact-btn');
+  if(!bar||!prev||!btn)return;
+  if(!INBOX.conversation||!INBOX.lead){bar.hidden=true;return;}
+  bar.hidden=false;
+  var msgs=Array.isArray(INBOX.messages)?INBOX.messages:[];
+  var phone='',email='';
+  var emailRe=/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+  var phoneRe=/(?:\+?63\s*9[\d\s\-().]{8,14}\d|09[\d\s\-().]{8,13}\d)/g;
+  for(var i=0;i<msgs.length;i++){
+    var m=msgs[i];
+    if(!m||!m.from||String(m.from.id||'')===String(INBOX.page||''))continue;
+    var t=String(m.message||'');
+    if(!t)continue;
+    var ems=t.match(emailRe);if(ems&&ems.length)email=ems[ems.length-1].trim();
+    var phs=t.match(phoneRe);
+    if(phs&&phs.length){
+      var d=phs[phs.length-1].replace(/\D/g,'');
+      if(/^639\d{9}$/.test(d))phone='0'+d.slice(2);
+      else if(/^09\d{9}$/.test(d))phone=d;
+    }
+  }
+  var showPhone=phone||String((INBOX.lead&&INBOX.lead.contact)||'').trim();
+  var showEmail=email||String((INBOX.lead&&INBOX.lead.email)||'').trim();
+  var parts=[];
+  if(showPhone)parts.push('Phone: '+showPhone);
+  if(showEmail)parts.push('Email: '+showEmail);
+  prev.textContent=parts.length?('Detected — '+parts.join(' • ')):'No phone/email detected yet. Tap to scan & save.';
+  btn.disabled=!!INBOX.leadSaving;
 }
 function inboxSyncLeadContactBtn_(){
   var inp=inboxEl('lead-contact'),btn=document.getElementById('inbox-lead-contact-actions');
@@ -844,6 +881,34 @@ inboxEl('lead-open').onclick=function(){
   if((inboxEl('text').value||INBOX_ATTACHMENT)&&!confirm('Discard unsent reply?'))return;
   openDetailsModal(INBOX.lead,'inbox');
 };
+if(document.getElementById('inbox-save-contact-btn')){
+  document.getElementById('inbox-save-contact-btn').onclick=function(){
+    if(!INBOX.conversation||!INBOX.lead||INBOX.leadSaving)return;
+    var btn=this,st=inboxEl('lead-form-status');
+    var token=CURRENT_USER.calendarToken,page=INBOX.page,conversation=INBOX.conversation;
+    var manualContact=inboxEl('lead-contact')?inboxEl('lead-contact').value.trim():'';
+    var manualEmail=inboxEl('lead-email')?inboxEl('lead-email').value.trim():'';
+    INBOX.leadSaving=true;btn.disabled=true;btn.textContent='Saving Contact…';
+    if(st)st.textContent='Scanning & saving contact to Leads…';
+    google.script.run.withSuccessHandler(function(r){
+      INBOX.leadSaving=false;btn.disabled=false;btn.textContent='Save Contact to Leads';
+      if(!r||!r.ok){
+        if(st)st.textContent=(r&&r.error)||'Could not save contact.';
+        if(typeof showToast==='function')showToast((r&&r.error)||'Could not save contact.',true);
+        return;
+      }
+      inboxShowLead_(r);
+      if(typeof applyUpdatedLeadLocally_==='function'&&r.lead)applyUpdatedLeadLocally_(r.lead.id,r.lead);
+      if(st)st.textContent='Contact saved to Leads!';
+      if(typeof showToast==='function')showToast('Contact saved to Leads!');
+    }).withFailureHandler(function(err){
+      INBOX.leadSaving=false;btn.disabled=false;btn.textContent='Save Contact to Leads';
+      var msg=(err&&err.message)||'Failed to save contact.';
+      if(st)st.textContent=msg;
+      if(typeof showToast==='function')showToast(msg,true);
+    }).saveMessengerContactToLeads(token,page,conversation,manualContact,manualEmail);
+  };
+}
 // Called by closeDetailsPage(); keeps the selected conversation instead of reloading the tab.
 function inboxResumeAfterDetails_(){
   if(typeof inboxFit==='function')inboxFit();

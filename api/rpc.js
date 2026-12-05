@@ -4611,19 +4611,24 @@ function normalizeExtractedPhone(raw) {
   return '';
 }
 
-function extractContactInfoFromMessages_(messages, pageId) {
+function extractContactFromMessages(messages, pageId, meta) {
   const pid = String(pageId || '');
   const list = Array.isArray(messages) ? messages.slice() : [];
   list.sort((a, b) => (Date.parse((a && a.created_time) || 0) || 0) - (Date.parse((b && b.created_time) || 0) || 0));
 
   let latestPhone = '';
   let latestEmail = '';
+  let senderName = String((meta && meta.customerName) || '').trim();
+  const pageName = String((meta && meta.pageName) || '').trim();
   const emailRe = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
-  const phoneRe = /(?:\+?\d[\d\s\-().]{6,18}\d)/g;
+  const phoneRe = /(?:\+?63\s*9[\d\s\-().]{8,14}\d|09[\d\s\-().]{8,13}\d|\+?\d[\d\s\-().]{6,18}\d)/g;
 
   for (let i = 0; i < list.length; i++) {
     const m = list[i];
     if (!m || !m.from || String(m.from.id || '') === pid) continue;
+    if (!senderName && m.from.name && String(m.from.name).trim() !== 'Facebook customer') {
+      senderName = String(m.from.name).trim();
+    }
     const text = String(m.message || '');
     if (!text) continue;
 
@@ -4645,7 +4650,11 @@ function extractContactInfoFromMessages_(messages, pageId) {
       }
     }
   }
-  return { contact: latestPhone, email: latestEmail };
+  return { contact: latestPhone, email: latestEmail, name: senderName, pageSource: pageName };
+}
+
+function extractContactInfoFromMessages_(messages, pageId) {
+  return extractContactFromMessages(messages, pageId);
 }
 
 async function syncLeadContactFromMessages_(lead, messages, pageId) {
@@ -5241,6 +5250,78 @@ async function updateMessengerLeadContact(token, id, conversation, contact, emai
   }
 }
 
+async function saveMessengerContactToLeads(token, id, conversation, manualContact, manualEmail) {
+  try {
+    const { user, page } = await inboxGetPageForUser(token, id);
+    const record = await inboxAuthorizedRecord(token, page, conversation, user);
+    let lead = record.lead;
+
+    let messages = [];
+    try {
+      const body = await inboxGraph(page, `${encodeURIComponent(conversation)}/messages?limit=50&fields=id,message,from,created_time`);
+      messages = (body && body.data) || [];
+    } catch (ignore) {}
+
+    const extracted = extractContactFromMessages(messages, page.id, {
+      customerName: record.customer && record.customer.name,
+      pageName: page && page.name
+    });
+
+    const nextContact = String(manualContact || '').trim() || extracted.contact || '';
+    const nextEmail = String(manualEmail || '').trim() || extracted.email || '';
+    if (!nextContact && !nextEmail) {
+      return {
+        ok: false,
+        error: 'No Philippine mobile number or email found in messages yet. Type it in Contact No. or Email and tap Save Contact to Leads.',
+        extracted
+      };
+    }
+
+    const patch = {};
+    if (nextContact && (isBlankLeadContactValue(lead.contact) || String(manualContact || '').trim())) {
+      patch.contact = nextContact;
+    }
+    if (nextEmail && (isBlankLeadContactValue(lead.email) || String(manualEmail || '').trim())) {
+      patch.email = nextEmail;
+    }
+    if ((!lead.name || lead.name === 'Facebook customer') && extracted.name && extracted.name !== 'Facebook customer') {
+      patch.name = extracted.name.replace(/^[=+@-]/, v => "'" + v);
+    }
+    if (!lead.leadSourcePage && page.name) {
+      patch.leadSourcePage = String(page.name).replace(/^[=+@-]/, v => "'" + v);
+    }
+
+    let assignedTo = String(lead.agent || '').trim();
+    if (!user.admin && (!assignedTo || assignedTo.toLowerCase() === 'unassigned')) {
+      const displayName = await getAgentDisplayNameByEmail(user.email);
+      if (displayName) {
+        patch.agent = displayName;
+        patch.originalAgent = lead.originalAgent || displayName;
+        assignedTo = displayName;
+      }
+    }
+
+    if (Object.keys(patch).length > 0) {
+      patch.db_updated_at = new Date().toISOString();
+      await sbFetch(`GMerged_Leads?id=eq.${encodeURIComponent(lead.id)}`, {
+        method: 'PATCH',
+        body: patch
+      });
+      lead = Object.assign({}, lead, patch);
+      invalidateMemo('leads:');
+      await addLeadActivity(user.email, lead.id, 'Note', `Messenger contact captured (${[patch.contact, patch.email].filter(Boolean).join(' / ') || 'updated'})`).catch(() => {});
+    }
+
+    return {
+      ok: true,
+      lead: await inboxLeadPayload(user, lead),
+      extracted: { contact: nextContact, email: nextEmail, name: lead.name, pageSource: lead.leadSourcePage || page.name || '' }
+    };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
 async function inboxUploadAttachment(page, file) {
   if (!file || typeof file.base64 !== 'string' || !file.base64.length || file.base64.length > 13981016 || !/^[A-Za-z0-9+/]*={0,2}$/.test(file.base64)) {
     throw new Error('Choose a file up to 10 MB.');
@@ -5818,6 +5899,7 @@ const HANDLERS = {
   saveMessengerCustomerProfileUrl,
   claimMessengerLead,
   updateMessengerLeadContact,
+  saveMessengerContactToLeads,
   sendMessengerReply,
   sendMessengerAttachment,
   sendMessengerBundle,
