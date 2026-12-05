@@ -995,22 +995,36 @@
       <!-- ---------------- AGENTS ---------------- -->
       <div class="page" id="page-agents">
         <div class="page-header">
-          <div><h1>Agents</h1><p>Sales team directory</p></div>
-          <div class="page-header-actions">
+          <div><h1>All Agents</h1><p>Sales team directory (Class A–C &amp; New)</p></div>
+          <div class="page-header-actions" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <a class="btn btn-outline" href="https://docs.google.com/spreadsheets/d/1iW7QBTdePbT05Id-Dk7scd5vDKe0pO29x7702E7Vtjk/edit?gid=0#gid=0" target="_blank" rel="noopener noreferrer">Open Spreadsheet &#8599;</a>
+            <button type="button" class="btn btn-outline" onclick="loadAgentsPage(true)">&#8635; Refresh</button>
             <button type="button" class="btn btn-primary" id="btn-add-agent" onclick="openAddAgentModal()">+ Add Agent</button>
           </div>
         </div>
         <div class="search-bar">
-          <input type="text" id="agents-search" placeholder="Search by name or team..." oninput="renderAgents()">
+          <input type="text" id="agents-search" placeholder="Search by name, team, or email..." oninput="renderAgents()">
           <select id="agents-filter-status" onchange="renderAgents()">
             <option value="">All statuses</option>
             <option>Active - Old</option><option>Active - New</option>
             <option>Inactive - Old</option><option>Inactive - New</option>
           </select>
         </div>
-        <div class="table-wrap">
+        <div class="table-wrap agents-table-wrap">
           <table>
-            <thead><tr><th>Name</th><th>Role</th><th>Team</th><th>Email</th><th>Contact</th><th>Status</th><th id="agents-fb-col" style="display:none;">FB Pages</th></tr></thead>
+            <thead>
+              <tr>
+                <th class="agents-sticky-col">Name</th>
+                <th>Role</th>
+                <th>Team</th>
+                <th>Facebook Link</th>
+                <th>Application Status</th>
+                <th>Agent Status</th>
+                <th>Email</th>
+                <th>Phone Number</th>
+                <th id="agents-fb-col" style="display:none;">Actions / Access</th>
+              </tr>
+            </thead>
             <tbody id="agents-tbody"></tbody>
           </table>
         </div>

@@ -1747,22 +1747,22 @@
   }
 
   /* ===================== AGENTS ===================== */
-  function loadAgentsPage() {
+  function loadAgentsPage(forceRefresh) {
     var fbCol = document.getElementById('agents-fb-col');
     if (fbCol) fbCol.style.display = isAdmin() ? '' : 'none';
     var ticket = beginLoad('agents');
-    var cols = isAdmin() ? 7 : 6;
+    var cols = isAdmin() ? 9 : 8;
     document.getElementById('agents-tbody').innerHTML = '<tr><td colspan="' + cols + '" class="empty-state">Loading…</td></tr>';
     google.script.run.withSuccessHandler(function (res) {
       if (isStale(ticket)) return;
-      if (!res.ok) { onError(res); showLoadError('agents-tbody', res, cols); return; }
-      AGENTS_FULL = res.data;
+      if (!res || !res.ok) { onError(res); showLoadError('agents-tbody', res, cols); return; }
+      AGENTS_FULL = res.data || res.agents || [];
       renderAgents();
       if (isAdmin()) loadFbPageAccessCounts_();
     }).withFailureHandler(function (err) {
       if (isStale(ticket)) return;
       onError(err); showLoadError('agents-tbody', err, cols);
-    }).getAllAgents();
+    }).getAllAgents(forceRefresh === true);
   }
 
   var FB_ACCESS_STATE_ = { loaded: false, tableReady: true, pages: [], map: {}, activeEmail: '', activeName: '', selected: new Set() };
@@ -1923,7 +1923,7 @@
 
   function renderAgents() {
     var admin = isAdmin();
-    var cols = admin ? 7 : 6;
+    var cols = admin ? 9 : 8;
     var fbCol = document.getElementById('agents-fb-col');
     if (fbCol) fbCol.style.display = admin ? '' : 'none';
     var searchEl = document.getElementById('agents-search');
@@ -1931,29 +1931,42 @@
     var statusFilter = document.getElementById('agents-filter-status').value;
     var rows = AGENTS_FULL.filter(function (a) {
       return (!statusFilter || a.status === statusFilter) &&
-        (!search || [a.name, a.team].join(' ').toLowerCase().indexOf(search) > -1);
+        (!search || [a.name, a.team, a.email].join(' ').toLowerCase().indexOf(search) > -1);
     });
     var tbody = document.getElementById('agents-tbody');
     if (!rows.length) { tbody.innerHTML = '<tr><td colspan="' + cols + '"><div class="empty-state"><div class="big">👤</div>No agents found</div></td></tr>'; return; }
     tbody.innerHTML = rows.map(function (a) {
       var statusSlug = slug((a.status || '').replace('- Old', '').replace('- New', ''));
-      var fbCell = '';
+      var appStatus = String(a.applicationStatus || '').trim();
+      var appSlug = slug(appStatus);
+      var initials = String(a.name || '?').trim().split(/\s+/).slice(0, 2).map(function (w) { return w[0] ? w[0].toUpperCase() : ''; }).join('') || '?';
+      var profUrl = String(a.profile || '').trim();
+      var avatarHtml = /^https?:\/\//i.test(profUrl)
+        ? '<img class="agent-avatar" src="' + escapeHtml(profUrl) + '" alt="">'
+        : '<span class="agent-avatar">' + escapeHtml(initials) + '</span>';
+      var fbUrl = String(a.facebookLink || '').trim();
+      var fbLinkHtml = /^https?:\/\//i.test(fbUrl)
+        ? '<a href="' + escapeHtml(fbUrl) + '" target="_blank" rel="noopener noreferrer" style="color:var(--navy);text-decoration:underline;white-space:nowrap;">Profile &#8599;</a>'
+        : '—';
+      var accessCell = '';
       if (admin) {
         var email = String(a.email || '').trim().toLowerCase();
         var cnt = countAgentFbPages_(email);
-        var label = cnt === null ? 'FB Pages' : ('FB Pages (' + cnt + ')');
-        fbCell = '<td><button type="button" class="btn btn-outline" style="padding:4px 10px;font-size:12px;white-space:nowrap;" ' +
+        var label = cnt === null ? 'Manage FB Pages Access' : ('Manage FB Pages Access (' + cnt + ')');
+        accessCell = '<td><button type="button" class="btn btn-outline" style="padding:4px 10px;font-size:12px;white-space:nowrap;" ' +
           (!email ? 'disabled title="No email"' : 'onclick="openAgentFbPagesModal(\'' + escapeHtml(email).replace(/'/g, '&#39;') + '\',\'' + escapeHtml(a.name || '').replace(/'/g, '&#39;') + '\')"') +
           '>' + label + '</button></td>';
       }
       return '<tr>' +
-        '<td><strong>' + escapeHtml(a.name || '') + '</strong></td>' +
-        '<td>' + escapeHtml(a.role || '') + '</td>' +
-        '<td>' + escapeHtml(a.team || '') + '</td>' +
-        '<td>' + escapeHtml(a.email || '') + '</td>' +
-        '<td>' + escapeHtml(a.contact || '') + '</td>' +
-        '<td><span class="pill pill-' + statusSlug + '">' + escapeHtml(a.status || '') + '</span></td>' +
-        fbCell +
+        '<td class="agents-sticky-col"><div class="agent-name-cell">' + avatarHtml + '<strong>' + escapeHtml(a.name || '') + '</strong></div></td>' +
+        '<td>' + escapeHtml(a.role || '—') + '</td>' +
+        '<td>' + escapeHtml(a.team || '—') + '</td>' +
+        '<td>' + fbLinkHtml + '</td>' +
+        '<td>' + (appStatus ? '<span class="pill pill-' + appSlug + '">' + escapeHtml(appStatus) + '</span>' : '—') + '</td>' +
+        '<td>' + (a.status ? '<span class="pill pill-' + statusSlug + '">' + escapeHtml(a.status) + '</span>' : '—') + '</td>' +
+        '<td>' + escapeHtml(a.email || '—') + '</td>' +
+        '<td>' + escapeHtml(a.contact || '—') + '</td>' +
+        accessCell +
         '</tr>';
     }).join('');
   }

@@ -5023,10 +5023,63 @@ async function getMessengerSharedVideo(token, id, conversation, url) {
 }
 
 // ---------- Agents Directory & Admin Accounts (parity with Main Lead Center Code.js) ----------
-async function getAllAgents() {
+const ALL_AGENTS_SHEET_ID = '1iW7QBTdePbT05Id-Dk7scd5vDKe0pO29x7702E7Vtjk';
+const ALL_AGENTS_SHEET_URL = `https://docs.google.com/spreadsheets/d/${ALL_AGENTS_SHEET_ID}/edit?gid=0#gid=0`;
+
+async function getAllAgents(forceRefresh) {
   try {
-    const rows = await sbSelectAll('Agents', 'select=*&order=_sheet_row.asc');
-    return { ok: true, data: rows };
+    if (forceRefresh === true) invalidateMemo('allAgents:');
+    return await memoRead('allAgents:sheet', 120000, async () => {
+      try {
+        const url = `https://docs.google.com/spreadsheets/d/${ALL_AGENTS_SHEET_ID}/gviz/tq?tqx=out:json&headers=1&gid=0`;
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`All Agents sheet read failed (${res.status})`);
+        const text = await res.text();
+        const start = text.indexOf('{');
+        const end = text.lastIndexOf('}');
+        if (start < 0 || end < 0) throw new Error('Unexpected All Agents sheet response.');
+        const json = JSON.parse(text.slice(start, end + 1));
+        if (json.status !== 'ok' || !json.table) throw new Error('All Agents sheet query failed.');
+
+        const cols = (json.table.cols || []).map(c => String(c.label || c.id || '').trim());
+        const findCol = patterns => cols.findIndex(c => patterns.some(p => p.test(c.toLowerCase())));
+        const iProfile = findCol([/^(profile|photo|avatar|picture|image)/]);
+        const iName = findCol([/^name$/, /full\s*name/, /agent\s*name/]);
+        const iRole = findCol([/^role$/, /position/]);
+        const iTeam = findCol([/^team$/, /group/]);
+        const iFb = findCol([/facebook/, /fb\s*(link|url)/, /profile\s*link/]);
+        const iAppStatus = findCol([/application\s*status/, /app\s*status/]);
+        const iAgentStatus = findCol([/agent\s*status/, /^status$/]);
+        const iEmail = findCol([/^email/, /e-mail/]);
+        const iPhone = findCol([/phone/, /contact/, /mobile/]);
+        const iClass = findCol([/^class$/, /category/, /class\s*\/\s*category/]);
+
+        const cellStr = (r, idx) => {
+          if (idx < 0) return '';
+          const cell = r.c && r.c[idx];
+          if (!cell || cell.v === undefined || cell.v === null) return '';
+          return String(cell.f || cell.v).trim();
+        };
+
+        const agents = (json.table.rows || []).map(r => ({
+          profile: cellStr(r, iProfile),
+          name: cellStr(r, iName),
+          role: cellStr(r, iRole),
+          team: cellStr(r, iTeam),
+          facebookLink: cellStr(r, iFb),
+          applicationStatus: cellStr(r, iAppStatus),
+          status: cellStr(r, iAgentStatus),
+          email: cellStr(r, iEmail).toLowerCase(),
+          contact: cellStr(r, iPhone),
+          category: cellStr(r, iClass)
+        })).filter(a => a.name || a.email);
+
+        return { ok: true, tabName: 'All Agents', spreadsheetUrl: ALL_AGENTS_SHEET_URL, data: agents, agents };
+      } catch (gvizErr) {
+        const rows = await sbSelectAll('Agents', 'select=*&order=_sheet_row.asc');
+        return { ok: true, tabName: 'All Agents', spreadsheetUrl: ALL_AGENTS_SHEET_URL, data: rows, agents: rows };
+      }
+    });
   } catch (e) {
     return { ok: false, error: e.message };
   }
