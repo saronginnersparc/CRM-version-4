@@ -1,8 +1,50 @@
-# CRM Version 4
+# Inner SPARC Lead Center (`CRM-version-4`)
 
-Baseline codebase cloned from the main Google Apps Script project (`1ApnFa6dZuzTPovcIU1CDWn6Tpz-8K4nAmsI1YInywgPMkSVz7y1kwpIE`) without modifying production.
+Production web CRM hosted on Vercel (`crm-version4.vercel.app`), backed by **Supabase** (`vrghumdniniprisqrvan`) and a **writable Copy/Backup Google Spreadsheet** via the Copy CRM Apps Script bridge.
 
-## Notes
-- **Read-only baseline:** Pulled cleanly via `clasp clone` from the main Apps Script project.
-- **Database:** Currently retains the existing copy Google Sheet setup (`1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc`) as the baseline while the clean Supabase architecture is prepared separately.
-- **Local Clasp setup:** `.clasp.json` and `.clasprc.json` are excluded via `.gitignore` and must never be committed.
+---
+
+## Architecture Overview
+
+1. **Frontend & App Shell (`Index.html`, `Styles.html`, `Javascript.html`, `public/`):**
+   - Rendered by [api/app.js](api/app.js), which resolves `<?!= include('...') ?>` partials from root and `modules/<feature>/` and injects the `google.script.run` -> `/api/rpc` bridge.
+   - Installable as a **PWA** (`public/manifest.json`, `public/sw.js`, `public/icon-192.png`, `public/icon-512.png`) with a smart Android/iOS install prompt and network-first `/api/` bypass.
+2. **Backend RPC Layer (`api/rpc.js`):**
+   - Serverless Node.js RPC dispatcher handling Leads, Unassigned pagination, Messenger Inbox, Conversation Tags, Facebook Page Posts, Email Campaigns, Aftersales, Calendar Notes, GA4 Analytics, User Accounts, All Agents directory, and Incremental Backup Sync.
+   - Uses short-lived in-memory caching (`10s–120s`) invalidated on writes, plus non-blocking background mirroring to the Backup Spreadsheet.
+3. **Database & Backup Storage:**
+   - **Supabase (`vrghumdniniprisqrvan`):** Live CRM operational tables (`GMerged_Leads`, `Aftersales_Tracker`, `Lead_Activities`, `Admin_Accounts`, `Agent_Accounts`, `FB_Page_Access`, `Facebook_Post_Log`, etc.).
+   - **Copy / Backup Spreadsheet (`1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc`):** Writable archive & backup mirror accessed via `_copy_crm_bridge`. Older records archived out of Supabase remain searchable via Archive Search.
+
+---
+
+## Strictly Read-Only Guardrails
+
+**NEVER modify, write to, or run `clasp push` / `clasp deploy` on any of the following:**
+- **Main CRM Spreadsheet:** `1C3sigfsBohetQv8RjgZAuwNutvqK6TQHYieIEy7imjU`
+- **Main Lead Center Apps Script:** `1ApnFa6dZuzTPovcIU1CDWn6Tpz-8K4nAmsI1YInywgPMkSVz7y1kwpIE`
+- **Buyer's Portal Apps Script & Spreadsheets**
+- **All Agents Spreadsheet (`All Agents` tab, `gid=0`):** `1iW7QBTdePbT05Id-Dk7scd5vDKe0pO29x7702E7Vtjk`
+
+Also **do not add new Supabase tables** without explicit approval.
+
+---
+
+## Folder & File Directory
+
+| Folder / File | Role |
+|---|---|
+| `api/app.js` | Vercel SSR shell endpoint resolving `Index.html` and `modules/**/*.html` includes |
+| `api/rpc.js` | Main serverless RPC API for Supabase, Meta Graph API, GA4, and bridge calls |
+| `public/` | PWA assets (`manifest.json`, `sw.js`, `icon-192.png`, `icon-512.png`) |
+| `Index.html`, `Styles.html`, `Javascript.html` | Root CRM shell, global styles, navigation, PWA install banner, and shared client helpers |
+| `vercel.json`, `package.json` | Vercel routing, function `maxDuration`, `includeFiles`, and Node config |
+| `supabase_schema_parity.sql`, `supabase_cleanup_inactive.sql` | Idempotent Supabase schema parity & cleanup SQL scripts |
+| `modules/leads/` | Leads table/board UI (`Leads.html`, `Leads.js.html`) and Apps Script sync refs (`LandingPageSync.js`, `SupabaseLeads.js`) |
+| `modules/aftersales/` | Aftersales pipeline & Downpayment Tracker UI (`Aftersales.html`, `Aftersales.js.html`, `DPTracker.html`, `DPTracker.js.html`) |
+| `modules/calendar/` | Agent Calendar UI (`AgentCalendar.html`) and Apps Script ref (`Calendar.js`) |
+| `modules/messenger-post/` | Messenger Inbox (`Inbox.html`), FB Page Post composer (`Post.html`), and Apps Script refs (`MessengerServer.js`, `PostServer.js`) |
+| `modules/email/` | Email Campaigns UI (`EmailCampaigner.html`) and Apps Script refs (`ClientMail.js`, `EmailCampaign.js`, `NurtureEmails.js`) |
+| `modules/analytics-storage/` | GA4 Analytics (`GoogleAnalytics*.html`), Database & Storage (`DatabaseStorage*.html`), `Reports.html`, `Privacy.html`, `DataDeletion.html` |
+| `modules/profile-support/` | User Profile (`Profile.html`), Sparky AI bot (`SupportBot.html`), and Technical Reports (`TechReports*.html`) |
+| `modules/sync-automation/` | Apps Script reference files (`Code.js`, `GMergedSync.js`, `NurtureAutomation.js`, `Utils.js`, `appsscript.json`) |

@@ -3,10 +3,33 @@
 const fs = require('fs');
 const path = require('path');
 
+const HTML_PATH_CACHE = new Map();
+
+function resolveHtmlPath(safeName) {
+  if (HTML_PATH_CACHE.has(safeName)) return HTML_PATH_CACHE.get(safeName);
+  const rootPath = path.join(process.cwd(), `${safeName}.html`);
+  if (fs.existsSync(rootPath)) {
+    HTML_PATH_CACHE.set(safeName, rootPath);
+    return rootPath;
+  }
+  const modulesDir = path.join(process.cwd(), 'modules');
+  if (fs.existsSync(modulesDir)) {
+    const subdirs = fs.readdirSync(modulesDir, { withFileTypes: true }).filter(d => d.isDirectory());
+    for (const d of subdirs) {
+      const candidate = path.join(modulesDir, d.name, `${safeName}.html`);
+      if (fs.existsSync(candidate)) {
+        HTML_PATH_CACHE.set(safeName, candidate);
+        return candidate;
+      }
+    }
+  }
+  return null;
+}
+
 function readHtml(name) {
   const safeName = String(name || '').replace(/[^a-zA-Z0-9_.-]/g, '');
-  const filePath = path.join(process.cwd(), `${safeName}.html`);
-  if (!fs.existsSync(filePath)) return `<!-- Missing partial: ${safeName}.html -->`;
+  const filePath = resolveHtmlPath(safeName);
+  if (!filePath) return `<!-- Missing partial: ${safeName}.html -->`;
   return fs.readFileSync(filePath, 'utf8');
 }
 

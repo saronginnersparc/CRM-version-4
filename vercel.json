@@ -1,7 +1,7 @@
 {
     "functions":  {
                       "api/app.js":  {
-                                         "includeFiles":  "*.html"
+                                         "includeFiles":  "{*.html,modules/**/*.html}"
                                      },
                       "api/rpc.js":  {
                                          "maxDuration":  60

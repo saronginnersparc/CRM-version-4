@@ -1,0 +1,1171 @@
+<!-- @module Email | Email Campaigns builder, recipient selector, scheduler, and send-log UI. | Dependencies: api/rpc.js, Email Campaigns -->
+<!-- =========================================================
+     EmailCampaigner.html
+========================================================= -->
+<style>
+.em-refresh-icon{display:inline-block;}
+#em-refresh[aria-busy="true"] .em-refresh-icon{animation:em-refresh-spin .8s linear infinite;}
+@keyframes em-refresh-spin{to{transform:rotate(360deg);}}
+@media(prefers-reduced-motion:reduce){#em-refresh[aria-busy="true"] .em-refresh-icon{animation:none;}}
+.em-testbanner{display:none;background:var(--gold-light);border:1px solid var(--warning);color:#8A5A16;border-radius:10px;padding:10px 14px;font-size:12.5px;margin-bottom:14px;line-height:1.5;}
+.em-tb-wrap{display:flex;gap:4px;flex-wrap:wrap;padding:7px;border:1px solid var(--border);border-bottom:none;border-radius:8px 8px 0 0;background:var(--bg);}
+.em-tb{background:#fff;border:1px solid var(--border);border-radius:6px;min-width:32px;height:30px;padding:0 9px;font-size:12.5px;font-weight:700;cursor:pointer;color:var(--text);}
+.em-tb:hover{background:var(--lavender);color:var(--navy);}
+.em-editor{min-height:200px;max-height:45vh;overflow:auto;padding:14px 16px;border:1px solid var(--border);border-radius:0 0 8px 8px;background:#fff;font-size:14.5px;line-height:1.7;outline:none;}
+.em-image-area{position:relative;}
+.em-image-tools{position:absolute;z-index:2;display:flex;align-items:center;flex-wrap:wrap;gap:4px;width:max-content;max-width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid var(--border);border-radius:8px;background:#fff;box-shadow:0 4px 14px rgba(0,0,0,.12);}
+.em-image-tools[hidden],.em-image-resize[hidden]{display:none;}
+.em-image-resize{position:absolute;z-index:3;width:14px;height:14px;padding:0;border:2px solid white;border-radius:50%;background:#2455ca;transform:translate(-50%,-50%);cursor:nwse-resize;touch-action:none;}
+.em-editor img.em-image-selected{outline:2px solid #2455ca;}
+.em-editor img{cursor:pointer;}
+.em-editor:focus{border-color:var(--navy);}
+.em-editor p{margin:0 0 10px;}
+.em-editor b,.em-editor strong{font-weight:700;}
+.em-editor mark{background:#FFEB3B;}
+.em-colorbtn{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:5px;background:#fff;border:1px solid var(--border);border-radius:6px;height:30px;padding:0 8px;cursor:pointer;font-size:12.5px;font-weight:700;color:var(--text);}
+.em-colorbtn:hover{background:var(--lavender);}
+.em-colorbtn input[type=color]{width:20px;height:20px;padding:0;border:none;background:none;cursor:pointer;}
+.em-colorbtn input[type=color]::-webkit-color-swatch-wrapper{padding:0;}
+.em-colorbtn input[type=color]::-webkit-color-swatch{border:1px solid #bbb;border-radius:4px;}
+.em-tbsel{height:30px;border:1px solid var(--border);border-radius:6px;background:#fff;font-size:12.5px;font-weight:700;color:var(--text);padding:0 6px;cursor:pointer;max-width:120px;}
+.em-tbsel:hover{background:var(--lavender);}
+.em-palwrap{position:relative;display:inline-block;}
+.em-palbtn{display:inline-flex;align-items:center;gap:4px;padding:0 8px;}
+.em-palstack{display:inline-flex;flex-direction:column;align-items:center;gap:1px;line-height:1;}
+.em-bar{display:block;width:16px;height:4px;border-radius:2px;border:1px solid rgba(0,0,0,.15);}
+.em-caret{font-size:10px;color:var(--text-soft);}
+.em-pal{display:none;position:absolute;top:34px;left:0;z-index:30;background:#fff;border:1px solid var(--border);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.18);padding:10px;width:236px;}
+.em-pal.open{display:block;}
+.em-pal-reset{font-size:12.5px;font-weight:700;padding:6px 8px;border-radius:6px;cursor:pointer;margin-bottom:8px;color:var(--text);}
+.em-pal-reset:hover{background:var(--lavender);}
+.em-pal-grid{display:grid;grid-template-columns:repeat(10,1fr);gap:3px;}
+.em-sw{display:block;width:100%;aspect-ratio:1/1;border-radius:50%;cursor:pointer;border:1px solid rgba(0,0,0,.12);box-sizing:border-box;}
+.em-sw:hover{box-shadow:0 0 0 2px #fff,0 0 0 3px #222689;}
+.em-pal-custom{display:flex;align-items:center;gap:8px;margin-top:10px;padding:6px 8px;border-radius:6px;cursor:pointer;font-size:12.5px;font-weight:700;color:var(--text);}
+.em-pal-custom:hover{background:var(--lavender);}
+.em-pal-custom input[type=color]{width:24px;height:24px;padding:0;border:none;background:none;cursor:pointer;}
+.em-block{margin-top:14px;}
+.em-lbl{display:block;font-size:12.5px;font-weight:700;color:var(--text-soft);margin-bottom:6px;}
+.em-ctl{width:100%;padding:11px 13px;border:1px solid var(--border);border-radius:8px;font-size:14px;font-family:inherit;color:var(--text);background:var(--bg);}
+.em-users{max-height:220px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:6px;background:var(--bg);}
+.em-rrow{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:7px;background:#fff;margin-bottom:5px;cursor:pointer;font-size:13px;}
+.em-rrow input{width:17px;height:17px;margin:0;flex:0 0 auto;}
+.em-rrow small{color:var(--text-soft);}
+.em-count{display:inline-block;margin-top:8px;font-size:12.5px;font-weight:700;color:var(--navy);background:var(--lavender);padding:7px 12px;border-radius:8px;}
+.em-msg{display:none;margin-top:12px;padding:10px 12px;border-radius:8px;font-size:13px;font-weight:600;}
+.em-msg.err{display:block;background:var(--danger-light);color:var(--danger);}
+.em-msg.ok{display:block;background:var(--success-light);color:var(--success);}
+.em-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-top:18px;border-top:1px solid var(--border);padding-top:16px;}
+.em-drow{display:flex;gap:12px;padding:8px 0;border-bottom:1px solid var(--border);font-size:13px;}
+.em-drow .l{flex:0 0 120px;color:var(--text-soft);font-weight:700;}
+#em-tbody tr{cursor:pointer;}
+.em-x{position:sticky;top:6px;display:block;width:32px;height:32px;line-height:30px;margin:-10px -10px -22px auto;padding:0;text-align:center;font-size:24px;border:none;border-radius:8px;background:#fff;color:#888;cursor:pointer;z-index:5;}
+.em-x:hover{background:var(--lavender);color:var(--navy);}
+</style>
+
+<div class="page" id="page-emails">
+  <div class="page-header">
+    <div><h1>Emails</h1><p>Your personal email space. Only you can see the emails you create.</p></div>
+    <button class="btn btn-gold" type="button" onclick="emNew()">+ New Email</button>
+  </div>
+
+  <div class="em-testbanner" id="em-testbanner"></div>
+
+    <div style="display:flex;gap:8px;margin-bottom:14px;">
+    <button type="button" class="btn btn-primary" id="cm-tab-campaigns" onclick="cmShowTab('campaigns')">My Emails</button>
+    <button type="button" class="btn btn-outline" id="cm-tab-replies" onclick="cmShowTab('replies')">Client Replies</button>
+  </div>
+  <div id="cm-panel" style="display:none;">
+    <div class="search-bar">
+      <input type="text" id="cm-search" placeholder="Search client name or email..." oninput="cmRender()">
+      <button class="btn btn-outline" type="button" onclick="cmCheckNow(this)">&#8635; Check for replies</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Client</th><th>Replied to</th><th>Last message</th><th>Last reply</th><th></th></tr></thead>
+        <tbody id="cm-tbody"><tr><td colspan="5" class="dashboard-loading">Loading...</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+    <div class="search-bar" id="em-campaign-tools">
+    <input type="text" id="em-search" placeholder="Search subject, ID, audience..." oninput="emRender()">
+    <select id="em-status" onchange="emRender()">
+      <option value="">All statuses</option>
+      <option>Draft</option><option>Scheduled</option><option>Sending</option>
+      <option>Sent</option><option>Partially Sent</option><option>Failed</option>
+    </select>
+    <button id="em-refresh" class="btn btn-outline" type="button" onclick="emLoad()"><span class="em-refresh-icon" aria-hidden="true">&#8635;</span> <span id="em-refresh-label">Refresh</span></button>
+  </div>
+
+    <div class="table-wrap" id="em-campaign-table">
+    <table>
+      <thead><tr><th>Subject</th><th>Audience</th><th>Recipients</th><th>Date</th><th>Opened</th><th>Status</th></tr></thead>
+      <tbody id="em-tbody"><tr><td colspan="6" class="dashboard-loading">Loading...</td></tr></tbody>
+    </table>
+  </div>
+</div>
+
+<!-- CLIENT CHAT -->
+<div class="modal-overlay" id="modal-cm-chat">
+  <div class="modal" style="max-width:640px;">
+    <button class="em-x" type="button" title="Close" aria-label="Close" onclick="cmClose()">&times;</button>
+    <h2 id="cm-chat-title">Conversation</h2>
+    <div id="cm-chat-sub" style="font-size:12.5px;color:var(--text-soft);margin-bottom:10px;"></div>
+    <div class="cm-thread" id="cm-chat-body"></div>
+    <div class="em-block">
+      <textarea class="em-ctl" id="cm-reply-text" rows="3" style="resize:vertical;" placeholder="Write a reply..."></textarea>
+    </div>
+    <div class="em-actions">
+      <button class="btn btn-outline" type="button" onclick="cmCheckNow(this)">Check for replies</button>
+      <button class="btn btn-primary" type="button" id="cm-send-btn" onclick="cmSendReply(this)">Send reply</button>
+    </div>
+  </div>
+</div>
+<style>
+.cm-thread{max-height:48vh;overflow:auto;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--bg);display:flex;flex-direction:column;gap:10px;}
+.cm-b{max-width:82%;padding:10px 13px;border-radius:12px;font-size:13.5px;line-height:1.55;white-space:pre-wrap;word-break:break-word;}
+.cm-b small{display:block;margin-top:6px;font-size:11px;opacity:.65;}
+.cm-b.Client{align-self:flex-start;background:#fff;border:1px solid var(--border);color:var(--text);}
+.cm-b.Agent{align-self:flex-end;background:#222689;color:#fff;}
+.cm-b.Other{align-self:flex-start;background:#FFF4E0;border:1px solid #F0D49A;color:#8A5A16;}
+.cm-unread{display:inline-block;margin-left:6px;background:#E5484D;color:#fff;border-radius:999px;font-size:11px;font-weight:700;padding:1px 8px;}
+</style>
+
+<!-- COMPOSER -->
+<div class="modal-overlay" id="modal-em-composer">
+  <div class="modal" style="max-width:760px;">
+    <button class="em-x" type="button" title="Close" aria-label="Close" onclick="closeModal('modal-em-composer')">&times;</button>
+    <h2 id="em-composer-title">New Email</h2>
+
+    <div class="em-block" style="margin-top:0;">
+      <label class="em-lbl">Subject</label>
+      <input class="em-ctl" id="em-subject" placeholder="e.g. CRM update this week">
+    </div>
+    <div class="form-grid" style="margin-top:14px;">
+      <div><label class="em-lbl">Headline (under the company name)</label><input class="em-ctl" id="em-headline" placeholder="An update from the team"></div>
+      <div><label class="em-lbl">Greeting</label><input class="em-ctl" id="em-greeting" value="Hi [Agent Name],"></div>
+    </div>
+
+    <div class="em-block">
+      <label class="em-lbl">Message</label>
+      <div class="em-tb-wrap" onmousedown="event.preventDefault()">
+      <select class="em-tbsel" id="em-fontsel" title="Font style" onmousedown="emSaveSel(); event.stopPropagation();" onchange="emFontName(this.value);">
+          <option value="">Font</option>
+          <option value="Arial">Arial (default)</option>
+          <option value="Georgia">Georgia</option>
+          <option value="Verdana">Verdana</option>
+          <option value="Tahoma">Tahoma</option>
+          <option value="Trebuchet MS">Trebuchet MS</option>
+          <option value="Times New Roman">Times New Roman</option>
+          <option value="Courier New">Courier New</option>
+        </select>
+        <select class="em-tbsel" id="em-sizesel" title="Font size" onmousedown="emSaveSel(); event.stopPropagation();" onchange="emFontSize(this.value);">
+          <option value="">Size</option>
+          <option value="12">12</option>
+          <option value="14">14</option>
+          <option value="15">15 (default)</option>
+          <option value="16">16</option>
+          <option value="18">18</option>
+          <option value="20">20</option>
+          <option value="24">24</option>
+          <option value="28">28</option>
+          <option value="32">32</option>
+        </select>
+        <button type="button" class="em-tb" title="Bold" onclick="emCmd('bold')"><b>B</b></button>
+        <button type="button" class="em-tb" title="Italic" onclick="emCmd('italic')"><i>I</i></button>
+        <button type="button" class="em-tb" title="Underline" onclick="emCmd('underline')"><u>U</u></button>
+        <div class="em-palwrap">
+          <button type="button" class="em-tb em-palbtn" title="Text color" onclick="emTogglePal('fore')"><span class="em-palstack"><span style="font-weight:800;">A</span><span class="em-bar" id="em-bar-fore" style="background:#2B2B33;"></span></span><span class="em-caret">&#9662;</span></button>
+          <div class="em-pal" id="em-pal-fore" onmousedown="event.preventDefault()"></div>
+        </div>
+        <div class="em-palwrap">
+          <button type="button" class="em-tb em-palbtn" title="Highlight color" onclick="emTogglePal('hilite')"><span class="em-palstack"><span style="font-weight:800;">ab</span><span class="em-bar" id="em-bar-hilite" style="background:#FFEB3B;"></span></span><span class="em-caret">&#9662;</span></button>
+          <div class="em-pal" id="em-pal-hilite" onmousedown="event.preventDefault()"></div>
+        </div>
+        <button type="button" class="em-tb" title="Heading (large bold text)" onclick="emCmd('formatBlock','<h2>')">H</button>
+        <button type="button" class="em-tb" title="Paragraph (normal text)" onclick="emCmd('formatBlock','<p>')">P</button>
+        <button type="button" class="em-tb" title="Bulleted list" onclick="emCmd('insertUnorderedList')">&bull; List</button>
+        <button type="button" class="em-tb" title="Numbered list" onclick="emCmd('insertOrderedList')">1. List</button>
+        <button type="button" class="em-tb" onmousedown="event.preventDefault()" onclick="emPickImage()" title="Insert image" aria-label="Insert image"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true" style="vertical-align:middle"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg></button>
+        <input id="em-image-file" type="file" accept="image/png,image/jpeg,image/gif" hidden onchange="emInsertImage(this)">
+        <button type="button" class="em-tb" title="Insert link" onclick="emLink()">Link</button>
+        <button type="button" class="em-tb" title="Clear formatting" onclick="emCmd('removeFormat')">Clear</button>
+      </div>
+      <div class="em-image-area">
+        <div id="em-image-tools" class="em-image-tools" role="group" aria-label="Image formatting" hidden onmousedown="event.preventDefault()">
+          <button type="button" class="em-tb" aria-label="Small image" onclick="emSizeImage(25)">S</button>
+          <button type="button" class="em-tb" aria-label="Medium image" onclick="emSizeImage(50)">M</button>
+          <button type="button" class="em-tb" aria-label="Large image" onclick="emSizeImage(75)">L</button>
+          <button type="button" class="em-tb" aria-label="Full width image" onclick="emSizeImage(100)">Full</button>
+          <button type="button" class="em-tb" onclick="emAlignImage('left')">Left</button>
+          <button type="button" class="em-tb" onclick="emAlignImage('center')">Center</button>
+          <button type="button" class="em-tb" onclick="emAlignImage('right')">Right</button>
+          <button type="button" class="em-tb" onclick="emRemoveImage()" aria-label="Remove image" title="Remove image"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="vertical-align:middle"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg></button>
+        </div>
+        <button id="em-image-resize" class="em-image-resize" type="button" tabindex="-1" aria-label="Drag to resize image" hidden></button>
+        <div class="em-editor" id="em-editor" contenteditable="true"></div>
+      </div>
+    </div>
+
+    <div class="em-block">
+      <label class="em-lbl" title="Tip: type [Agent Name] to insert each recipient's name">Sign-off (optional)</label>
+      <button type="button" class="em-tb" onclick="emInsertAgentName()">Insert [Agent Name]</button>
+      <textarea class="em-ctl" id="em-signoff" rows="3" title="Tip: type [Agent Name] to insert each recipient's name" style="resize:vertical;"></textarea>
+    </div>
+
+    <div class="em-block">
+      <label class="em-lbl">Send to</label>
+      <select class="em-ctl" id="em-mode" onchange="emModeChange()">
+        <option value="all">Everyone (all CRM users)</option>
+        <option value="role">Everyone with a role</option>
+        <option value="specific">Specific people (for agents or admins)</option>
+        <option value="buyers">Specific people (for buyers/clients)</option>
+        <option value="landing">Landing-page leads</option>
+        <option value="manual" hidden>Buyer emails (saved campaign)</option>
+      </select>
+      <select class="em-ctl" id="em-role" style="display:none;margin-top:8px;" onchange="emQueueCount()">
+        <option value="Agent">Agent</option><option value="Admin">Admin</option>
+      </select>
+      <div id="em-specific" style="display:none;margin-top:8px;">
+        <label id="em-landing-filter" class="em-lbl" style="display:none;margin-bottom:8px;">
+          Landing page
+          <select class="em-ctl" id="em-landing-page" onchange="emRenderUsers()">
+            <option value="">All landing pages</option>
+          </select>
+        </label>
+        <input class="em-ctl" id="em-user-search" placeholder="Search name or email..." oninput="emRenderUsers()" style="margin-bottom:8px;">
+        <button type="button" class="btn btn-outline" id="em-landing-select" onclick="emToggleShownLanding()" hidden>Select shown leads</button>
+        <div class="em-users" id="em-users"></div>
+      </div>
+      <div id="em-manual" style="display:none;margin-top:8px;">
+        <textarea class="em-ctl" id="em-manual-emails" rows="3" style="resize:vertical;" oninput="emQueueCount()" placeholder="One or more buyer emails. Press Enter after each one, or separate them with commas"></textarea>
+      </div>
+      <span class="em-count" id="em-count">Counting...</span>
+    </div>
+
+    <div class="em-block">
+      <label class="em-lbl">Schedule for (optional, leave blank to send now)</label>
+      <input class="em-ctl" type="datetime-local" id="em-schedule">
+    </div>
+
+    <div class="em-msg" id="em-msg"></div>
+
+    <div class="em-actions">
+      <button class="btn btn-outline" type="button" onclick="emPreview()">Preview</button>
+      <button class="btn btn-outline" type="button" id="em-btn-test" onclick="emTest(this)">Send test to me</button>
+      <button class="btn btn-outline" type="button" id="em-btn-draft" onclick="emSaveDraft(this)">Save draft</button>
+      <button class="btn btn-outline" type="button" id="em-btn-sched" onclick="emSchedule(this)">Schedule</button>
+      <button class="btn btn-primary" type="button" id="em-btn-send" onclick="emSend(this)">Send now</button>
+    </div>
+  </div>
+</div>
+
+<!-- DETAIL -->
+<div class="modal-overlay" id="modal-em-detail">
+  <div class="modal" style="max-width:760px;">
+    <button class="em-x" type="button" title="Close" aria-label="Close" onclick="closeModal('modal-em-detail')">&times;</button>
+    <h2 id="em-detail-title">Email</h2>
+    <div id="em-detail-body"></div>
+    <div id="em-detail-log"></div>
+    <div class="em-actions" id="em-detail-actions"></div>
+  </div>
+</div>
+
+<!-- PREVIEW -->
+<div class="modal-overlay" id="modal-em-preview" style="z-index:150;">
+  <div class="modal" style="max-width:720px;">
+    <button class="em-x" type="button" title="Close" aria-label="Close" onclick="closeModal('modal-em-preview')">&times;</button>
+    <h2>Email preview</h2>
+    <iframe id="em-preview-frame" title="Email preview" style="width:100%;height:65vh;border:1px solid var(--border);border-radius:8px;background:#fff;"></iframe>
+  </div>
+</div>
+
+<script>
+var EM_ = { campaigns: [], users: null, selected: {}, draftId: '', testMode: false, countTimer: null, owner: '', loaded: false, full: {} };
+var EM_SELECTED_IMAGE = null;
+var EM_COMPOSER_VERSION = 0;
+var EM_SEL = null;   // remembers the highlighted text while the color picker is open
+
+function emEsc(s){ return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+function emVal(id){ var el = document.getElementById(id); return el ? el.value : ''; }
+function emCall(fn, args, ok, fail){
+  var r = google.script.run.withSuccessHandler(ok).withFailureHandler(fail || function(e){ showToast((e && e.message) || String(e), true); });
+  r[fn].apply(r, args);
+}
+function emMsg(text, kind){
+  var el = document.getElementById('em-msg');
+  el.textContent = text || ''; el.className = 'em-msg' + (text ? ' ' + (kind || 'err') : '');
+}
+function emBusy(btn, on, label){
+  if(!btn) return;
+  if(on){ btn.dataset.old = btn.textContent; btn.textContent = label || 'Working...'; btn.disabled = true; }
+  else { if(btn.dataset.old) btn.textContent = btn.dataset.old; btn.disabled = false; }
+}
+
+/* ---------- history ---------- */
+function emCacheKey(){ return 'innersparc_em_' + String((CURRENT_USER && CURRENT_USER.email) || '').toLowerCase(); }
+function emLoad(){
+  if(!CURRENT_USER) return;
+  var emRole = String((CURRENT_USER && CURRENT_USER.role) || '').toLowerCase();
+  if(emRole !== 'agent' && emRole !== 'admin') return;
+
+  // never show a previous user's emails if someone else logs in without a page reload
+  if(EM_.owner !== CURRENT_USER.email){ EM_.owner = CURRENT_USER.email; EM_.campaigns = []; EM_.users = null; EM_.full = {}; EM_.loaded = false; }
+
+  var tb = document.getElementById('em-tbody');
+  if(!EM_.loaded){
+    try{
+      var raw = sessionStorage.getItem(emCacheKey());
+      if(raw){ var cached = JSON.parse(raw); EM_.campaigns = cached.campaigns || []; EM_.testMode = !!cached.testMode; EM_.loaded = true; }
+    }catch(e){}
+  }
+  var hadCache = EM_.loaded;
+  if(hadCache) emRender();   // show what we already have instantly, refresh in the background
+  else tb.innerHTML = '<tr><td colspan="6" class="dashboard-loading">Loading...</td></tr>';
+
+  var user = CURRENT_USER;
+  var request = EM_.loadRequest = {};
+  var refresh = document.getElementById('em-refresh');
+  var label = document.getElementById('em-refresh-label');
+  refresh.disabled = true;
+  refresh.setAttribute('aria-busy', 'true');
+  label.textContent = 'Refreshing...';
+  function finish(){
+    if (EM_.loadRequest !== request) return false;
+    refresh.disabled = false;
+    refresh.removeAttribute('aria-busy');
+    label.textContent = 'Refresh';
+    return CURRENT_USER === user;
+  }
+
+  emCall('ec_listCampaigns', [user.email], function(res){
+    if (!finish()) return;
+    if(!res || !res.ok){
+      var m = (res && res.error) || 'Could not load emails.';
+      if(hadCache) showToast(m, true);
+      else tb.innerHTML = '<tr><td colspan="6" class="dashboard-loading">' + emEsc(m) + '</td></tr>';
+      return;
+    }
+    EM_.campaigns = res.campaigns || []; EM_.testMode = !!res.testMode; EM_.full = {}; EM_.loaded = true;
+    try{ sessionStorage.setItem(emCacheKey(), JSON.stringify({ campaigns: EM_.campaigns, testMode: EM_.testMode })); }catch(e){}
+    var b = document.getElementById('em-testbanner');
+    if(res.testMode){ b.style.display = 'block'; b.textContent = 'TEST MODE is ON (EmailCampaign.gs). Sends only go to the allowlisted addresses, so counts below may be lower than your real audience.'; }
+    else b.style.display = 'none';
+    emRender();
+  }, function(e){
+    if (!finish()) return;
+    var m = (e && e.message) || 'Could not load emails.';
+    if(hadCache) showToast(m, true);
+    else tb.innerHTML = '<tr><td colspan="6" class="dashboard-loading">' + emEsc(m) + '</td></tr>';
+  });
+}
+function emPill(status){
+  var m = { 'Sent':'pill-completed','Draft':'pill-neutral','Scheduled':'pill-inprogress','Sending':'pill-inprogress','Partially Sent':'pill-inprogress','Failed':'pill-lost' };
+  return '<span class="pill ' + (m[status] || 'pill-neutral') + '">' + emEsc(status) + '</span>';
+}
+function emOpened(c){
+  if (!c.openSent) return '-';
+  var rate = Math.round(c.openedCount / c.openSent * 1000) / 10;
+  return c.openedCount + ' of ' + c.openSent + ' (' + rate + '%)';
+}
+function emRender(){
+  var term = emVal('em-search').trim().toLowerCase(), st = emVal('em-status');
+  var tb = document.getElementById('em-tbody');
+  var list = EM_.campaigns.filter(function(c){
+    if(st && c.status !== st) return false;
+    if(!term) return true;
+    return [c.campaignId, c.subject, c.audienceLabel, c.status, c.snippet].join(' ').toLowerCase().indexOf(term) > -1;
+  });
+  if(!list.length){ tb.innerHTML = '<tr><td colspan="6"><div class="empty-state"><div class="big">&#9993;</div>' + (EM_.campaigns.length ? 'No emails match.' : 'No emails yet. Click "+ New Email".') + '</div></td></tr>'; return; }
+  tb.innerHTML = list.map(function(c){
+    var when = c.sentAt || c.scheduledForLabel || c.createdAt || '';
+    var opened = emOpened(c);
+    return '<tr onclick="emOpenDetail(\'' + emEsc(c.campaignId) + '\')">' +
+      '<td><strong>' + emEsc(c.subject || '(no subject)') + '</strong><div style="font-size:11px;color:var(--text-soft);">' + emEsc(c.campaignId) + '</div></td>' +
+      '<td>' + emEsc(c.audienceLabel) + '</td><td>' + (c.recipientCount || 0) + '</td><td>' + emEsc(when) + '</td><td>' + opened + '</td><td>' + emPill(c.status) + '</td></tr>';
+  }).join('');
+}
+function emFind(id){ return EM_.campaigns.filter(function(c){ return c.campaignId === id; })[0]; }
+
+/* ---------- composer ---------- */
+function emFill(c){
+  emSelectImage(null);
+  document.getElementById('em-subject').value = c ? c.subject : '';
+  document.getElementById('em-headline').value = c ? c.headline : '';
+  document.getElementById('em-greeting').value = c ? (c.greeting || 'Hi [Agent Name],') : 'Hi [Agent Name],';
+  document.getElementById('em-editor').innerHTML = c && c.bodyHtml ? c.bodyHtml : '<p><br></p>';
+  EM_SEL = null;
+  EM_COMPOSER_VERSION++;
+  document.getElementById('em-signoff').value = c ? c.signoff : '';
+  document.getElementById('em-mode').value = c ? c.recipientMode : 'all';
+  EM_.selected = {};
+  EM_.selectedBuyers = {};
+  EM_.selectedLanding = {};
+  document.getElementById('em-landing-page').value = '';
+  if (c && c.recipientMode === 'landing') {
+    String(c.recipientValue || '').split(';').filter(Boolean).forEach(function (token) {
+      EM_.selectedLanding[token] = token;
+    });
+  }
+  document.getElementById('em-user-search').value = '';
+  document.getElementById('em-manual-emails').value = (c && c.recipientMode === 'manual') ? String(c.recipientValue || '').split(';').join('\n') : '';
+  if(c && c.recipientMode === 'role') document.getElementById('em-role').value = c.recipientValue || 'Agent';
+  if(c && (c.recipientMode === 'specific' || c.recipientMode === 'buyers')) String(c.recipientValue || '').split(';').forEach(function(e){ e = e.trim(); if(e) (c.recipientMode === 'buyers' ? EM_.selectedBuyers : EM_.selected)[e.toLowerCase()] = e; });
+  var sch = document.getElementById('em-schedule'); sch.value = '';
+  if(c && c.status === 'Scheduled' && c.scheduledFor){
+    var d = new Date(c.scheduledFor), p = function(n){ return String(n).padStart(2,'0'); };
+    if(!isNaN(d.getTime())) sch.value = d.getFullYear() + '-' + p(d.getMonth()+1) + '-' + p(d.getDate()) + 'T' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+  emMsg('');
+  emModeChange();
+}
+function emNew(){
+  EM_.draftId = ''; document.getElementById('em-composer-title').textContent = 'New Email';
+  emFill(null); document.getElementById('modal-em-composer').classList.add('active');
+}
+function emFetchFull(id, cb){
+  if(EM_.full[id]){ cb(EM_.full[id]); return; }
+  showToast('Loading email...');
+  emCall('ec_getCampaign', [CURRENT_USER.email, id], function(res){
+    if(!res || !res.ok){ showToast((res && res.error) || 'Could not load the email.', true); return; }
+    EM_.full[id] = res.campaign; cb(res.campaign);
+  });
+}
+function emOpenDraft(id){
+  if(!emFind(id)) return;
+  closeModal('modal-em-detail');
+  emFetchFull(id, function(c){
+    EM_.draftId = c.campaignId;
+    document.getElementById('em-composer-title').textContent = (c.status === 'Scheduled' ? 'Edit scheduled email - ' : 'Edit draft - ') + c.campaignId;
+    emFill(c); document.getElementById('modal-em-composer').classList.add('active');
+  });
+}
+function emReuse(id){
+  if(!emFind(id)) return;
+  closeModal('modal-em-detail');
+  emFetchFull(id, function(c){
+    EM_.draftId = '';
+    document.getElementById('em-composer-title').textContent = 'New Email (copied from ' + c.campaignId + ')';
+    emFill(c); document.getElementById('em-schedule').value = '';
+    document.getElementById('modal-em-composer').classList.add('active');
+  });
+}
+function emCmd(cmd, val){
+  var ed = document.getElementById('em-editor'); ed.focus();
+  try{
+    document.execCommand('styleWithCSS', false, false);   // bold/italic/underline become <b>/<i>/<u> (email-safe)
+    document.execCommand(cmd, false, val || null);
+  }catch(e){}
+}
+function emHighlight(){
+  var ed = document.getElementById('em-editor'); ed.focus();
+  try{
+    document.execCommand('styleWithCSS', false, true);    // highlight needs inline background-color
+    var cur = String(document.queryCommandValue('hiliteColor') || document.queryCommandValue('backColor') || '').replace(/\s/g,'').toLowerCase();
+    var already = cur.indexOf('255,235,59') > -1 || cur === '#ffeb3b';
+    var color = already ? 'transparent' : '#FFEB3B';
+    if(!document.execCommand('hiliteColor', false, color)) document.execCommand('backColor', false, color);
+    document.execCommand('styleWithCSS', false, false);
+  }catch(e){}
+}
+function emSaveSel(){
+  try{
+    var ed = document.getElementById('em-editor');
+    if(document.activeElement !== ed) return;      // only remember the spot while the editor is really being used
+    var s = window.getSelection();
+    if(s && s.rangeCount){
+      var r = s.getRangeAt(0);
+      if(ed.contains(r.commonAncestorContainer)) EM_SEL = r.cloneRange();
+    }
+  }catch(e){}
+  emSyncToolbar();
+}
+function emSyncToolbar(){   // makes the Font and Size boxes show what the cursor/selection is using
+  try{
+    var ed = document.getElementById('em-editor');
+    if(document.activeElement !== ed) return;
+    var s = window.getSelection(); if(!s.rangeCount) return;
+    var n = s.getRangeAt(0).startContainer;
+    if(n.nodeType === 3) n = n.parentNode;
+    if(!n || !ed.contains(n)) return;
+    var cs = getComputedStyle(n), edcs = getComputedStyle(ed);
+    var first = function(f){ return String(f || '').split(',')[0].replace(/["']/g, '').trim(); };
+    var fam = first(cs.fontFamily); if(fam === first(edcs.fontFamily)) fam = 'Arial';   // plain text = the email's default font
+    var size = String(Math.round(parseFloat(cs.fontSize)));
+    var fs = document.getElementById('em-fontsel'), ss = document.getElementById('em-sizesel');
+    fs.options[0].text = 'Font'; fs.value = fam;
+    if(fs.value !== fam){ fs.value = ''; fs.options[0].text = fam; }
+    ss.options[0].text = 'Size'; ss.value = size;
+    if(ss.value !== size){ ss.value = ''; ss.options[0].text = size; }
+  }catch(e){}
+}
+function emApplyColor(kind, color){
+  var ed = document.getElementById('em-editor'); ed.focus();
+  try{
+    if(EM_SEL){ var s = window.getSelection(); s.removeAllRanges(); s.addRange(EM_SEL); }
+    document.execCommand('styleWithCSS', false, true);   // colors need inline style
+    if(kind === 'hilite'){
+      if(!document.execCommand('hiliteColor', false, color)) document.execCommand('backColor', false, color);
+    } else {
+      document.execCommand('foreColor', false, color);
+    }
+    document.execCommand('styleWithCSS', false, false);
+  }catch(e){}
+  emSaveSel();
+}
+function emRestoreSel(){
+  var ed = document.getElementById('em-editor');
+  var wasFocused = (document.activeElement === ed);
+  ed.focus();
+  if(!wasFocused && EM_SEL){
+    try{ var s = window.getSelection(); s.removeAllRanges(); s.addRange(EM_SEL); }catch(e){}
+  }
+}
+function emFontName(name){
+  if(!name) return;
+  emRestoreSel();
+  try{
+    document.execCommand('styleWithCSS', false, true);
+    document.execCommand('fontName', false, name);
+    document.execCommand('styleWithCSS', false, false);
+  }catch(e){}
+  emSaveSel();
+}
+function emFontSize(px){
+  if(!px) return;
+  emRestoreSel();
+  var s = window.getSelection(), ed = document.getElementById('em-editor');
+  if(!s.rangeCount || s.isCollapsed){ showToast('Select the text first, then pick a size.', true); return; }
+  try{
+    document.execCommand('styleWithCSS', false, false);
+    document.execCommand('fontSize', false, '7');          // browser only knows sizes 1-7, so we swap them for exact px below
+    var made = [];
+    ed.querySelectorAll('font[size="7"]').forEach(function(f){
+      var sp = document.createElement('span');
+      sp.style.fontSize = px + 'px';
+      while(f.firstChild) sp.appendChild(f.firstChild);
+      f.parentNode.replaceChild(sp, f);
+      sp.querySelectorAll('[style*="font-size"]').forEach(function(n){   // drop older sizes inside so the new one wins
+        n.style.fontSize = '';
+        if(!n.getAttribute('style')) n.removeAttribute('style');
+      });
+      made.push(sp);
+    });
+    if(made.length){
+      var r = document.createRange();
+      r.setStartBefore(made[0]); r.setEndAfter(made[made.length - 1]);
+      s.removeAllRanges(); s.addRange(r);
+    }
+  }catch(e){}
+  emSaveSel();
+}
+function emNormalColor(){
+  emRestoreSel();
+  try{
+    document.execCommand('styleWithCSS', false, true);
+    document.execCommand('foreColor', false, '#2B2B33');   // the email's normal text color
+    if(!document.execCommand('hiliteColor', false, 'transparent')) document.execCommand('backColor', false, 'transparent');
+    document.execCommand('styleWithCSS', false, false);
+  }catch(e){}
+  emSaveSel();
+}
+document.addEventListener('selectionchange', emSaveSel);   // keeps the last cursor/selection spot in the editor
+
+var EM_PALETTE = [
+  ['#000000','#434343','#666666','#999999','#b7b7b7','#cccccc','#d9d9d9','#efefef','#f3f3f3','#ffffff'],
+  ['#980000','#ff0000','#ff9900','#ffff00','#00ff00','#00ffff','#4a86e8','#0000ff','#9900ff','#ff00ff'],
+  ['#e6b8af','#f4cccc','#fce5cd','#fff2cc','#d9ead3','#d0e0e3','#c9daf8','#cfe2f3','#d9d2e9','#ead1dc'],
+  ['#dd7e6b','#ea9999','#f9cb9c','#ffe599','#b6d7a8','#a2c4c9','#a4c2f4','#9fc5e8','#b4a7d6','#d5a6bd'],
+  ['#cc4125','#e06666','#f6b26b','#ffd966','#93c47d','#76a5af','#6d9eeb','#6fa8dc','#8e7cc3','#c27ba0'],
+  ['#a61c00','#cc0000','#e69138','#f1c232','#6aa84f','#45818e','#3c78d8','#3d85c6','#674ea7','#a64d79'],
+  ['#85200c','#990000','#b45f06','#bf9000','#38761d','#134f5c','#1155cc','#0b5394','#351c75','#741b47'],
+  ['#5b0f00','#660000','#783f04','#7f6000','#274e13','#0c343d','#1c4587','#073763','#20124d','#4c1130']
+];
+function emBuildPalettes(){
+  ['fore','hilite'].forEach(function(kind){
+    var box = document.getElementById('em-pal-' + kind); if(!box) return;
+    var html = '<div class="em-pal-reset" onclick="emPickColor(\'' + kind + '\', \'\')">' +
+      (kind === 'hilite' ? '&#10005;&nbsp; None' : '&#8635;&nbsp; Default color') + '</div><div class="em-pal-grid">';
+    EM_PALETTE.forEach(function(row){
+      row.forEach(function(c){
+        html += '<span class="em-sw" style="background:' + c + '" title="' + c + '" onclick="emPickColor(\'' + kind + '\',\'' + c + '\')"></span>';
+      });
+    });
+    html += '</div><label class="em-pal-custom" onmousedown="emSaveSel(); event.stopPropagation();">+ Custom color' +
+      '<input type="color" value="' + (kind === 'hilite' ? '#FFEB3B' : '#C62828') + '" onchange="emPickColor(\'' + kind + '\', this.value)"></label>';
+    box.innerHTML = html;
+  });
+}
+function emClosePals(){
+  document.querySelectorAll('.em-pal').forEach(function(p){ p.classList.remove('open'); });
+}
+function emTogglePal(kind){
+  var box = document.getElementById('em-pal-' + kind), wasOpen = box.classList.contains('open');
+  emClosePals();
+  if(!wasOpen) box.classList.add('open');
+}
+function emPickColor(kind, color){   // color '' = back to normal (Default color / None)
+  emRestoreSel();
+  try{
+    document.execCommand('styleWithCSS', false, true);
+    if(kind === 'hilite'){
+      var h = color || 'transparent';
+      if(!document.execCommand('hiliteColor', false, h)) document.execCommand('backColor', false, h);
+    } else {
+      document.execCommand('foreColor', false, color || '#2B2B33');
+    }
+    document.execCommand('styleWithCSS', false, false);
+  }catch(e){}
+  if(color){ var bar = document.getElementById('em-bar-' + kind); if(bar) bar.style.background = color; }
+  emClosePals();
+  emSaveSel();
+}
+document.addEventListener('mousedown', function(e){
+  if(!(e.target.closest && e.target.closest('.em-palwrap'))) emClosePals();
+}, true);
+emBuildPalettes();
+
+function emInsertAgentName(){
+  var signoff = document.getElementById('em-signoff');
+  signoff.setRangeText('[Agent Name]', signoff.selectionStart, signoff.selectionEnd, 'end');
+  signoff.focus();
+}
+function emSelectImage(image){
+  if (EM_SELECTED_IMAGE) EM_SELECTED_IMAGE.classList.remove('em-image-selected');
+  EM_SELECTED_IMAGE = image;
+  if (image) image.classList.add('em-image-selected');
+  emPositionImageTools();
+}
+function emPositionImageTools(){
+  var tools = document.getElementById('em-image-tools');
+  var handle = document.getElementById('em-image-resize');
+  handle.hidden = true;
+  var editor = document.getElementById('em-editor');
+  if (!EM_SELECTED_IMAGE || !editor.contains(EM_SELECTED_IMAGE)) {
+    tools.hidden = true;
+    return;
+  }
+  var image = EM_SELECTED_IMAGE.getBoundingClientRect();
+  var viewport = editor.getBoundingClientRect();
+  var modal = editor.closest('.modal').getBoundingClientRect();
+  var visibleTop = Math.max(viewport.top, modal.top);
+  var visibleBottom = Math.min(viewport.bottom, modal.bottom);
+  tools.hidden = image.bottom <= visibleTop || image.top >= visibleBottom || !image.width;
+  if (tools.hidden) return;
+  var area = tools.parentElement.getBoundingClientRect();
+  var left = Math.max(0, Math.min(image.left - area.left, area.width - tools.offsetWidth));
+  var above = image.top - tools.offsetHeight - 6;
+  var top = above >= modal.top ? above : Math.max(visibleTop, image.top + 6);
+  tools.style.left = left + 'px';
+  tools.style.top = (top - area.top) + 'px';
+  if (image.bottom >= visibleTop && image.bottom <= visibleBottom && image.right <= viewport.right) {
+    handle.hidden = false;
+    handle.style.left = (image.right - area.left) + 'px';
+    handle.style.top = (image.bottom - area.top) + 'px';
+  }
+}
+function emSizeImage(percent){
+  if (!EM_SELECTED_IMAGE) return;
+  EM_SELECTED_IMAGE.style.width = percent + '%';
+  EM_SELECTED_IMAGE.style.maxWidth = '100%';
+  EM_SELECTED_IMAGE.style.height = 'auto';
+  EM_SELECTED_IMAGE.removeAttribute('height');
+  EM_SELECTED_IMAGE.setAttribute('width', percent + '%');
+  emPositionImageTools();
+}
+function emAlignImage(alignment){
+  if (!EM_SELECTED_IMAGE) return;
+  EM_SELECTED_IMAGE.style.display = 'block';
+  EM_SELECTED_IMAGE.style.marginLeft = alignment === 'left' ? '0' : 'auto';
+  EM_SELECTED_IMAGE.style.marginRight = alignment === 'right' ? '0' : 'auto';
+  emPositionImageTools();
+}
+function emRemoveImage(){
+  if (!EM_SELECTED_IMAGE) return;
+  EM_SELECTED_IMAGE.remove();
+  emSelectImage(null);
+  document.getElementById('em-editor').focus();
+}
+var emResizeHandle = document.getElementById('em-image-resize');
+emResizeHandle.addEventListener('pointerdown', function(event){
+  if (event.button !== 0 || !EM_SELECTED_IMAGE) return;
+  event.preventDefault();
+  var image = EM_SELECTED_IMAGE;
+  var startX = event.clientX;
+  var startWidth = image.getBoundingClientRect().width;
+  var available = image.parentElement.getBoundingClientRect().width;
+  if (image.parentElement.id === 'em-editor') {
+    var editor = image.parentElement;
+    var style = getComputedStyle(editor);
+    available = editor.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  }
+  if (available <= 0) return;
+  var pointer = event.pointerId;
+  this.setPointerCapture(pointer);
+  function resize(move){
+    if (move.pointerId !== pointer || EM_SELECTED_IMAGE !== image) return;
+    var delta = move.clientX - startX;
+    if (image.style.marginLeft === 'auto') delta *= image.style.marginRight === 'auto' ? 2 : -1;
+    emSizeImage(Math.max(5, Math.min(100, Math.round(100 * (startWidth + delta) / available))));
+  }
+  this.addEventListener('pointermove', resize);
+  this.addEventListener('lostpointercapture', function(){
+    this.removeEventListener('pointermove', resize);
+  }, { once: true });
+});
+window.addEventListener('resize', emPositionImageTools);
+document.getElementById('modal-em-composer').addEventListener('scroll', emPositionImageTools, true);
+document.addEventListener('click', function(event){
+  if (event.target.closest('#em-image-tools, #em-image-resize')) return;
+  emSelectImage(event.target.matches('#em-editor img') ? event.target : null);
+});
+document.getElementById('em-editor').addEventListener('input', function(){
+  if (EM_SELECTED_IMAGE && !this.contains(EM_SELECTED_IMAGE)) emSelectImage(null);
+});
+document.getElementById('em-image-tools').addEventListener('keydown', function(event){
+  if (event.key === 'Escape') {
+    event.stopPropagation();
+    emSelectImage(null);
+    document.getElementById('em-editor').focus();
+  }
+});
+function emPickImage(){
+  emSaveSel();
+  document.getElementById('em-image-file').click();
+}
+function emInsertImage(input){
+  var file = input.files[0];
+  input.value = '';
+  if (!file) return;
+  if (!/^image\/(png|jpeg|gif)$/.test(file.type) || file.size > 450 * 1024) {
+    showToast('Choose a PNG, JPEG, or GIF up to 450 KB.', true);
+    return;
+  }
+  var version = EM_COMPOSER_VERSION;
+  var range = EM_SEL && EM_SEL.cloneRange();
+  var reader = new FileReader();
+  reader.onerror = function(){ showToast('Could not read the image file.', true); };
+  reader.onload = function(){
+    if (version !== EM_COMPOSER_VERSION || !document.getElementById('modal-em-composer').classList.contains('active')) return;
+    var editor = document.getElementById('em-editor');
+    if (editor.innerHTML.length + reader.result.length > 950000) {
+      showToast('This email is too large. Remove an image or choose a smaller file.', true);
+      return;
+    }
+    editor.focus();
+    var selection = window.getSelection();
+    if (range && editor.contains(range.commonAncestorContainer)) {
+      selection.removeAllRanges();
+      selection.addRange(range);
+    } else {
+      selection.selectAllChildren(editor);
+      selection.collapseToEnd();
+    }
+    var img = document.createElement('img');
+    img.src = reader.result;
+    img.alt = file.name;
+    img.style.cssText = 'max-width:100%;height:auto;';
+    emCmd('insertHTML', img.outerHTML);
+    emSaveSel();
+  };
+  reader.readAsDataURL(file);
+}
+function emLink(){
+  var url = window.prompt('Link URL (https://...):', 'https://');
+  if(!url) return;
+  if(!/^(https?:\/\/|mailto:)/i.test(url.trim())){ showToast('Only http(s) or mailto links are allowed.', true); return; }
+  emCmd('createLink', url.trim());
+}
+function emModeChange(){
+  var mode = emVal('em-mode');
+  document.getElementById('em-role').style.display = mode === 'role' ? '' : 'none';
+  var hasPicker = ['specific', 'buyers', 'landing'].indexOf(mode) >= 0;
+  document.getElementById('em-specific').style.display = hasPicker ? '' : 'none';
+  document.getElementById('em-landing-filter').style.display = mode === 'landing' ? '' : 'none';
+  document.getElementById('em-landing-select').hidden = true;
+  document.getElementById('em-manual').style.display = mode === 'manual' ? '' : 'none';
+  if(hasPicker) emLoadUsers(mode);
+  emQueueCount();
+}
+function emLoadUsers(mode){
+  var buyers = mode === 'buyers', landing = mode === 'landing';
+  if (!buyers && !landing && EM_.users) { emRenderUsers(); return; }
+  if (buyers) EM_.buyers = null;
+  if (landing) EM_.landing = null;
+  var box = document.getElementById('em-users');
+  box.textContent = 'Loading...';
+  var request = EM_.recipientRequest = {};
+  var user = CURRENT_USER;
+  function current(){ return request === EM_.recipientRequest && CURRENT_USER === user && emVal('em-mode') === mode; }
+  function fail(){ if (current()) box.textContent = 'Could not load recipients.'; }
+  var endpoint = landing ? 'ec_listLandingRecipients' : buyers ? 'ec_listBuyerRecipients' : 'ec_listRecipients';
+  emCall(endpoint, buyers || landing ? [user.email, user.calendarToken] : [user.email], function(res){
+      if (!current()) return;
+      if (!res || !res.ok) { box.textContent = (res && res.error) || 'Could not load recipients.'; return; }
+      if (landing) {
+        EM_.landing = res.users || [];
+        var pageSelect = document.getElementById('em-landing-page');
+        var page = pageSelect.value;
+        var pages = Array.from(new Set(EM_.landing.map(function (contact) { return contact.role; }))).filter(Boolean).sort();
+        pageSelect.replaceChildren(new Option('All landing pages', ''));
+        pages.forEach(function (label) { pageSelect.add(new Option(label, label)); });
+        pageSelect.value = pages.indexOf(page) >= 0 ? page : '';
+        var available = new Set(EM_.landing.map(function (contact) { return contact.token; }));
+        Object.keys(EM_.selectedLanding).forEach(function (token) {
+          if (!available.has(token)) delete EM_.selectedLanding[token];
+        });
+        emQueueCount();
+      } else if (buyers) EM_.buyers = res.users || [];
+      else EM_.users = res.users || [];
+      emRenderUsers();
+    }, fail);
+}
+function emRenderUsers(){
+  var box = document.getElementById('em-users');
+  var mode = emVal('em-mode'), buyers = mode === 'buyers', landing = mode === 'landing';
+  var users = landing ? EM_.landing : buyers ? EM_.buyers : EM_.users;
+  var selected = landing ? EM_.selectedLanding : buyers ? EM_.selectedBuyers : EM_.selected;
+  if(!users) return;
+  var term = emVal('em-user-search').trim().toLowerCase();
+  var page = landing ? emVal('em-landing-page') : '';
+  var list = users.filter(function(u){
+    return (!page || u.role === page) && (!term || (u.name + ' ' + u.email + ' ' + u.role).toLowerCase().indexOf(term) > -1);
+  });
+  var selectShown = document.getElementById('em-landing-select');
+  selectShown.hidden = !landing || !list.length;
+  if (landing) selectShown.textContent = list.every(function (u) { return selected[u.token]; })
+    ? 'Clear shown leads' : 'Select shown leads';
+  box.innerHTML = list.map(function(u){
+    var token = landing ? u.token : buyers ? u.email : u.email + '|' + u.role;
+    var k = landing ? token : token.toLowerCase();
+    var on = selected[k] || selected[u.email.toLowerCase()];
+    return '<label class="em-rrow"><input type="checkbox" data-token="' + emEsc(token) + '"' + (on ? ' checked' : '') + ' onchange="emToggleUser(this)">' +
+      '<span><strong>' + emEsc(u.name) + '</strong><br><small>' + emEsc(u.email) + ' &middot; <b>' + emEsc(u.role) + '</b></small></span></label>';
+  }).join('') || '<div style="padding:10px;color:var(--text-soft);font-size:13px;">No matches.</div>';
+}
+function emToggleShownLanding(){
+  if (emVal('em-mode') !== 'landing') return;
+  var boxes = Array.from(document.querySelectorAll('#em-users input[data-token]'));
+  var clear = boxes.every(function (box) { return box.checked; });
+  boxes.forEach(function (box) {
+    var token = box.getAttribute('data-token');
+    if (clear) delete EM_.selectedLanding[token];
+    else EM_.selectedLanding[token] = token;
+  });
+  emRenderUsers();
+  emQueueCount();
+}
+function emToggleUser(cb){
+  var token = cb.getAttribute('data-token'), mode = emVal('em-mode');
+  var k = mode === 'landing' ? token : token.toLowerCase();
+  var bare = token.split('|')[0].toLowerCase();
+  var selected = mode === 'landing' ? EM_.selectedLanding : mode === 'buyers' ? EM_.selectedBuyers : EM_.selected;
+  if(cb.checked) selected[k] = token;
+  else { delete selected[k]; delete selected[bare]; }
+  if (mode === 'landing') {
+    document.getElementById('em-landing-select').textContent = document.querySelector('#em-users input:not(:checked)')
+      ? 'Select shown leads' : 'Clear shown leads';
+  }
+  emQueueCount();
+}
+function emRecipientValue(){
+  var mode = emVal('em-mode');
+  if(mode === 'role') return emVal('em-role');
+  if(mode === 'manual') return emVal('em-manual-emails').trim();
+  if(mode === 'buyers') return Object.keys(EM_.selectedBuyers).join(';');
+  if(mode === 'landing') return Object.keys(EM_.selectedLanding).join(';');
+  if(mode === 'specific') return Object.keys(EM_.selected).map(function(k){ return EM_.selected[k]; }).join(';');
+  return '';
+}
+function emQueueCount(){
+  var mode = emVal('em-mode'), value = emRecipientValue(), el = document.getElementById('em-count');
+  clearTimeout(EM_.countTimer);
+  if(['specific', 'buyers', 'landing'].indexOf(mode) >= 0 && !value){ el.textContent = 'Select at least one recipient.'; return; }
+  if(mode === 'manual' && !value){ el.textContent = 'Enter at least one buyer email.'; return; }
+  el.textContent = 'Counting...';
+  EM_.countTimer = setTimeout(function(){
+    emCall('ec_previewRecipients', [CURRENT_USER.email, mode, value, CURRENT_USER.calendarToken], function(res){
+      if(emVal('em-mode') !== mode || emRecipientValue() !== value) return;
+      if(!res || !res.ok){ el.textContent = (res && res.error) || 'Could not count recipients.'; return; }
+      el.textContent = res.count + ' recipient' + (res.count === 1 ? '' : 's') + (res.testMode ? ' (test mode: allowlist only)' : '');
+    }, function(){ el.textContent = 'Could not count recipients.'; });
+  }, 350);
+}
+function emCollect(){
+  var ed = document.getElementById('em-editor');
+  var hasText = String(ed.innerText || '').replace(/\u00a0/g, ' ').trim().length > 0;
+  var body = ed.cloneNode(true);
+  body.querySelectorAll('.em-image-selected').forEach(function(img){
+    img.classList.remove('em-image-selected');
+    if (!img.className) img.removeAttribute('class');
+  });
+  return { campaignId: EM_.draftId, subject: emVal('em-subject').trim(), headline: emVal('em-headline').trim(),
+    greeting: emVal('em-greeting').trim(), bodyHtml: (hasText || ed.querySelector('img[src^="https://"], img[src^="data:image/"]')) ? body.innerHTML : '', signoff: emVal('em-signoff').trim(),
+    recipientMode: emVal('em-mode'), recipientValue: emRecipientValue() };
+}
+
+/* ---------- actions ---------- */
+function emPreview(){ emShowPreview(emCollect()); }
+
+function emShowPreview(c){
+  var html = emBuildPreviewHtml(c);
+  document.getElementById('modal-em-preview').classList.add('active');
+
+  // Build a brand-new iframe every time instead of reusing the old one.
+  var old = document.getElementById('em-preview-frame');
+  var f = document.createElement('iframe');
+  f.id = 'em-preview-frame';
+  f.title = 'Email preview';
+  f.setAttribute('sandbox', '');
+  f.style.cssText = 'width:100%;height:65vh;border:1px solid var(--border);border-radius:8px;background:#fff;';
+  old.parentNode.replaceChild(f, old);
+  f.srcdoc = html;
+}
+
+/* Browser-side copy of ec_buildHtml_ in EmailCampaign.gs. If you change the
+   email layout there, mirror the change here. */
+var EM_LOGO_URL = 'https://i.imgur.com/TcCQCER.png';
+var EM_STYLE_MAP = {
+  p:'margin:0 0 14px;font-size:15px;line-height:1.7;color:#2B2B33',
+  div:'font-size:15px;line-height:1.7;color:#2B2B33',
+  h1:'margin:0 0 10px;font-size:24px;line-height:1.3;font-weight:700;color:#1B1B22',
+  h2:'margin:0 0 9px;font-size:20px;line-height:1.3;font-weight:700;color:#1B1B22',
+  h3:'margin:0 0 8px;font-size:17px;line-height:1.35;font-weight:700;color:#1B1B22',
+  ul:'margin:0 0 14px;padding-left:24px',
+  ol:'margin:0 0 14px;padding-left:24px',
+  li:'margin:0 0 6px;font-size:15px;line-height:1.7',
+  blockquote:'margin:0 0 14px;padding:10px 16px;border-left:4px solid #222689;background:#F6F7FB;color:#5C5C68',
+  a:'color:#222689;text-decoration:underline',
+  b:'font-weight:700',
+  strong:'font-weight:700'
+};
+function emPreviewBody(html, name){
+  var doc = new DOMParser().parseFromString('<body>' + String(html || '').replace(/\[Agent Name\]/g, emEsc(name)) + '</body>', 'text/html');
+  doc.querySelectorAll('script,iframe,object,embed,form,input,select,textarea,svg,math,link,meta,base,style,applet,audio,video,source,track,canvas,noscript,template')
+    .forEach(function(n){ n.remove(); });
+  doc.body.querySelectorAll('*').forEach(function(el){
+    Array.prototype.slice.call(el.attributes).forEach(function(a){ if(/^on/i.test(a.name)) el.removeAttribute(a.name); });
+    var tag = el.tagName.toLowerCase();
+    if(EM_STYLE_MAP[tag]) el.setAttribute('style', EM_STYLE_MAP[tag] + ';' + (el.getAttribute('style') || ''));
+    if(tag === 'a') el.setAttribute('href', '#');
+  });
+  return doc.body.innerHTML;
+}
+function emBuildPreviewHtml(c){
+  var who = 'Juan Dela Cruz';
+  var greeting = String(c.greeting || 'Hi [Agent Name],').replace(/\[Agent Name\]/g, who);
+  var signoff = String(c.signoff || '').replace(/\[Agent Name\]/g, who).split(/\n\s*\n/)
+    .filter(function(p){ return p.trim(); })
+    .map(function(p){ return '<p style="margin:0 0 14px;font-size:15px;line-height:1.7;color:#2B2B33;">' + emEsc(p).replace(/\n/g,'<br>') + '</p>'; }).join('');
+  return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>' +
+    '<body style="margin:0;padding:0;background:#F3F4FA;font-family:Arial,Helvetica,sans-serif;color:#2B2B33;">' +
+    '<div style="padding:24px 10px;"><div style="max-width:620px;margin:0 auto;background:#fff;border:1px solid #E3E7F0;border-radius:14px;overflow:hidden;">' +
+      '<div style="text-align:center;padding:26px 28px 16px;">' +
+        '<img src="' + EM_LOGO_URL + '" alt="Inner SPARC Realty Corporation" width="150" style="display:block;margin:0 auto 10px;max-width:60%;height:auto;">' +
+        '<div style="font-size:19px;font-weight:700;color:#222689;">Inner SPARC Realty Corporation</div>' +
+        (c.headline ? '<div style="font-size:13px;color:#8B8B98;margin-top:3px;">' + emEsc(c.headline) + '</div>' : '') +
+      '</div><div style="height:3px;background:#1C7D38;"></div>' +
+      '<div style="padding:26px 30px 8px;">' +
+        '<div style="font-size:22px;font-weight:700;color:#1B1B22;margin:0 0 12px;">' + emEsc(greeting) + '</div>' +
+        emPreviewBody(c.bodyHtml, who) + signoff +
+      '</div>' +
+      '<div style="border-top:1px solid #EDEDF3;margin:10px 30px 0;padding:16px 0 22px;font-size:12px;line-height:1.6;color:#9A9AA6;">If you have questions, please coordinate with the Inner SPARC Realty team.</div>' +
+      '<div style="border-top:1px solid #EDEDF3;text-align:center;padding:14px;font-size:12px;color:#222689;font-weight:700;">Together, We Rise. Together, We Grow!</div>' +
+      '<img src="https://i.imgur.com/j4iFl10.png" alt="Inner SPARC Realty Corporation" width="620" style="display:block;width:100%;max-width:620px;height:auto;border:0;">' +
+    '</div></div></body></html>';
+}
+function emTest(btn){
+  emMsg(''); emBusy(btn, true, 'Sending...');
+  emCall('ec_sendTestEmail', [CURRENT_USER.email, emCollect()], function(res){
+    emBusy(btn, false);
+    if(!res || !res.ok){ emMsg((res && res.error) || 'Test email failed.'); return; }
+    emMsg('Test email sent to ' + res.sentTo + '.', 'ok');
+  }, function(e){ emBusy(btn, false); emMsg((e && e.message) || 'Test email failed.'); });
+}
+function emSaveDraft(btn){
+  emMsg(''); emBusy(btn, true, 'Saving...');
+  emCall('ec_saveDraft', [CURRENT_USER.email, emCollect(), CURRENT_USER.calendarToken], function(res){
+    emBusy(btn, false);
+    if(!res || !res.ok){ emMsg((res && res.error) || 'Could not save the draft.'); return; }
+    EM_.draftId = res.campaignId;
+    document.getElementById('em-composer-title').textContent = 'Edit draft - ' + res.campaignId;
+    emMsg('Draft saved.', 'ok'); emLoad();
+  }, function(e){ emBusy(btn, false); emMsg((e && e.message) || 'Could not save the draft.'); });
+}
+function emSend(btn){
+  var p = emCollect(); emMsg('');
+  if(!p.subject){ emMsg('Please enter a subject.'); return; }
+  emBusy(btn, true, 'Checking...');
+  emCall('ec_previewRecipients', [CURRENT_USER.email, p.recipientMode, p.recipientValue, CURRENT_USER.calendarToken], function(res){
+    if(!res || !res.ok){ emBusy(btn, false); emMsg((res && res.error) || 'Could not check the audience.'); return; }
+    if(!res.count){ emBusy(btn, false); emMsg('That audience has zero recipients, so nothing would be sent.'); return; }
+    if(!confirm('Send "' + p.subject + '" to ' + res.count + ' recipient(s) now?' + (res.testMode ? '\n\n(TEST MODE: allowlisted addresses only)' : ''))){ emBusy(btn, false); return; }
+    btn.textContent = 'Sending...';
+    emCall('ec_sendCampaign', [CURRENT_USER.email, p, CURRENT_USER.calendarToken], function(r){
+      emBusy(btn, false);
+      if(!r || r.ok !== true){ emMsg((r && r.error) || 'The email was not sent.'); emLoad(); return; }
+      showToast('Sent ' + r.successCount + ' of ' + r.recipientCount + (r.failureCount ? ' (' + r.failureCount + ' failed)' : ''));
+      EM_.draftId = ''; closeModal('modal-em-composer'); emLoad();
+    }, function(e){ emBusy(btn, false); emMsg('Send did not complete: ' + ((e && e.message) || 'no response') + '. Check the history list before retrying.'); emLoad(); });
+  }, function(e){ emBusy(btn, false); emMsg((e && e.message) || 'Could not check the audience.'); });
+}
+function emSchedule(btn){
+  var p = emCollect(), raw = emVal('em-schedule'); emMsg('');
+  if(!raw){ emMsg('Choose a date and time first, or use "Send now".'); return; }
+  var when = new Date(raw);
+  if(isNaN(when.getTime()) || when.getTime() <= Date.now() + 60000){ emMsg('Choose a time at least a minute in the future.'); return; }
+  emBusy(btn, true, 'Scheduling...');
+  emCall('ec_scheduleCampaign', [CURRENT_USER.email, p, when.toISOString(), CURRENT_USER.calendarToken], function(res){
+    emBusy(btn, false);
+    if(!res || !res.ok){ emMsg((res && res.error) || 'Could not schedule.'); return; }
+    showToast('Scheduled for ' + res.scheduledFor);
+    if(res.warning) alert(res.warning);
+    EM_.draftId = ''; closeModal('modal-em-composer'); emLoad();
+  }, function(e){ emBusy(btn, false); emMsg((e && e.message) || 'Could not schedule.'); });
+}
+
+/* ---------- detail ---------- */
+function emRow(l, v){ return '<div class="em-drow"><div class="l">' + emEsc(l) + '</div><div>' + emEsc(v) + '</div></div>'; }
+function emOpenDetail(id){
+  var c = emFind(id); if(!c) return;
+  document.getElementById('em-detail-title').textContent = c.subject || 'Email';
+  var rows = emRow('Status', c.status) + emRow('Campaign ID', c.campaignId) + emRow('Created by', c.createdBy) +
+    emRow('Audience', c.audienceLabel) + emRow('Recipients', String(c.recipientCount || 0)) + emRow('Created', c.createdAt);
+  if(c.sentAt) rows += emRow('Sent', c.sentAt);
+  if(c.status === 'Scheduled') rows += emRow('Scheduled for', c.scheduledForLabel);
+  if(['Sent','Partially Sent','Failed'].indexOf(c.status) > -1)
+    rows += emRow('Delivered', String(c.successCount || 0)) + emRow('Failed', String(c.failureCount || 0)) + emRow('Opened', emOpened(c));
+  document.getElementById('em-detail-body').innerHTML = rows;
+  document.getElementById('em-detail-log').innerHTML = '';
+
+  var a = '';
+  a += '<button class="btn btn-outline" type="button" onclick="emPreviewSaved(\'' + emEsc(c.campaignId) + '\')">Preview</button>';
+  if(c.status === 'Draft' || c.status === 'Scheduled') a += '<button class="btn btn-outline" type="button" onclick="emOpenDraft(\'' + emEsc(c.campaignId) + '\')">Edit</button>';
+  if(c.status === 'Scheduled') a += '<button class="btn btn-outline" type="button" onclick="emCancelSchedule(\'' + emEsc(c.campaignId) + '\')">Cancel schedule</button>';
+  if(['Sent','Partially Sent','Failed'].indexOf(c.status) > -1) a += '<button class="btn btn-outline" type="button" onclick="emReuse(\'' + emEsc(c.campaignId) + '\')">Reuse as new draft</button>';
+  if(['Draft','Sent','Partially Sent','Failed'].indexOf(c.status) > -1) a += '<button class="btn btn-outline" style="color:var(--danger);" type="button" onclick="emDelete(\'' + emEsc(c.campaignId) + '\')">Delete</button>';
+  document.getElementById('em-detail-actions').innerHTML = a;
+  document.getElementById('modal-em-detail').classList.add('active');
+
+  if(['Sent','Partially Sent','Failed'].indexOf(c.status) > -1){
+    document.getElementById('em-detail-log').innerHTML = '<div class="dashboard-loading">Loading send log...</div>';
+    emCall('ec_getCampaignLog', [CURRENT_USER.email, c.campaignId], function(res){
+      var box = document.getElementById('em-detail-log');
+      if(!res || !res.ok){ box.innerHTML = '<div class="dashboard-loading">' + emEsc((res && res.error) || 'Could not load log.') + '</div>'; return; }
+      if(!res.log.length){ box.innerHTML = ''; return; }
+      box.innerHTML = '<h3 style="margin:16px 0 8px;font-size:14px;">Send log</h3><div class="table-wrap"><table><thead><tr><th>Recipient</th><th>Status</th><th>Sent</th><th>Opens</th></tr></thead><tbody>' +
+        res.log.map(function(r){
+          return '<tr><td><strong>' + emEsc(r.displayName || r.email) + '</strong><div style="font-size:11px;color:var(--text-soft);">' + emEsc(r.email) + '</div></td>' +
+            '<td>' + emPill(r.status) + (r.error ? '<div style="font-size:11px;color:var(--danger);">' + emEsc(r.error) + '</div>' : '') + '</td>' +
+            '<td>' + emEsc(r.timestamp) + '</td><td>' + r.openCount + '</td></tr>';
+        }).join('') + '</tbody></table></div>';
+    });
+  }
+}
+function emPreviewSaved(id){
+  if(!emFind(id)) return;
+  emFetchFull(id, function(c){
+    emShowPreview({ headline: c.headline, greeting: c.greeting, bodyHtml: c.bodyHtml, signoff: c.signoff });
+  });
+}
+function emCancelSchedule(id){
+  if(!confirm('Cancel this schedule? It will be kept as a draft.')) return;
+  emCall('ec_cancelSchedule', [CURRENT_USER.email, id], function(res){
+    if(!res || !res.ok){ showToast((res && res.error) || 'Could not cancel.', true); return; }
+    showToast('Schedule canceled. Kept as a draft.'); closeModal('modal-em-detail'); emLoad();
+  });
+}
+function emDelete(id){
+  if(!confirm('Delete this email and its send log/open history permanently? Delivered emails stay in recipients\' inboxes.')) return;
+  emCall('ec_deleteCampaigns', [CURRENT_USER.email, [id]], function(res){
+    if(!res || !res.ok){ showToast((res && res.error) || 'Could not delete.', true); return; }
+    showToast('Deleted.'); closeModal('modal-em-detail');
+    EM_.campaigns = EM_.campaigns.filter(function(c){ return c.campaignId !== id; });
+    emLoad();
+  });
+}
+
+/* ---------- CLIENT REPLIES (chat) ---------- */
+var CM_ = { threads: [], active: '', timer: null };
+
+function cmShowTab(tab){
+  var rep = tab === 'replies';
+  document.getElementById('em-campaign-tools').style.display = rep ? 'none' : '';
+  document.getElementById('em-campaign-table').style.display = rep ? 'none' : '';
+  document.getElementById('cm-panel').style.display = rep ? '' : 'none';
+  document.getElementById('cm-tab-campaigns').className = 'btn ' + (rep ? 'btn-outline' : 'btn-primary');
+  document.getElementById('cm-tab-replies').className = 'btn ' + (rep ? 'btn-primary' : 'btn-outline');
+  if(rep) cmLoad();
+}
+function cmLoad(){
+  emCall('cm_listThreads', [CURRENT_USER.email], function(res){
+    if(!res || !res.ok){ document.getElementById('cm-tbody').innerHTML = '<tr><td colspan="5" class="dashboard-loading">' + emEsc((res && res.error) || 'Could not load.') + '</td></tr>'; return; }
+    CM_.threads = res.threads || []; cmRender();
+  });
+}
+function cmRender(){
+  var term = emVal('cm-search').trim().toLowerCase(), tb = document.getElementById('cm-tbody');
+  var list = CM_.threads.filter(function(t){ return !term || (t.leadName + ' ' + t.clientEmail + ' ' + (t.subject || '')).toLowerCase().indexOf(term) > -1; });
+  if(!list.length){ tb.innerHTML = '<tr><td colspan="5"><div class="empty-state"><div class="big">&#128172;</div>' + (CM_.threads.length ? 'No matches.' : 'No client conversations yet. Welcome emails appear here right away, and campaign emails appear once someone replies.') + '</div></td></tr>'; return; }
+  tb.innerHTML = list.map(function(t){
+    return '<tr onclick="cmOpen(\'' + emEsc(t.threadId) + '\')">' +
+      '<td><strong>' + emEsc(t.leadName) + '</strong>' + (t.unread ? '<span class="cm-unread">' + t.unread + ' new</span>' : '') +
+      '<div style="font-size:11px;color:var(--text-soft);">' + emEsc(t.clientEmail) + '</div></td>' +
+      '<td>' + emEsc(t.subject || '-') + '</td>' +
+      '<td>' + emEsc((t.lastDir === 'Client' ? 'Client: ' : t.lastDir === 'Agent' ? 'You: ' : '') + t.preview) + '</td>' +
+      '<td>' + emEsc(t.lastReply || '-') + '</td><td>&rsaquo;</td></tr>';
+  }).join('');
+}
+function cmOpen(tid){
+  CM_.active = tid;
+  document.getElementById('cm-chat-body').innerHTML = '<div class="dashboard-loading">Loading...</div>';
+  document.getElementById('cm-reply-text').value = '';
+  document.getElementById('modal-cm-chat').classList.add('active');
+  cmReload(true);
+  clearInterval(CM_.timer);
+  CM_.timer = setInterval(function(){
+    if(!document.getElementById('modal-cm-chat').classList.contains('active')){ clearInterval(CM_.timer); return; }
+    cmReload(false);
+  }, 30000);
+}
+function cmReload(scrollDown){
+  var tid = CM_.active; if(!tid) return;
+  emCall('cm_getMessages', [CURRENT_USER.email, tid], function(res){
+    if(tid !== CM_.active) return;
+    var box = document.getElementById('cm-chat-body');
+    if(!res || !res.ok){ box.innerHTML = '<div class="dashboard-loading">' + emEsc((res && res.error) || 'Could not load.') + '</div>'; return; }
+    document.getElementById('cm-chat-title').textContent = res.leadName || 'Conversation';
+    document.getElementById('cm-chat-sub').textContent = res.clientEmail + (res.subject ? ' - ' + res.subject : '') + (res.hasClient ? '' : ' - waiting for the client to reply');
+    var ta = document.getElementById('cm-reply-text'), btn = document.getElementById('cm-send-btn');
+    ta.disabled = !res.hasClient; btn.disabled = !res.hasClient;
+    ta.placeholder = res.hasClient ? 'Write a reply...' : 'You can reply once the client has replied.';
+    box.innerHTML = (res.messages || []).map(function(m){
+      return '<div class="cm-b ' + emEsc(m.dir) + '">' + emEsc(m.body) + '<small>' + emEsc(m.dir === 'Agent' ? 'Inner SPARC' : m.from) + ' &middot; ' + emEsc(m.time) + '</small></div>';
+    }).join('') || '<div class="dashboard-loading">No messages yet.</div>';
+    if(scrollDown) box.scrollTop = box.scrollHeight;
+    cmLoad();
+  });
+}
+function cmSendReply(btn){
+  var text = emVal('cm-reply-text').trim();
+  if(!text){ showToast('Please type a reply.', true); return; }
+  emBusy(btn, true, 'Sending...');
+  emCall('cm_reply', [CURRENT_USER.email, CM_.active, text], function(res){
+    emBusy(btn, false);
+    if(!res || !res.ok){ showToast((res && res.error) || 'Could not send.', true); return; }
+    document.getElementById('cm-reply-text').value = '';
+    showToast('Reply sent.'); cmReload(true);
+  }, function(e){ emBusy(btn, false); showToast((e && e.message) || 'Could not send.', true); });
+}
+function cmCheckNow(btn){
+  emBusy(btn, true, 'Checking...');
+  emCall('cm_syncNow', [CURRENT_USER.email], function(res){
+    emBusy(btn, false);
+    if(!res || !res.ok){ showToast((res && res.error) || 'Could not check.', true); return; }
+    if(CM_.active && document.getElementById('modal-cm-chat').classList.contains('active')) cmReload(true); else cmLoad();
+  }, function(e){ emBusy(btn, false); showToast((e && e.message) || 'Could not check.', true); });
+}
+function cmClose(){ clearInterval(CM_.timer); CM_.active = ''; closeModal('modal-cm-chat'); }
+
+</script>

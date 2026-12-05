@@ -1,0 +1,3794 @@
+<!-- @module Leads | Client-side Leads state, pagination, search/archive search, Lead Details rich-text notes, and Transfer modals. | Dependencies: api/rpc.js, GMerged_Leads, Lead_Activities -->
+<!-- =========================================================
+     LEADS.JS.HTML
+     Extracted from Javascript.html — all Leads-related client logic:
+     CRUD, filters, tag-based smart notes engine, activity log, the
+     merged Lead Details modal (view/edit + activity timeline), and the
+     Admin-only Force Transfer feature.
+
+     Depends on shared helpers still living in the common script file:
+     google.script.run guard, CURRENT_USER, LEADS/AGENTS/PROJECT_MODELS state,
+     beginLoad/isStale, isAdmin, showToast/onError/errorHtml_/showLoadError,
+     closeModal, slug, fmtMoney, fmtDate, loadLookups, uniqueProjects,
+     modelsForProject, COMMISSION_RATE, parseBudgetValue, calculatePotentialIncome.
+
+     Include from Index.html (after the common script) with: include('Leads.js')
+========================================================= -->
+<script>
+  /* ===================== LEADS ===================== */
+
+  // Agent vs Admin Leads List column headers (Section 4 & 5 of the CRM
+  // requirements). Budget + Potential Income are shown to both roles;
+  // Agent is an Admin-only extra column. The trailing blank header is for
+  // the existing row-action buttons and is unrelated to role.
+
+  // Inline SVG icons for row actions (no external icon-font dependency)
+    var ICON_EYE = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+    var ICON_TRANSFER = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 1l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 23l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>';
+    var ICON_TRASH = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>';
+    var CURRENT_RENDERED_LEADS = {};
+
+  var ICON_LOST = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></svg>';
+
+  // Keeps an unknown/legacy value (e.g. "Cash") selectable so editing never blanks it.
+  function ensureLegacySelectOption_(selectEl, value) {
+    if (!selectEl) return;
+    Array.prototype.slice.call(selectEl.options).forEach(function (o) {
+      if (o.getAttribute('data-legacy')) selectEl.removeChild(o);
+    });
+    var v = String(value || '').trim();
+    if (!v) return;
+    var exists = Array.prototype.some.call(selectEl.options, function (o) { return o.value === v; });
+    if (!exists) {
+      var opt = new Option(v + ' (legacy)', v);
+      opt.setAttribute('data-legacy', '1');
+      selectEl.add(opt);
+    }
+  }
+
+  function applyUpdatedLeadLocally_(id, patch) {
+    [LEADS, UNASSIGNED_LEADS_CACHE || []].forEach(function (list) {
+      list.forEach(function (item) { if (String(item.id) === String(id)) Object.assign(item, patch); });
+    });
+  }
+
+  /* ---- Stage age: "Since: 2M 2W 3D 5Hrs. 22mins." ---- */
+  var MANILA_OFFSET_MS_ = 8 * 3600000;   // one fixed zone for every month/day boundary
+
+  function leadStageSince_(lead) {
+    var t = Date.parse(lead && lead.stageEnteredAt);
+    if (!isNaN(t)) return { ms: t, estimated: false };
+    var c = Date.parse(lead && lead.createdAt);        // lower bound only; flagged "≥" in the UI
+    if (!isNaN(c)) return { ms: c, estimated: true };
+    return null;
+  }
+  function stageAgeParts_(sinceMs, nowMs) {
+    var s = new Date(sinceMs + MANILA_OFFSET_MS_);
+    var end = Math.max(nowMs, sinceMs) + MANILA_OFFSET_MS_;
+    var e = new Date(end);
+    function addMonths(n) {   // calendar months, clamped to month length (Jan 31 + 1M = Feb 28)
+      var y = s.getUTCFullYear(), m = s.getUTCMonth() + n;
+      var last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+      return Date.UTC(y, m, Math.min(s.getUTCDate(), last), s.getUTCHours(), s.getUTCMinutes(), s.getUTCSeconds(), s.getUTCMilliseconds());
+    }
+    var months = (e.getUTCFullYear() - s.getUTCFullYear()) * 12 + (e.getUTCMonth() - s.getUTCMonth());
+    if (months < 0) months = 0;
+    while (months > 0 && addMonths(months) > end) months--;
+    var rem = end - addMonths(months);
+    var days = Math.floor(rem / 86400000);
+    return { months: months, weeks: Math.floor(days / 7), days: days % 7,
+             hours: Math.floor((rem % 86400000) / 3600000), minutes: Math.floor((rem % 3600000) / 60000) };
+  }
+  function formatStageAge_(sinceMs, nowMs) {
+    var p = stageAgeParts_(sinceMs, nowMs), out = [];
+    if (p.months)  out.push(p.months + 'M');
+    if (p.weeks)   out.push(p.weeks + 'W');
+    if (p.days)    out.push(p.days + 'D');
+    if (p.hours)   out.push(p.hours + 'Hrs.');
+    if (p.minutes) out.push(p.minutes + 'mins.');
+    return out.length ? out.join(' ') : 'Less than 1min.';
+  }
+  function stageAgeText_(ms, estimated, nowMs) {
+    return 'Since: ' + (estimated ? '≥ ' : '') + formatStageAge_(ms, nowMs || Date.now());
+  }
+  function stageAgeHtml_(lead) {
+    var info = leadStageSince_(lead);
+    if (!info) return '<span class="stage-age" title="The time this lead entered its stage was not recorded">Since: Not available</span>';
+    return '<span class="stage-age" data-since="' + info.ms + '"' +
+      (info.estimated ? ' data-est="1" title="Estimated from the creation date. The exact time this lead entered its current stage was not recorded."' : '') +
+      '>' + stageAgeText_(info.ms, info.estimated) + '</span>';
+  }
+
+  /* ============ LEAD ACTIVITY STATUS & INDICATOR ============ */
+  function leadActivityStatus_(lead) {
+    if (!lead) return { status: 'green', days: 0, tooltip: 'No activity data', hasActivity: false };
+    var stageTrim = String(lead.stage || '').trim();
+    var isClosed = (stageTrim === 'Closed Sales' || stageTrim === 'Lost Sales');
+
+    var dateStr = lead.lastActivityAt || lead.lastContact || lead.createdAt || lead.created_time;
+    var hasAct = !!lead.hasActivity;
+
+    var days = typeof lead.daysSinceActivity === 'number' ? lead.daysSinceActivity : null;
+    if (days === null) {
+      if (!dateStr) {
+        days = 0;
+      } else {
+        var d = new Date(dateStr);
+        if (isNaN(d.getTime())) {
+          days = 0;
+        } else {
+          var now = new Date();
+          now.setHours(0, 0, 0, 0);
+          var past = new Date(d);
+          past.setHours(0, 0, 0, 0);
+          days = Math.max(0, Math.floor((now.getTime() - past.getTime()) / 86400000));
+        }
+      }
+    }
+
+    var status = 'green';
+    var tooltip = '';
+
+    if (days >= 5) {
+      status = 'red';
+      tooltip = hasAct
+        ? ('Urgent: ' + days + ' days with no new activity')
+        : ('Urgent: ' + days + ' days since lead added (No activity logged yet)');
+    } else if (days >= 3) {
+      status = 'orange';
+      tooltip = hasAct
+        ? ('Follow-up needed: ' + days + ' days with no new activity')
+        : ('Follow-up needed: ' + days + ' days since lead added (No activity logged yet)');
+    } else {
+      status = 'green';
+      tooltip = hasAct
+        ? (days === 0 ? 'Active: Activity logged today' : (days === 1 ? 'Active: Last activity 1 day ago' : 'Active: Last activity ' + days + ' days ago'))
+        : (days === 0 ? 'New lead added today (No activity yet)' : (days === 1 ? 'New lead: Added 1 day ago (No activity yet)' : 'New lead: Added ' + days + ' days ago (No activity yet)'));
+    }
+
+    if (isClosed) {
+      tooltip = stageTrim + ' • ' + tooltip;
+    }
+
+    return {
+      status: status,
+      days: days,
+      tooltip: tooltip,
+      hasActivity: hasAct
+    };
+  }
+
+  function leadActivityDotHtml_(lead) {
+    var info = leadActivityStatus_(lead);
+    return '<span class="lead-activity-dot dot-' + info.status + '" ' +
+      'title="' + leadEscHtml_(info.tooltip) + '" ' +
+      'data-tooltip="' + leadEscHtml_(info.tooltip) + '" ' +
+      'aria-label="' + leadEscHtml_(info.tooltip) + '"></span>';
+  }
+
+  function filterByGuideActivity(val) {
+    var sel = document.getElementById('leads-filter-followup');
+    if (!sel) return;
+    sel.value = (sel.value === val) ? '' : val;
+    syncGuideActiveItems_();
+    renderLeads();
+  }
+
+  function syncGuideActiveItems_() {
+    var sel = document.getElementById('leads-filter-followup');
+    var cur = sel ? sel.value : '';
+    document.querySelectorAll('.leads-guide-item').forEach(function (el) {
+      el.classList.remove('active');
+    });
+    if (cur === 'activity-green') {
+      var el = document.querySelector('.leads-guide-item.tone-green');
+      if (el) el.classList.add('active');
+    } else if (cur === 'activity-orange') {
+      var el = document.querySelector('.leads-guide-item.tone-orange');
+      if (el) el.classList.add('active');
+    } else if (cur === 'activity-red') {
+      var el = document.querySelector('.leads-guide-item.tone-red');
+      if (el) el.classList.add('active');
+    }
+  }
+  var STAGE_AGE_TIMER = null;
+  function leadsPageActive_() {
+    if (!CURRENT_USER) return false;
+    return ['page-leads', 'page-lead-details', 'page-dashboard'].some(function (id) {
+      var p = document.getElementById(id); return !!(p && p.classList.contains('active'));
+    });
+  }
+  function refreshStageAges_() {          // text-only, one shared timer, no server calls
+    var now = Date.now();
+    document.querySelectorAll('.stage-age[data-since]').forEach(function (el) {
+      var text = stageAgeText_(Number(el.getAttribute('data-since')), el.hasAttribute('data-est'), now);
+      if (el.textContent !== text) el.textContent = text;
+    });
+  }
+  function stopStageAgeTimer_() { if (STAGE_AGE_TIMER) { clearInterval(STAGE_AGE_TIMER); STAGE_AGE_TIMER = null; } }
+  function startStageAgeTimer_() {        // idempotent
+    if (!leadsPageActive_()) { stopStageAgeTimer_(); return; }
+    refreshStageAges_();
+    if (STAGE_AGE_TIMER) return;
+    STAGE_AGE_TIMER = setInterval(function () {
+      if (!leadsPageActive_()) { stopStageAgeTimer_(); return; }
+      if (!document.hidden) refreshStageAges_();
+    }, 30000);
+  }
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) refreshStageAges_(); });
+
+  function canEditLead_(lead) {
+    if (isAdmin()) return true;
+    var myName = ((CURRENT_USER && CURRENT_USER.name) || '').trim().toLowerCase();
+    var leadAgent = String((lead && lead.agent) || '').trim().toLowerCase();
+    return !!myName && leadAgent === myName;
+  }
+
+  function isLeadUnassigned_(l) {
+    var a = String((l && l.agent) || '').trim().toLowerCase();
+    return a === '' || a === 'unassigned';
+  }
+
+  // Re-fetches the Unassigned list when that view is active, so a claimed
+  // (or lost-race) lead disappears instead of the table going blank.
+  function refreshUnassignedViewThen_(done) {
+    if (!SHOW_UNASSIGNED_ONLY) { done(); return; }
+    if(UNASSIGNED_REMOTE_!==false){UNASSIGNED_LEADS_CACHE=null;done();return;}
+    google.script.run.withSuccessHandler(function (r) {
+      UNASSIGNED_LEADS_CACHE = r.ok ? r.data : [];
+      done();
+    }).withFailureHandler(function () {
+      UNASSIGNED_LEADS_CACHE = [];
+      done();
+    }).getUnassignedLeadsForSession(CURRENT_USER.calendarToken);
+  }
+
+  function openDetailsModalById(id) {
+    var lead = CURRENT_RENDERED_LEADS[id];
+    if (lead) openDetailsModal(lead);
+  }
+
+  function openForceTransferModalById(id) {
+    var lead = CURRENT_RENDERED_LEADS[id];
+    if (lead) openForceTransferModal(lead);
+  }
+
+  function openManualTransferModalById(id) {
+    var lead = CURRENT_RENDERED_LEADS[id];
+    if (lead) openManualTransferModal(lead);
+  }
+/* ===================== TEMPERATURE / STAGE BUTTON SELECTORS ===================== */
+  var TEMPERATURE_OPTIONS = ['Cold', 'Warm', 'Hot'];
+  var STAGE_OPTIONS = ['Inquiry Stage', 'Qualifying Stage', 'Presentation Stage', 'Site Tour', 'Closed Sales', 'Lost Sales'];
+  var ADD_LEAD_STAGE_OPTIONS = STAGE_OPTIONS.filter(function (s) { return s !== 'Lost Sales'; });
+
+  function getLeadStage_(l) {
+    return (l && l.stage && l.stage.trim()) ? l.stage : 'Inquiry Stage';
+  }
+
+  function renderBtnSelectorGroup(groupId, hiddenInputId, options, selectedValue) {
+    var group = document.getElementById(groupId);
+    var hiddenInput = document.getElementById(hiddenInputId);
+    if (!group || !hiddenInput) return;
+    hiddenInput.value = selectedValue || '';
+    group.innerHTML = options.map(function (opt) {
+      var isActive = (selectedValue || '') === opt;
+      var temperature = hiddenInputId === 'lead-temperature' || hiddenInputId === 'dl-temperature';
+      var icon = temperature ? '<span class="lead-temp-icon" aria-hidden="true"></span>' : '';
+      var snow = temperature && opt === 'Cold' ? '<span class="lead-temp-snow" aria-hidden="true"><i>❄</i><i>❄</i><i>❄</i></span>' : '';
+      var hint = temperature ? '<small>' + ({Cold:'Just exploring',Warm:'Showing interest',Hot:'Ready to move'}[opt] || '') + '</small>' : '';
+      return '<button type="button" class="btn-selector-option' + (isActive ? ' active' : '') +
+        '" aria-pressed="' + isActive + '" data-value="' + opt + '" onclick="selectBtnOption(\'' + groupId + '\',\'' + hiddenInputId + '\',\'' + opt.replace(/'/g, "\\'") + '\')">' +
+        snow + icon + '<span class="lead-temp-copy">' + opt + hint + '</span>' + (temperature ? '<span class="lead-temp-check" aria-hidden="true">✓</span>' : '') + '</button>';
+    }).join('');
+  }
+
+  function renderStageSelectorGroup(groupId, hiddenInputId, options, selectedValue) {
+    var group = document.getElementById(groupId), hidden = document.getElementById(hiddenInputId);
+    if (!group || !hidden) return;
+    var current = getSalesFunnelStage(selectedValue);
+    if (current === 'Unknown') current = '';          // unrecognised legacy value: highlight nothing, overwrite nothing
+    hidden.value = current;
+    var list = options.slice();
+    if (current === 'Lost Sales' && list.indexOf('Lost Sales') < 0) list.push('Lost Sales');
+    var idx = list.indexOf(current), lost = current === 'Lost Sales';
+    group.setAttribute('role', 'group'); group.setAttribute('aria-label', 'Lead stage');
+    group.innerHTML = list.map(function (opt, i) {
+      var state = i === idx ? 'current' : (idx > -1 && !lost && i < idx ? 'done' : 'upcoming');
+      var icon = state === 'done' ? '✓' : state === 'current' ? '●' : '○';
+      var tag = state === 'current' ? '<span class="stage-tag">Current</span>' : state === 'done' ? '<span class="stage-tag">Completed</span>' : '';
+      var safe = opt.replace(/'/g, "\\'");
+      var btn = '<button type="button" class="btn-selector-option stage-step is-' + state + (state === 'current' ? ' active' : '') +
+        (lost && state === 'current' ? ' is-lost' : '') + '" aria-pressed="' + (state === 'current') + '"' +
+        (state === 'current' ? ' aria-current="step"' : '') + ' data-value="' + opt + '" ' +
+        'onclick="selectStageOption(\'' + groupId + '\',\'' + hiddenInputId + '\',\'' + safe + '\')">' +
+        '<span class="stage-step-main"><span class="stage-ico" aria-hidden="true">' + icon + '</span><span class="stage-label">' + opt + '</span></span>' + tag + '</button>';
+      var arrow = i < list.length - 1 ? '<span class="stage-arrow" aria-hidden="true">&#8594;</span>' : '';
+      return btn + arrow;
+    }).join('');
+  }
+
+  function selectStageOption(groupId, hiddenInputId, value) {
+    renderStageSelectorGroup(groupId, hiddenInputId, ADD_LEAD_STAGE_OPTIONS, value);
+    if (groupId === 'dl-stage-group') {
+      var note = document.getElementById('dl-stage-pending');
+      if (note) {
+        var saved = CURRENT_DETAILS_LEAD ? getSalesFunnelStage(CURRENT_DETAILS_LEAD.stage) : '';
+        var changed = !!CURRENT_DETAILS_LEAD && value !== saved;
+        note.hidden = !changed;
+        note.textContent = changed ? 'Not saved yet — click Save Changes to move this lead to ' + value + '. The "Since" timer restarts when saved.' : '';
+      }
+    }
+  }
+
+  function selectBtnOption(groupId, hiddenInputId, value) {
+    document.getElementById(hiddenInputId).value = value;
+    document.querySelectorAll('#' + groupId + ' .btn-selector-option').forEach(function (btn) {
+      btn.classList.toggle('active', btn.getAttribute('data-value') === value);
+      btn.setAttribute('aria-pressed', String(btn.getAttribute('data-value') === value));
+    });
+    // Preserve the behavior the old <select onchange> used to trigger
+    // (template "recommended" highlighting in the tag-notes engine).
+    if (hiddenInputId === 'lead-temperature') renderTagCategories();
+    if (hiddenInputId === 'dl-temperature') renderDetailsTagCategories();
+  }
+
+  function renderLeadsTableHeader() {
+    var admin = isAdmin();
+    var headers = ['Name', 'Temperature', 'Stage', 'Purchase Budget', 'Source', 'Lead Source Page', 'Date Added'];
+    if (admin) headers.push('Agent');
+    var headRow = document.getElementById('leads-header-row');
+    if (!headRow) return;
+    headRow.innerHTML = headers.map(function (h) { return '<th>' + h + '</th>'; }).join('') + '<th style="text-align:center;">Actions</th>';
+  }
+
+  function leadsTableColspan_() {
+    // Agent: Name, Temperature, Stage, Purchase Budget, Source, Lead Source Page, Date Added (7) + action = 8
+    // Admin: same 7 + Agent (8) + action = 9
+    return isAdmin() ? 9 : 8;
+  }
+
+  function showLeadsSkeleton_() {
+    var table=document.getElementById('leads-table-view'), board=document.getElementById('leads-board');
+    var tbody=document.getElementById('leads-tbody'), pagination=document.getElementById('leads-pagination');
+    var page=document.getElementById('page-leads');
+    if(page)page.setAttribute('aria-busy','true');
+    if(pagination)pagination.hidden=true;
+    function bar(width){return '<span class="lead-skeleton-bar" style="width:'+width+'%"></span>';}
+    if(table)table.hidden=LEADS_VIEW==='board';
+    if(board){
+      board.hidden=LEADS_VIEW!=='board';
+      if(LEADS_VIEW==='board')board.innerHTML=Array.from({length:5},function(){
+        return '<section class="leads-board-column" aria-hidden="true">'+bar(60)+
+          Array.from({length:3},function(){return '<div class="lead-skeleton-card">'+bar(75)+bar(95)+bar(55)+'</div>';}).join('')+'</section>';
+      }).join('');
+    }
+    if(tbody)tbody.innerHTML=Array.from({length:8},function(_,row){
+      return '<tr class="lead-skeleton-row" aria-hidden="true">'+Array.from({length:leadsTableColspan_()},function(_,col){
+        return '<td>'+bar([78,92,70,58,84,65][(row+col)%6])+'</td>';
+      }).join('')+'</tr>';
+    }).join('');
+    var status=document.getElementById('leads-loading-status');
+    if(status)status.textContent='Loading leads…';
+  }
+
+  function clearLeadsLoading_() {
+    var page=document.getElementById('page-leads');if(page)page.setAttribute('aria-busy','false');
+    var status=document.getElementById('leads-loading-status');if(status)status.textContent='';
+  }
+
+  function showLeadsLoadError_(err) {
+    clearLeadsLoading_();
+    var board=document.getElementById('leads-board');if(board)board.hidden=true;
+    var table=document.getElementById('leads-table-view');if(table)table.hidden=false;
+    showLoadError('leads-tbody',err,leadsTableColspan_());
+  }
+
+  // ============= SHOW UNASSIGNED LEADS STATE =============
+  var SHOW_UNASSIGNED_ONLY = false;
+  var UNASSIGNED_REMOTE_=null, UNASSIGNED_TOTAL_=0, UNASSIGNED_TIMER_=null;
+  var UNASSIGNED_LEADS_CACHE = null;
+  var NEEDS_FOLLOWUP_LEADS_CACHE = null;
+  var UNASSIGNED_COUNT = 0;
+  var LEADS_LOADED_AT = 0;
+  var UNASSIGNED_COUNT = 0;
+  var LEADS_PAGE_SIZE = 30;
+  var LEADS_PAGE = 1;
+  var LEADS_FILTERED = [];   // filtered + sorted rows; page clicks only slice this
+  var LEADS_VIEW = 'table';
+  var LEADS_SORT = 'recent', LEADS_SORT_USER = null;
+  var LEADS_SORT_OPTIONS_ = ['recent', 'alpha', 'alphadesc', 'budget', 'budgetmin'];
+  var LEADS_NAME_COLLATOR_ = (typeof Intl !== 'undefined' && Intl.Collator)
+    ? new Intl.Collator('en', { sensitivity: 'base', numeric: true }) : null;
+
+  function leadsSortStorageKey_() {
+    return 'innersparc_leads_sort:' + String((CURRENT_USER && CURRENT_USER.email) || '').toLowerCase();
+  }
+  // Per-user preference, saved in this browser only. Nothing is written to the spreadsheet.
+  function loadLeadsSortPref_() {
+    var v = 'recent';
+    try { v = localStorage.getItem(leadsSortStorageKey_()) || 'recent'; } catch (e) {}
+    if (LEADS_SORT_OPTIONS_.indexOf(v) < 0) v = 'recent';
+    LEADS_SORT = v;
+    LEADS_SORT_USER = String((CURRENT_USER && CURRENT_USER.email) || '').toLowerCase();
+    var el = document.getElementById('leads-sort'); if (el) el.value = v;
+  }
+  function setLeadsSort(value) {
+    if (LEADS_SORT_OPTIONS_.indexOf(value) < 0) value = 'recent';
+    LEADS_SORT = value;
+    try { localStorage.setItem(leadsSortStorageKey_(), value); } catch (e) {}
+    renderLeads();   // no keepPage argument, so this resets to page 1
+  }
+
+  // The only sort function. Keys are computed once per row.
+  // Missing or invalid values go to the bottom. Ties keep the existing order.
+  function sortLeadsForDisplay_(rows, mode) {
+    var d = rows.map(function (l, i) {
+      var t = Date.parse(String(l.createdAt || '').trim());
+      var raw = String(l.budget == null ? '' : l.budget).replace(/[^0-9.]/g, ''), b = null;
+      if (raw) { var n = parseFloat(raw); if (isFinite(n)) b = n; }
+      return { l: l, i: i, t: isNaN(t) ? null : t, b: b, n: String(l.name || '').trim() };
+    });
+    function nullsLast(x, y, cmp) {
+      var xn = x === null || x === '', yn = y === null || y === '';
+      if (xn || yn) return xn === yn ? 0 : (xn ? 1 : -1);
+      return cmp(x, y);
+    }
+    d.sort(function (a, b) {
+      var r = 0;
+      if (mode === 'alpha' || mode === 'alphadesc') {
+        var dir = mode === 'alphadesc' ? -1 : 1;   // blanks stay last in both directions
+        r = nullsLast(a.n, b.n, function (x, y) {
+          var c = LEADS_NAME_COLLATOR_ ? LEADS_NAME_COLLATOR_.compare(x, y)
+            : (x.toLowerCase() < y.toLowerCase() ? -1 : x.toLowerCase() > y.toLowerCase() ? 1 : 0);
+          return c * dir;
+        });
+      } else if (mode === 'budget') {          // Max: highest first
+        r = nullsLast(a.b, b.b, function (x, y) { return y - x; });
+      } else if (mode === 'budgetmin') {       // Min: lowest first
+        r = nullsLast(a.b, b.b, function (x, y) { return x - y; });
+      } else {
+        r = nullsLast(a.t, b.t, function (x, y) { return y - x; });
+      }
+      return r || (a.i - b.i);
+    });
+    return d.map(function (x) { return x.l; });
+  }
+  var LEAD_STAGE_PENDING = Object.create(null);
+  var LEAD_BOARD_DRAG_ID = null;
+
+  function setLeadsView(view) {
+    LEADS_VIEW = view === 'board' ? 'board' : 'table';
+    renderLeads(true);
+  }
+
+  function renderLeadsBoard_(rows) {
+    var board = document.getElementById('leads-board');
+    if (!board) return;
+    board.textContent = '';
+    var stages = STAGE_OPTIONS.slice();
+    if (rows.some(function (l) { return getSalesFunnelStage(l.stage) === 'Unknown'; })) stages.push('Unknown');
+    stages.forEach(function (stage) {
+      var leads = rows.filter(function (l) { return getSalesFunnelStage(l.stage) === stage; });
+      var column = document.createElement('section');
+      column.className = 'leads-board-column';
+      column.style.setProperty('--stage-accent', ['#6479c9', '#9a6ad1', '#d69a38', '#369eae', '#2b9d77', '#ba7185'][STAGE_OPTIONS.indexOf(stage)] || '#8791a5');
+      var heading = document.createElement('h2');
+      var stageName = document.createElement('span'); stageName.textContent = stage;
+      var count = document.createElement('span'); count.className = 'leads-board-count'; count.textContent = leads.length;
+      heading.append(stageName, count);
+      column.appendChild(heading);
+      column.ondragover = function (event) {
+        if (LEAD_BOARD_DRAG_ID === null || stage === 'Unknown') return;
+        event.preventDefault(); event.dataTransfer.dropEffect = 'move';
+        column.classList.add('drag-over');
+      };
+      column.ondragleave = function (event) { if (!column.contains(event.relatedTarget)) column.classList.remove('drag-over'); };
+      column.ondrop = function (event) {
+        event.preventDefault(); column.classList.remove('drag-over');
+        var id = LEAD_BOARD_DRAG_ID; LEAD_BOARD_DRAG_ID = null;
+        if (id !== null && stage !== 'Unknown') changeLeadBoardStage_(id, stage);
+      };
+      leads.forEach(function (lead) {
+        CURRENT_RENDERED_LEADS[lead.id] = lead;
+        var card = document.createElement('article');
+        card.className = 'leads-board-card';
+        var weather = String(lead.temperature || '').trim().toLowerCase();
+        if (['cold', 'warm', 'hot'].indexOf(weather) !== -1) {
+          card.classList.add('leads-board-' + weather);
+          var atmosphere = document.createElement('div');
+          atmosphere.className = 'leads-board-atmosphere';
+          atmosphere.setAttribute('aria-hidden', 'true');
+          for (var particleIndex = 0; particleIndex < 5; particleIndex++) {
+            var particle = document.createElement('i');
+            particle.style.setProperty('--particle-x', (10 + particleIndex * 19) + '%');
+            particle.style.setProperty('--particle-delay', (-particleIndex * 2.3) + 's');
+            particle.style.setProperty('--particle-duration', (10 + particleIndex * 1.7) + 's');
+            if (weather === 'cold') particle.textContent = '❄';
+            atmosphere.appendChild(particle);
+          }
+          card.appendChild(atmosphere);
+        }
+        var editable = canEditLead_(lead) && !LEAD_STAGE_PENDING[lead.id];
+        card.draggable = editable;
+        card.setAttribute('aria-busy', String(!!LEAD_STAGE_PENDING[lead.id]));
+        card.ondragstart = function (event) {
+          LEAD_BOARD_DRAG_ID = String(lead.id);
+          event.dataTransfer.setData('text/plain', String(lead.id));
+          event.dataTransfer.effectAllowed = 'move';
+          card.classList.add('dragging');
+        };
+        card.ondragend = function () {
+          LEAD_BOARD_DRAG_ID = null; card.classList.remove('dragging');
+          board.querySelectorAll('.drag-over').forEach(function (el) { el.classList.remove('drag-over'); });
+        };
+        var name = document.createElement('button');
+        name.type = 'button'; name.className = 'leads-board-name';
+        name.innerHTML = '<span class="lead-name-cell">' + leadActivityDotHtml_(lead) + '<span>' + leadEscHtml_(lead.name || 'Unnamed lead') + '</span></span>';
+        name.onclick = function () { openDetailsModalById(lead.id); };
+        var header = document.createElement('div'); header.className = 'leads-board-card-header';
+        header.appendChild(name);
+        var actions = document.createElement('div'); actions.className = 'leads-board-actions';
+        function addAction(title, icon, action) {
+          var button = document.createElement('button'); button.type = 'button'; button.className = 'icon-btn-action';
+          button.title = title; button.setAttribute('aria-label', title); button.innerHTML = icon;
+          button.onclick = action;
+          button.ondragstart = function (event) { event.preventDefault(); event.stopPropagation(); };
+          actions.appendChild(button);
+        }
+        addAction('Details', ICON_EYE, function () { openDetailsModalById(lead.id); });
+        addAction(isAdmin() ? 'Force Transfer' : (isLeadUnassigned_(lead) ? 'Claim Lead' : 'Manual Transfer'), ICON_TRANSFER, function () {
+          if (isAdmin()) openForceTransferModalById(lead.id);
+          else openManualTransferModalById(lead.id);
+        });
+        header.appendChild(actions); card.appendChild(header);
+        if (lead.temperature) {
+          var temperature = document.createElement('span');
+          temperature.className = 'leads-board-temperature pill pill-' + slug(lead.temperature);
+          temperature.textContent = lead.temperature; card.appendChild(temperature);
+        }
+        [lead.contact || lead.email, lead.location, 'Purchase Budget: ' + fmtMoney(lead.budget)].filter(Boolean).forEach(function (value) {
+          var line = document.createElement('p'); line.textContent = value; card.appendChild(line);
+        });
+        var ageWrap = document.createElement('div'); ageWrap.innerHTML = stageAgeHtml_(lead);
+        card.appendChild(ageWrap.firstChild);
+        var label = document.createElement('label');
+        label.textContent = LEAD_STAGE_PENDING[lead.id] ? 'Saving stage…' : 'Stage';
+        var select = document.createElement('select');
+        select.setAttribute('aria-label', 'Stage for ' + (lead.name || 'unnamed lead'));
+        stages.forEach(function (s) { select.add(new Option(s, s)); });
+        select.value = stage; select.disabled = !editable;
+        select.onchange = function () { changeLeadBoardStage_(String(lead.id), select.value); };
+        label.appendChild(select); card.appendChild(label); column.appendChild(card);
+      });
+      if (!leads.length) {
+        var empty = document.createElement('p'); empty.className = 'leads-board-empty';
+        empty.textContent = rows.length ? 'No leads in this stage' : 'No matching leads'; column.appendChild(empty);
+      }
+      board.appendChild(column);
+    });
+  }
+
+  function changeLeadBoardStage_(id, stage, successMessage) {
+    var lead = CURRENT_RENDERED_LEADS[id];
+    if (!lead || !canEditLead_(lead) || LEAD_STAGE_PENDING[id] || STAGE_OPTIONS.indexOf(stage) < 0 || getSalesFunnelStage(lead.stage) === stage) return;
+    LEAD_STAGE_PENDING[id] = true;
+    var user = CURRENT_USER;
+    renderLeads(true);
+    function failed(error) {
+      delete LEAD_STAGE_PENDING[id];
+      if (CURRENT_USER !== user) return;
+      renderLeads(true);
+      showToast((error && (error.error || error.message)) || 'Unable to save stage. Please try again.', true);
+    }
+    google.script.run.withSuccessHandler(function (res) {
+      if (!res || !res.ok) { failed(res); return; }
+      delete LEAD_STAGE_PENDING[id];
+      if (CURRENT_USER !== user) return;
+      [LEADS, UNASSIGNED_LEADS_CACHE || []].forEach(function (list) {
+        list.forEach(function (item) { if (String(item.id) === String(id)) Object.assign(item, res.lead || {stage: stage}); });
+      });
+      populateLeadFilterOptions(); renderLeads(true);
+      NEEDS_FOLLOWUP_LEADS_CACHE = (NEEDS_FOLLOWUP_LEADS_CACHE || []).filter(function (i) { return String(i.leadId) !== String(id); });
+      crmNotificationsChanged_();
+      if (res.aftersalesSync && !res.aftersalesSync.ok) {
+        showToast('Lead saved. Aftersales / Buyer Portal: ' + res.aftersalesSync.error, true);
+      } else {
+        showToast(res.aftersalesSync && res.aftersalesSync.portalLinked
+          ? 'Closed Sales saved. Aftersales and Buyer Portal linked.'
+          : (successMessage || ('Lead moved to ' + stage)));
+      }
+    }).withFailureHandler(failed).updateLead(user.email, lead.id, {stage: stage}, {agent: lead.agent, updatedAt: lead.updatedAt});
+  }
+
+  function markLeadLostSales_(id) {
+    var lead = CURRENT_RENDERED_LEADS[id];
+    if (!lead) return;
+    if (!canEditLead_(lead)) { showToast('You can only update leads assigned to you.', true); return; }
+    if (getSalesFunnelStage(lead.stage) === 'Lost Sales') { showToast('This lead is already marked as Lost Sales.'); return; }
+    if (LEAD_STAGE_PENDING[id]) return;
+    showConfirmPopup(
+      'Mark as Lost Sales?',
+      (lead.name || 'This lead') + ' (currently ' + getLeadStage_(lead) + ') will be moved to Lost Sales.',
+      'Yes, Mark as Lost',
+      function () { changeLeadBoardStage_(String(id), 'Lost Sales', 'Lead marked as Lost Sales.'); }
+    );
+  }
+
+  // Used by tab switches and the dashboard. Writes still call loadLeads() to force a fresh read.
+  function loadLeadsIfFresh_(callback, force) {
+    if (!force && LEADS.length && Date.now() - LEADS_LOADED_AT < 120000) {
+      renderLeadsTableHeader();
+      populateLeadFilterOptions();
+      renderLeads();
+      if (typeof callback === 'function') callback();
+      return;
+    }
+    loadLeads(callback);
+  }
+
+  var RECENT_LOCAL_ADDS = Object.create(null);
+
+  // Leads this user just claimed, newest claim first. Shown at the top of the table.
+  var PINNED_LEAD_IDS = [];
+
+  function pinClaimedLead_(id) {
+    id = String(id);
+    PINNED_LEAD_IDS = [id].concat(PINNED_LEAD_IDS.filter(function (x) { return x !== id; }));
+  }
+
+  function applyPinnedLeadsFirst_(rows) {
+    if (!PINNED_LEAD_IDS.length) return rows;
+    var pinned = [];
+    PINNED_LEAD_IDS.forEach(function (id) {
+      var i = -1;
+      for (var k = 0; k < rows.length; k++) { if (String(rows[k].id) === id) { i = k; break; } }
+      if (i > -1) pinned.push(rows.splice(i, 1)[0]);
+    });
+    return pinned.concat(rows);
+  }
+
+  // After a successful claim: leave the Unassigned view, clear filters, open the Leads tab on page 1.
+  function showLeadsTabAfterClaim_() {
+    SHOW_UNASSIGNED_ONLY = false;
+    UNASSIGNED_LEADS_CACHE = null;
+    var toggleBtn = document.getElementById('unassigned-toggle-btn');
+    if (toggleBtn) {
+      toggleBtn.textContent = 'Show Unassigned Leads';
+      toggleBtn.classList.remove('btn-gold');
+      toggleBtn.classList.add('btn-outline');
+    }
+    ['leads-search', 'leads-filter-temp', 'leads-filter-stage', 'leads-filter-source',
+     'leads-filter-sourcepage', 'leads-filter-followup'].forEach(function (id) {
+      var el = document.getElementById(id); if (el) el.value = '';
+    });
+    document.querySelectorAll('.page').forEach(function (p) { p.classList.remove('active'); });
+    document.getElementById('page-leads').classList.add('active');
+    document.querySelectorAll('.nav-item').forEach(function (i) { i.classList.remove('active'); });
+    var leadsNav = document.querySelector('.nav-item[data-page="leads"]');
+    if (leadsNav) leadsNav.classList.add('active');
+    saveCurrentPage_('leads');
+    LEADS_PAGE = 1;
+    populateLeadFilterOptions();
+    renderLeads();
+    window.scrollTo(0, 0);
+  }
+
+  function applyLeadsPageData_(res) {
+    LEADS = res.data.leads || [];
+    // Re-attach leads saved locally that a response issued before the save doesn't contain yet.
+    var have = Object.create(null);
+    LEADS.forEach(function (l) { have[String(l.id)] = true; });
+    Object.keys(RECENT_LOCAL_ADDS).forEach(function (id) {
+      if (have[id]) delete RECENT_LOCAL_ADDS[id];
+      else LEADS.unshift(RECENT_LOCAL_ADDS[id]);
+    });
+    LEADS_LOADED_AT = Date.now();
+    AGENTS = res.data.agents || [];
+    PROJECT_MODELS = res.data.projectModels || [];
+    setProjectTcp_(res.data.projectTcp, res.data.projectTcpOk);
+    NEEDS_FOLLOWUP_LEADS_CACHE = res.data.followUps || [];
+    UNASSIGNED_COUNT = res.data.unassignedCount || 0;
+  }
+  function fetchLeadsData_(force, onOk, onFail) {
+    google.script.run.withSuccessHandler(function (res) {
+      if (!res || !res.ok) { onFail(res || { error: 'No response from server.' }); return; }
+      onOk(res);
+    }).withFailureHandler(onFail).getLeadsPageDataForSession(CURRENT_USER.calendarToken, force === true);
+  }
+
+  var LEADS_REFRESHING = false;
+  function setLeadsRefreshUi_(busy) {
+    var b = document.getElementById('leads-refresh-btn'); if (!b) return;
+    b.disabled = busy; b.classList.toggle('is-refreshing', busy); b.setAttribute('aria-busy', String(busy));
+    var l = b.querySelector('.refresh-label'); if (l) l.textContent = busy ? 'Refreshing…' : 'Refresh';
+  }
+  function refreshLeadsTab() {
+    if (LEADS_REFRESHING || !CURRENT_USER || !CURRENT_USER.calendarToken) return;   // blocks overlapping requests
+    LEADS_REFRESHING = true; setLeadsRefreshUi_(true);
+    showLeadsSkeleton_();
+    var ticket = beginLoad('leads'), user = CURRENT_USER;
+    function done() { LEADS_REFRESHING = false; if (CURRENT_USER === user) setLeadsRefreshUi_(false); }
+    function failed(err) {
+      done(); if (CURRENT_USER !== user) return;
+      showLeadsLoadError_(err);
+      showToast('Could not refresh leads: ' + ((err && (err.error || err.message)) || 'please try again.'), true);
+    }
+    fetchLeadsData_(true, function (res) {
+      if (isStale(ticket)) { done(); return; }
+      applyLeadsPageData_(res);
+      function finish() {
+        if (isStale(ticket)) { done(); return; }
+        populateLeadFilterOptions();
+        renderLeads(true);                 // keeps search, filters, sort, view; page is clamped if the list shrank
+        crmNotificationsChanged_();
+        done();
+        showToast('Leads refreshed — ' + LEADS.length + ' lead' + (LEADS.length === 1 ? '' : 's') + '.');
+      }
+      if (SHOW_UNASSIGNED_ONLY) refreshUnassignedViewThen_(finish); else finish();
+    }, failed);
+  }
+
+  // ============= LOAD LEADS (FIXED: shows button for both roles) =============
+  function loadLeads(callback) {
+    var ticket = beginLoad('leads');
+    renderLeadsTableHeader();
+
+    SHOW_UNASSIGNED_ONLY = false;
+    UNASSIGNED_LEADS_CACHE = null;
+    var toggleBtn = document.getElementById('unassigned-toggle-btn');
+    if (toggleBtn) {
+      // Always show the button for both Admins AND Agents
+      toggleBtn.style.display = '';
+      toggleBtn.textContent = 'Show Unassigned Leads';
+      toggleBtn.classList.remove('btn-gold');
+      toggleBtn.classList.add('btn-outline');
+    }
+
+    showLeadsSkeleton_();
+
+      google.script.run.withSuccessHandler(function (res) {
+        if (isStale(ticket)) return;
+        if (!res.ok) { onError(res); showLeadsLoadError_(res); return; }
+        console.log('PERF', JSON.stringify(res.perf));
+        applyLeadsPageData_(res);
+        populateLeadFilterOptions();
+        renderLeads();
+        crmNotificationsChanged_();
+        if (typeof callback === 'function') callback();
+      }).withFailureHandler(function (err) {
+        if (isStale(ticket)) return;
+        onError(err); showLeadsLoadError_(err);
+      }).getLeadsPageDataForSession(CURRENT_USER.calendarToken);
+  }
+
+  // ============= TOGGLE UNASSIGNED FILTER =============
+  function toggleUnassignedFilter() {
+    var ticket = beginLoad('unassignedToggle');
+    SHOW_UNASSIGNED_ONLY = !SHOW_UNASSIGNED_ONLY;
+    var btn = document.getElementById('unassigned-toggle-btn');
+    if (btn) {
+      btn.textContent = SHOW_UNASSIGNED_ONLY ? 'Show All My Leads' : 'Show Unassigned Leads';
+      btn.classList.toggle('btn-gold', SHOW_UNASSIGNED_ONLY);
+      btn.classList.toggle('btn-outline', !SHOW_UNASSIGNED_ONLY);
+    }
+
+    if (SHOW_UNASSIGNED_ONLY) {
+      if(UNASSIGNED_REMOTE_!==false){renderLeads();return;}
+      showLeadsSkeleton_();
+      google.script.run.withSuccessHandler(function (res) {
+        if (isStale(ticket) || !SHOW_UNASSIGNED_ONLY) return;
+        if (!res.ok) { onError(res); showLeadsLoadError_(res); return; }
+        UNASSIGNED_LEADS_CACHE = res.data;
+        renderLeads();
+      }).withFailureHandler(function (err) {
+        if (isStale(ticket) || !SHOW_UNASSIGNED_ONLY) return;
+        onError(err); showLeadsLoadError_(err);
+      }).getUnassignedLeadsForSession(CURRENT_USER.calendarToken);
+    } else {
+      renderLeads();
+    }
+  }
+
+  // ============= RENDER LEADS TABLE =============
+  var ARCHIVED_LEADS_CACHE = [];
+  var ARCHIVED_LEADS_QUERY = '';
+  var ARCHIVED_LEADS_TIMER = 0;
+
+  function triggerArchivedLeadsSearch_(q) {
+    var trimmed = String(q || '').trim();
+    if (trimmed.length < 2) {
+      if (ARCHIVED_LEADS_CACHE.length || ARCHIVED_LEADS_QUERY) {
+        ARCHIVED_LEADS_CACHE = [];
+        ARCHIVED_LEADS_QUERY = '';
+      }
+      return;
+    }
+    if (trimmed === ARCHIVED_LEADS_QUERY || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    clearTimeout(ARCHIVED_LEADS_TIMER);
+    ARCHIVED_LEADS_TIMER = setTimeout(function () {
+      var targetQ = trimmed;
+      google.script.run
+        .withSuccessHandler(function (res) {
+          if (String((document.getElementById('leads-search') || {}).value || '').trim() !== targetQ) return;
+          ARCHIVED_LEADS_QUERY = targetQ;
+          ARCHIVED_LEADS_CACHE = (res && res.ok && Array.isArray(res.data)) ? res.data : [];
+          renderLeads(true);
+        })
+        .searchArchivedRecords(CURRENT_USER.calendarToken, 'leads', targetQ);
+    }, 350);
+  }
+
+  function renderLeads(keepPage) {
+    if (keepPage !== true) LEADS_PAGE = 1;   // search/filter/toggle/reload starts at page 1
+    if (LEADS_SORT_USER !== String((CURRENT_USER && CURRENT_USER.email) || '').toLowerCase()) loadLeadsSortPref_();
+    syncLeadFilterCombos_(); 
+    syncGuideActiveItems_(); 
+    if(SHOW_UNASSIGNED_ONLY&&UNASSIGNED_REMOTE_!==false){loadUnassignedPage_();return;}
+    var searchEl = document.getElementById('leads-search');
+    var search = (searchEl ? searchEl.value : '').toLowerCase();
+    var stageFilter = document.getElementById('leads-filter-stage').value;
+    var sourceFilter = document.getElementById('leads-filter-source').value;
+    var tempFilter = document.getElementById('leads-filter-temp').value;
+    var sourceList = SHOW_UNASSIGNED_ONLY ? (UNASSIGNED_LEADS_CACHE || []) : LEADS;
+    if (!SHOW_UNASSIGNED_ONLY) {
+      triggerArchivedLeadsSearch_(search);
+      if (search.trim().length >= 2 && ARCHIVED_LEADS_CACHE.length) {
+        var seenLeadIds = Object.create(null);
+        sourceList.forEach(function (item) { seenLeadIds[String(item.id)] = true; });
+        sourceList = sourceList.concat(ARCHIVED_LEADS_CACHE.filter(function (a) { return !seenLeadIds[String(a.id)]; }));
+      }
+    }
+
+    var sourcePageFilterEl = document.getElementById('leads-filter-sourcepage');
+    var sourcePageFilter = sourcePageFilterEl ? sourcePageFilterEl.value : '';
+    var followUpFilterEl = document.getElementById('leads-filter-followup');
+    var followUpFilter = followUpFilterEl ? followUpFilterEl.value : '';
+
+    var followUpIds = Object.create(null);
+    if (followUpFilter === 'needs-followup') (NEEDS_FOLLOWUP_LEADS_CACHE || []).forEach(function (item) { followUpIds[String(item.leadId)] = true; });
+
+    var rows = sourceList.filter(function (l) {
+      var st = String(l.lead_status || l.status || '').trim().toLowerCase();
+      if (st === 'inactive' || st === 'archived' || st === 'deleted') return false;
+      if (!isAdmin() && (SHOW_UNASSIGNED_ONLY ? !isLeadUnassigned_(l) : !canEditLead_(l))) return false;
+      var sourcePageMatches = !sourcePageFilter ||
+        (sourcePageFilter === LEAD_SOURCE_PAGE_MISSING_FILTER_VALUE ? !l.leadSourcePage : l.leadSourcePage === sourcePageFilter);
+      var followUpMatches = true;
+      if (followUpFilter === 'needs-followup') {
+        followUpMatches = !!followUpIds[String(l.id)];
+      } else if (followUpFilter === 'activity-green') {
+        followUpMatches = leadActivityStatus_(l).status === 'green';
+      } else if (followUpFilter === 'activity-orange') {
+        followUpMatches = leadActivityStatus_(l).status === 'orange';
+      } else if (followUpFilter === 'activity-red') {
+        followUpMatches = leadActivityStatus_(l).status === 'red';
+      }
+      return (!stageFilter || getSalesFunnelStage(l.stage) === stageFilter) &&
+        (!sourceFilter || l.source === sourceFilter) &&
+        (!tempFilter || l.temperature === tempFilter) &&
+        sourcePageMatches && followUpMatches &&
+        (!search || [l.name, l.contact, l.email, l.agent].join(' ').toLowerCase().indexOf(search) > -1);
+    });
+
+    // Rows arrive already sorted newest-first from the backend; filtering preserves order.
+    // Leads the user just claimed are moved to the very top.
+    var sortedRows = sortLeadsForDisplay_(rows, LEADS_SORT);
+    // "Just claimed" pinning only applies to Most Recently Added, otherwise it breaks A–Z / budget order.
+    LEADS_FILTERED = LEADS_SORT === 'recent' ? applyPinnedLeadsFirst_(sortedRows) : sortedRows;
+    renderLeadsPage_();
+  }
+
+  function loadUnassignedPage_(done, immediate) {
+    clearTimeout(UNASSIGNED_TIMER_);
+    var ticket=beginLoad('unassignedPage');
+    showLeadsSkeleton_();
+    UNASSIGNED_TIMER_=setTimeout(function(){
+      if(isStale(ticket)||!SHOW_UNASSIGNED_ONLY)return;
+      function value(id){var e=document.getElementById(id);return e?e.value:'';}
+      var options={page:LEADS_PAGE,search:value('leads-search'),source:value('leads-filter-source'),
+        temperature:value('leads-filter-temp'),sourcePage:value('leads-filter-sourcepage'),stage:value('leads-filter-stage'),sort:LEADS_SORT};
+      if(value('leads-filter-followup')==='needs-followup')options.followupIds=(NEEDS_FOLLOWUP_LEADS_CACHE||[]).map(function(l){return String(l.leadId);});
+      var requestedAt=Date.now();
+      google.script.run.withSuccessHandler(function(res){
+        if(isStale(ticket)||!SHOW_UNASSIGNED_ONLY)return;
+        if(!res||!res.ok){onError(res||{error:'No response'});showLeadsLoadError_(res||{});return;}
+        if(res.legacy||(LEADS_SORT!=='recent'&&res.sortApplied!==LEADS_SORT)){UNASSIGNED_REMOTE_=false;refreshUnassignedViewThen_(function(){renderLeads(true);if(done)done();});return;}
+        UNASSIGNED_REMOTE_=true;UNASSIGNED_TOTAL_=res.total;UNASSIGNED_LEADS_CACHE=res.data;
+        var maxPage=Math.max(1,Math.ceil(res.total/LEADS_PAGE_SIZE));
+        if(LEADS_PAGE>maxPage){LEADS_PAGE=maxPage;loadUnassignedPage_(done,true);return;}
+        LEADS_FILTERED=res.data;renderLeadsPage_();
+        console.log('Unassigned server ms:',res.elapsedMs,'rows:',res.data.length,'total:',res.total);
+        console.log('Unassigned timing:',JSON.stringify(res.timings||{}),'roundTripMs:',Date.now()-requestedAt);
+        if(done)done();
+      }).withFailureHandler(function(err){
+        if(isStale(ticket)||!SHOW_UNASSIGNED_ONLY)return;
+        onError(err);showLeadsLoadError_(err);
+      }).getUnassignedPageForSession(CURRENT_USER.calendarToken,options);
+    },immediate?0:150);
+  }
+
+  // Renders ONLY the current page (max 20 leads) into the DOM.
+  function renderLeadsPage_() {
+    clearLeadsLoading_();
+    var remote=SHOW_UNASSIGNED_ONLY&&UNASSIGNED_REMOTE_===true;
+    var rows = LEADS_FILTERED, total = remote?UNASSIGNED_TOTAL_:rows.length;
+    var pages = Math.max(1, Math.ceil(total / LEADS_PAGE_SIZE));
+    if (LEADS_PAGE > pages) LEADS_PAGE = pages;   // list shrank (transfer/claim/delete)
+    if (LEADS_PAGE < 1) LEADS_PAGE = 1;
+    var start = (LEADS_PAGE - 1) * LEADS_PAGE_SIZE;
+    var pageRows = remote?rows:rows.slice(start, start + LEADS_PAGE_SIZE);
+
+    var tbody = document.getElementById('leads-tbody');
+    if (!tbody) return;
+    var admin = isAdmin();
+    CURRENT_RENDERED_LEADS = {};
+
+    var board = document.getElementById('leads-board');
+    if (board) {
+      board.hidden = LEADS_VIEW !== 'board';
+      document.getElementById('leads-table-view').hidden = LEADS_VIEW === 'board';
+      document.getElementById('leads-board-hint').hidden = LEADS_VIEW !== 'board';
+      ['table', 'board'].forEach(function (view) {
+        document.getElementById('leads-view-' + view).setAttribute('aria-pressed', String(LEADS_VIEW === view));
+      });
+      if (LEADS_VIEW === 'board') {
+        renderLeadsBoard_(pageRows);
+        renderLeadsPagination_(total, pages, start, pageRows.length);
+        startStageAgeTimer_();
+        return;
+      }
+    }
+
+    if (!total) {
+      tbody.innerHTML = '<tr><td colspan="' + leadsTableColspan_() + '"><div class="empty-state"><div class="big">📋</div>' +
+        (leadsFiltersActive_() ? 'No leads found for this filter.' : 'No leads found') + '</div></td></tr>';
+      renderLeadsPagination_(0, 1, 0, 0);
+      return;
+    }
+
+    tbody.innerHTML = pageRows.map(function (l) {
+      CURRENT_RENDERED_LEADS[l.id] = l;
+      var safeId = String(l.id).replace(/'/g, "\\'");
+      var mtLabel = isLeadUnassigned_(l) ? 'Claim Lead' : 'Manual Transfer';
+      var actionBtns = '<div class="row-actions" style="justify-content:center;">' +
+        '<button type="button" class="icon-btn-action lead-actions-trigger" title="Actions" aria-label="Actions" ' +
+          'onclick="openLeadRowActionsMenu(event, \'' + safeId + '\')">&#8942;</button>' +
+        '</div>';
+      var row = '<tr>' +
+        '<td><div class="lead-name-cell">' + leadActivityDotHtml_(l) + '<strong>' + (l.name || '') + '</strong>' + (l._archived ? ' <span class="pill" style="background:#eef3ff;color:#222689;font-size:10px;padding:1px 6px;">Archived</span>' : '') + '</div></td>' +
+        '<td data-label="Temperature"><span class="pill pill-' + slug(l.temperature) + '">' + (l.temperature || '') + '</span></td>' +
+        '<td data-label="Stage"><span class="pill pill-' + slug(getSalesFunnelStage(l.stage)) + '">' + getSalesFunnelStage(l.stage) + '</span>' + stageAgeHtml_(l) + '</td>' +
+        '<td data-label="Purchase Budget">' + fmtMoney(l.budget) + '</td>' +
+        '<td data-label="Source">' + (l.source || '') + '</td>' +
+        '<td data-label="Lead Source Page">' + leadEscHtml_(leadSourcePageText_(l.leadSourcePage)) + '</td>' +
+        '<td data-label="Date Added">' + fmtDate(l.createdAt) + '</td>';
+      if (admin) row += '<td data-label="Agent">' + ((l.agent && String(l.agent).trim()) ? l.agent : 'Unassigned') + '</td>';
+      row += '<td>' + actionBtns + '</td></tr>';
+      return row;
+    }).join('');
+
+    renderLeadsPagination_(total, pages, start, pageRows.length);
+    startStageAgeTimer_();
+  }
+
+  function closeLeadRowActionsMenu() {
+    var menu = document.getElementById('lead-row-actions-menu');
+    if (menu) menu.hidden = true;
+  }
+
+  function openLeadRowActionsMenu(ev, leadId) {
+    if (ev && ev.stopPropagation) ev.stopPropagation();
+    var l = CURRENT_RENDERED_LEADS[leadId];
+    if (!l) return;
+    var menu = document.getElementById('lead-row-actions-menu');
+    if (!menu) {
+      menu = document.createElement('div');
+      menu.id = 'lead-row-actions-menu';
+      menu.className = 'lead-actions-menu';
+      menu.hidden = true;
+      document.body.appendChild(menu);
+      document.addEventListener('click', closeLeadRowActionsMenu);
+      window.addEventListener('scroll', closeLeadRowActionsMenu, true);
+      window.addEventListener('resize', closeLeadRowActionsMenu);
+    }
+    var admin = isAdmin();
+    var safeId = String(l.id).replace(/'/g, "\\'");
+    var mtLabel = isLeadUnassigned_(l) ? 'Claim Lead' : 'Manual Transfer';
+    var items = [
+      '<button type="button" onclick="closeLeadRowActionsMenu();openDetailsModalById(\'' + safeId + '\')">View details</button>',
+      admin
+        ? '<button type="button" onclick="closeLeadRowActionsMenu();openForceTransferModalById(\'' + safeId + '\')">Force Transfer</button>'
+        : '<button type="button" onclick="closeLeadRowActionsMenu();openManualTransferModalById(\'' + safeId + '\')">' + mtLabel + '</button>'
+    ];
+    if (canEditLead_(l)) {
+      items.push('<button type="button" onclick="closeLeadRowActionsMenu();markLeadLostSales_(\'' + safeId + '\')">Lost Sales</button>');
+    }
+    if (admin) {
+      items.push('<button type="button" class="danger" onclick="closeLeadRowActionsMenu();removeLead(\'' + safeId + '\')">Delete</button>');
+    }
+    menu.innerHTML = items.join('');
+    menu.hidden = false;
+
+    var rect = ev.currentTarget.getBoundingClientRect();
+    var mw = menu.offsetWidth || 168;
+    var mh = menu.offsetHeight || 140;
+    var left = Math.max(8, Math.min(window.innerWidth - mw - 8, rect.right - mw));
+    var top = (rect.bottom + 4 + mh > window.innerHeight - 8)
+      ? Math.max(8, rect.top - mh - 4)
+      : rect.bottom + 4;
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
+  }
+
+  function leadsPageList_(cur, pages) {
+    var out = [], set = {}, i;
+    if (pages <= 7) { for (i = 1; i <= pages; i++) out.push(i); return out; }
+    [1, pages, cur - 1, cur, cur + 1].forEach(function (n) { if (n >= 1 && n <= pages) set[n] = true; });
+    var nums = Object.keys(set).map(Number).sort(function (a, b) { return a - b; });
+    nums.forEach(function (n, idx) { if (idx && n - nums[idx - 1] > 1) out.push(0); out.push(n); });
+    return out;
+  }
+
+  function renderLeadsPagination_(total, pages, start, count) {
+    var box = document.getElementById('leads-pagination');
+    if (!box) return;
+    if (!total) { box.hidden = true; box.textContent = ''; return; }
+    var html = '<div class="lp-info" role="status" aria-live="polite">Showing ' + (start + 1) + '–' + (start + count) +
+      ' of ' + total + ' lead' + (total === 1 ? '' : 's') + '</div>';
+    if (pages > 1) {
+      html += '<nav class="lp-nav" aria-label="Leads pagination">' +
+        '<button type="button" class="lp-btn" data-page="' + (LEADS_PAGE - 1) + '"' + (LEADS_PAGE <= 1 ? ' disabled' : '') + '>Previous</button>' +
+        leadsPageList_(LEADS_PAGE, pages).map(function (n) {
+          return n === 0
+            ? '<span class="lp-gap" aria-hidden="true">…</span>'
+            : '<button type="button" class="lp-btn" data-page="' + n + '" aria-label="Page ' + n + '"' +
+              (n === LEADS_PAGE ? ' aria-current="page"' : '') + '>' + n + '</button>';
+        }).join('') +
+        '<button type="button" class="lp-btn" data-page="' + (LEADS_PAGE + 1) + '"' + (LEADS_PAGE >= pages ? ' disabled' : '') + '>Next</button></nav>';
+    }
+    box.innerHTML = html;
+    box.hidden = false;
+  }
+
+  function goToLeadsPage_(n) {
+    var remote=SHOW_UNASSIGNED_ONLY&&UNASSIGNED_REMOTE_===true;
+    var pages = Math.max(1, Math.ceil((remote?UNASSIGNED_TOTAL_:LEADS_FILTERED.length) / LEADS_PAGE_SIZE));
+    n = Math.min(Math.max(1, Number(n) || 1), pages);
+    if (n === LEADS_PAGE) return;
+    LEADS_PAGE = n;
+    if(remote)loadUnassignedPage_(null,true);else renderLeadsPage_();
+    var bar = document.querySelector('#page-leads .search-bar');
+    if (bar && bar.getBoundingClientRect().top < 0) bar.scrollIntoView({ block: 'start' });
+  }
+
+  (function initLeadsPagination() {
+    var box = document.getElementById('leads-pagination');
+    if (!box) return;
+    box.addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('[data-page]') : null;
+      if (b && !b.disabled) goToLeadsPage_(b.getAttribute('data-page'));
+    });
+  })();
+
+var SOURCE_DISPLAY_ORDER = [
+  'Facebook Groups', 'Facebook Ads', 'TikTok ads', 'Google Ads', 'Facebook live',
+  'Referral', 'Organic Posting', 'Follow up', 'Manning', 'Flyering',
+  'Chat messaging', 'Property Listing', 'Landing Page', 'Organic Sharing',
+  'Youtube Marketing', 'Facebook Page'
+];
+
+// Starter list per your 3 known Facebook/Meta pages. Any additional value
+// already saved on a lead (e.g. imported later via HubSpot/middleware) is
+// automatically folded in too, so the dropdown never "loses" real data —
+// it just also lets people type a brand-new one on the spot.
+var LEAD_SOURCE_PAGES = ['Elisa Homes', 'Savia Parkway', 'Lancaster Cavite'];
+var LEAD_SOURCE_PAGE_ADD_NEW_VALUE = '__add_new_lead_source_page__';
+var LEAD_SOURCE_PAGE_MISSING_FILTER_VALUE = '__missing_lead_source_page__';
+
+function collectKnownLeadSourcePages_(selectedValue) {
+  var known = LEAD_SOURCE_PAGES.slice();
+  (LEADS || []).forEach(function (l) {
+    var p = String(l.leadSourcePage || '').trim();
+    if (p && known.indexOf(p) === -1) known.push(p);
+  });
+  if (selectedValue && known.indexOf(selectedValue) === -1) known.push(selectedValue);
+  return known;
+}
+
+function populateLeadSourcePageSelect_(selectEl, selectedValue) {
+  if (!selectEl) return;
+  var known = collectKnownLeadSourcePages_(selectedValue);
+  selectEl.innerHTML = '<option value="">— Select source page —</option>' +
+    known.map(function (p) { return '<option value="' + leadEscHtml_(p) + '">' + leadEscHtml_(p) + '</option>'; }).join('') +
+    (isAdmin() ? '<option value="' + LEAD_SOURCE_PAGE_ADD_NEW_VALUE + '">+ Add new source…</option>' : '');
+  selectEl.value = selectedValue || '';
+}
+/* ===================== LEAD SOURCE PAGE: AUTO-SUGGEST FROM NOTES ===================== */
+// Scans free text (the Notes field — this is where "First Message of Lead"-
+// style client wording ends up in this CRM) for an EXACT, UNAMBIGUOUS
+// mention of one of the known Lead Source Pages. If the text mentions two
+// (or zero), we return null — this never picks a "best guess."
+function detectLeadSourcePageFromText_(text) {
+  var hay = String(text || '').toLowerCase();
+  if (!hay.trim()) return null;
+  var matches = LEAD_SOURCE_PAGES.filter(function (p) {
+    return hay.indexOf(p.toLowerCase()) > -1;
+  });
+  return matches.length === 1 ? matches[0] : null;
+}
+
+// prefix is 'lead' (Add Lead form) or 'dl' (Lead Details edit form).
+function renderLeadSourceSuggestion_(prefix) {
+  var notesEl = document.getElementById(prefix + '-notes');
+  var pageSel = document.getElementById(prefix + '-leadSourcePage');
+  var wrap = document.getElementById(prefix + '-source-suggestion-wrap');
+  var textEl = document.getElementById(prefix + '-source-suggestion-text');
+  if (!notesEl || !pageSel || !wrap || !textEl) return;
+
+  // Never override a page a human already picked — this only fills gaps.
+  if (pageSel.disabled || pageSel.value) { wrap.style.display = 'none'; return; }
+
+  var match = detectLeadSourcePageFromText_(notesEl.value);
+  if (!match) { wrap.style.display = 'none'; return; }
+
+  textEl.textContent = 'Detected "' + match + '" mentioned in Notes.';
+  wrap.dataset.suggestedValue = match;
+  wrap.style.display = 'block';
+}
+
+function applyLeadSourceSuggestion_(prefix) {
+  var wrap = document.getElementById(prefix + '-source-suggestion-wrap');
+  var pageSel = document.getElementById(prefix + '-leadSourcePage');
+  if (!wrap || !pageSel) return;
+  var value = wrap.dataset.suggestedValue;
+  if (!value) return;
+  populateLeadSourcePageSelect_(pageSel, value);
+  wrap.style.display = 'none';
+  showToast('Lead Source Page set to ' + value);
+}
+
+// Fires on the dropdown's onchange. Picking "+ Add new source…" prompts for
+// a name, adds it to the in-session list, and selects it. Cancelling or
+// leaving it blank just resets the dropdown to unselected — it never saves
+// a blank/placeholder value as the lead's actual Lead Source Page.
+function handleLeadSourcePageChange_(selectId) {
+  var sel = document.getElementById(selectId);
+  var prefix = selectId === 'lead-leadSourcePage' ? 'lead' : 'dl';
+
+  if (sel && sel.value === LEAD_SOURCE_PAGE_ADD_NEW_VALUE) {
+    var name = prompt('Enter the new Facebook/Meta page name (e.g. "New Project Page"):');
+    name = String(name || '').trim();
+
+    if (!name) {
+      sel.value = '';
+    } else {
+      if (LEAD_SOURCE_PAGES.indexOf(name) === -1) LEAD_SOURCE_PAGES.push(name);
+      populateLeadSourcePageSelect_(sel, name);
+    }
+  }
+
+  renderLeadSourceSuggestion_(prefix);
+}
+
+var LEAD_SOURCE_PAGE_SOURCES = [
+  'facebook page',
+  'facebook ads',
+  'facebook messenger',
+  'facebook instant form',
+  'landing page'
+];
+
+function leadSourcePageApplicable_(source, lead) {
+  if (LEAD_SOURCE_PAGE_SOURCES.indexOf(String(source || '').trim().toLowerCase()) > -1) return true;
+  return /(?:^|\n)Messenger Page ID: \d+/.test(String((lead && lead.notes) || ''));
+}
+
+function leadSourcePageText_(v) {
+  var s = String(v == null ? '' : v).trim();
+  return (!s || /^(null|undefined)$/i.test(s)) ? '-' : s;
+}
+
+// prefix: 'lead' (Add/Edit form) or 'dl' (Lead Details). Call on open and whenever Source changes.
+function syncLeadSourcePageField_(prefix) {
+  var src = document.getElementById(prefix + '-source'), sel = document.getElementById(prefix + '-leadSourcePage');
+  if (!src || !sel) return;
+  var lead = prefix === 'dl' ? CURRENT_DETAILS_LEAD : null;
+  var stored = sel.dataset.stored || '', unchanged = String(src.value || '').trim() === (sel.dataset.origSource || '');
+  if (leadSourcePageApplicable_(src.value, lead)) {
+    var current = sel.disabled ? (unchanged ? stored : '') : sel.value;
+    sel.disabled = false;
+    populateLeadSourcePageSelect_(sel, current);
+  } else {
+    var shown = unchanged ? stored : '';
+    sel.innerHTML = '';
+    sel.add(new Option(shown || '— Not applicable —', shown));
+    sel.value = shown; sel.disabled = true;
+    var wrap = document.getElementById(prefix + '-source-suggestion-wrap'); if (wrap) wrap.style.display = 'none';
+  }
+}
+
+function populateSourceSelect_(selectEl, selectedValue) {
+  if (!selectEl) return;
+  var options = SOURCE_DISPLAY_ORDER.slice();
+  if (selectedValue && options.indexOf(selectedValue) === -1) options.push(selectedValue);
+  selectEl.innerHTML = options.map(function (s) { return '<option>' + s + '</option>'; }).join('');
+  if (selectedValue) selectEl.value = selectedValue;
+}
+
+function populateLeadFilterOptions() {
+  var esc = leadEscHtml_;
+
+  // Stage: full configured list, independent of loaded leads.
+  var stageSel = document.getElementById('leads-filter-stage');
+  var prevStage = stageSel.value;
+  stageSel.innerHTML = '<option value="">All Stages</option>' +
+    STAGE_OPTIONS.map(function (s) { return '<option value="' + esc(s) + '">' + esc(s) + '</option>'; }).join('');
+  stageSel.value = STAGE_OPTIONS.indexOf(prevStage) > -1 ? prevStage : '';
+
+  // Source: configured list + any extra value already saved on a lead (never lose real data).
+  var extra = {};
+  LEADS.forEach(function (l) {
+    if (l.source && SOURCE_DISPLAY_ORDER.indexOf(l.source) === -1) extra[l.source] = true;
+  });
+  var allSources = SOURCE_DISPLAY_ORDER.concat(Object.keys(extra).sort());
+  var sourceSel = document.getElementById('leads-filter-source');
+  var prevSource = sourceSel.value;
+  sourceSel.innerHTML = '<option value="">All Sources</option>' +
+    allSources.map(function (s) { return '<option value="' + esc(s) + '">' + esc(s) + '</option>'; }).join('');
+  sourceSel.value = allSources.indexOf(prevSource) > -1 ? prevSource : '';
+
+  // Source Page: unchanged logic (already starts from LEAD_SOURCE_PAGES).
+  var sourcePageSel = document.getElementById('leads-filter-sourcepage');
+  if (sourcePageSel) {
+    var prevSourcePage = sourcePageSel.value;
+    sourcePageSel.innerHTML = '<option value="">All Source Pages</option>' +
+      collectKnownLeadSourcePages_().map(function (p) { return '<option value="' + esc(p) + '">' + esc(p) + '</option>'; }).join('') +
+      '<option value="' + LEAD_SOURCE_PAGE_MISSING_FILTER_VALUE + '">&#9888; Missing Lead Source Page</option>';
+    sourcePageSel.value = prevSourcePage || '';
+  }
+  syncLeadFilterCombos_();
+}
+
+/* ===== Searchable filter dropdowns (enhance the existing <select>s) ===== */
+var LEAD_FILTER_COMBO_IDS_ = ['leads-filter-temp', 'leads-filter-stage', 'leads-filter-source',
+  'leads-filter-sourcepage', 'leads-filter-followup'];
+
+function syncLeadFilterCombos_() {
+  LEAD_FILTER_COMBO_IDS_.forEach(function (id) {
+    var s = document.getElementById(id);
+    if (s && s._comboSync) s._comboSync();
+  });
+}
+
+function leadsFiltersActive_() {
+  return SHOW_UNASSIGNED_ONLY || ['leads-search', 'leads-filter-temp', 'leads-filter-stage',
+    'leads-filter-source', 'leads-filter-sourcepage', 'leads-filter-followup'].some(function (id) {
+    var e = document.getElementById(id); return !!(e && e.value);
+  });
+}
+
+function initLeadFilterCombos_() {
+  LEAD_FILTER_COMBO_IDS_.forEach(function (id) {
+    var sel = document.getElementById(id);
+    if (!sel || sel.dataset.combo) return;          // bind once only
+    sel.dataset.combo = '1';
+
+    var wrap = document.createElement('div'); wrap.className = 'combo fcombo';
+    var input = document.createElement('input');
+    input.type = 'text'; input.className = 'combo-input'; input.autocomplete = 'off';
+    input.setAttribute('role', 'combobox'); input.setAttribute('aria-expanded', 'false');
+    input.setAttribute('aria-autocomplete', 'list'); input.setAttribute('aria-controls', id + '-list');
+    var clear = document.createElement('button');
+    clear.type = 'button'; clear.className = 'fcombo-clear'; clear.textContent = '×';
+    clear.setAttribute('aria-label', 'Clear filter');
+    var list = document.createElement('div');
+    list.className = 'combo-list'; list.id = id + '-list'; list.setAttribute('role', 'listbox');
+    wrap.append(input, clear, list);
+    sel.after(wrap); sel.style.display = 'none';
+    input.setAttribute('aria-label', (sel.options[0] && sel.options[0].text) || 'Filter');
+
+    var items = [], active = -1;
+    function label() { return sel.value && sel.selectedOptions.length ? sel.selectedOptions[0].text : ''; }
+    sel._comboSync = function () {
+      if (document.activeElement !== input) input.value = label();   // never clobber while typing
+      input.placeholder = (sel.options[0] && sel.options[0].text) || '';
+      wrap.classList.toggle('has-value', !!sel.value);
+    };
+    function render(query) {
+      var q = String(query || '').trim().toLowerCase();
+      items = Array.prototype.filter.call(sel.options, function (o) { return !q || o.text.toLowerCase().indexOf(q) > -1; });
+      active = items.length ? Math.max(0, items.map(function (o) { return o.value; }).indexOf(sel.value)) : -1;
+      if (q) active = items.length ? 0 : -1;
+      list.textContent = '';
+      if (!items.length) {
+        var e = document.createElement('div'); e.className = 'combo-empty'; e.textContent = 'No matching options';
+        list.appendChild(e); return;
+      }
+      items.forEach(function (o, i) {
+        var d = document.createElement('div');
+        d.className = 'combo-opt' + (i === active ? ' active' : '') + (o.value === sel.value ? ' selected' : '');
+        d.setAttribute('role', 'option'); d.dataset.i = i; d.textContent = o.text;
+        list.appendChild(d);
+      });
+    }
+    function open(q) { render(q); list.classList.add('open'); input.setAttribute('aria-expanded', 'true'); }
+    function close() {
+      list.classList.remove('open'); input.setAttribute('aria-expanded', 'false'); input.value = label();
+    }
+    function highlight() {
+      Array.prototype.forEach.call(list.querySelectorAll('.combo-opt'), function (el, i) {
+        el.classList.toggle('active', i === active);
+        if (i === active) el.scrollIntoView({ block: 'nearest' });
+      });
+    }
+    function setValue(v) {
+      var changed = sel.value !== v;
+      sel.value = v; sel._comboSync();
+      if (changed) sel.dispatchEvent(new Event('change', { bubbles: true }));   // runs existing onchange="renderLeads()"
+    }
+    function pick(i) { var o = items[i]; if (!o) return; setValue(o.value); close(); }
+
+    input.addEventListener('focus', function () { input.select(); open(''); });
+    input.addEventListener('click', function () { if (!list.classList.contains('open')) open(''); });
+    input.addEventListener('input', function () { open(input.value); });
+    input.addEventListener('blur', function () { setTimeout(close, 150); });
+    input.addEventListener('keydown', function (e) {
+      var isOpen = list.classList.contains('open');
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!isOpen) { open(''); return; }
+        if (!items.length) return;
+        active = (active + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length; highlight();
+      } else if (e.key === 'Enter') {
+        e.preventDefault(); e.stopPropagation();       // never submit/trigger other CRM actions
+        if (isOpen && active > -1) pick(active);
+      } else if (e.key === 'Escape' && isOpen) {
+        e.stopPropagation(); close();
+      }
+    });
+    list.addEventListener('mousedown', function (e) { e.preventDefault(); });   // keep focus so click registers
+    list.addEventListener('click', function (e) {
+      var o = e.target.closest ? e.target.closest('.combo-opt') : null;
+      if (o) pick(parseInt(o.dataset.i, 10));
+    });
+    clear.addEventListener('mousedown', function (e) { e.preventDefault(); });
+    clear.addEventListener('click', function () { setValue(''); close(); });
+    sel._comboSync();
+  });
+}
+initLeadFilterCombos_();
+
+  /* ===================== PROJECT COMBOBOX (searchable) ===================== */
+  var PROJECT_COMBO_ = {};
+  function leadEscHtml_(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function projectComboSet_(base, value) {
+    var h = document.getElementById(base), t = document.getElementById(base + '-input');
+    if (h) h.value = value || '';
+    if (t) t.value = value || '';
+  }
+  function projectComboClose_(base) {
+    var l = document.getElementById(base + '-list'), t = document.getElementById(base + '-input');
+    if (l) l.classList.remove('open');
+    if (t) t.setAttribute('aria-expanded', 'false');
+  }
+  function projectComboOpen_(base, query) {
+    var st = PROJECT_COMBO_[base], l = document.getElementById(base + '-list'), t = document.getElementById(base + '-input');
+    var q = String(query || '').trim().toLowerCase();
+    st.items = uniqueProjects().filter(function (p) { return !q || p.toLowerCase().indexOf(q) > -1; });
+    st.active = st.items.length ? 0 : -1;
+    l.innerHTML = st.items.length
+      ? st.items.map(function (p, i) {
+          return '<div class="combo-opt' + (i === 0 ? ' active' : '') + '" role="option" data-i="' + i + '">' + leadEscHtml_(p) + '</div>';
+        }).join('')
+      : '<div class="combo-empty">' + (PROJECT_TCP_OK ? 'No matching projects found'
+          : 'Project Finder is temporarily unavailable. Showing the saved list.') + '</div>';
+    l.classList.add('open');
+    t.setAttribute('aria-expanded', 'true');
+  }
+  function projectComboHighlight_(base) {
+    var st = PROJECT_COMBO_[base];
+    document.querySelectorAll('#' + base + '-list .combo-opt').forEach(function (el, i) {
+      el.classList.toggle('active', i === st.active);
+      if (i === st.active) el.scrollIntoView({ block: 'nearest' });
+    });
+  }
+  function projectComboPick_(base, project) {
+    projectComboSet_(base, project);
+    projectComboClose_(base);
+    PROJECT_COMBO_[base].onPick();
+  }
+  // On blur: exact (case-insensitive) match is accepted; empty clears; anything else reverts. Invalid text is never saved.
+  function projectComboCommit_(base) {
+    var t = document.getElementById(base + '-input'), h = document.getElementById(base);
+    if (!t || !h) return;
+    var typed = t.value.trim().toLowerCase();
+    if (typed === h.value.trim().toLowerCase()) {
+      t.value = h.value;
+    } else {
+      var hit = typed ? uniqueProjects().filter(function (p) { return p.toLowerCase() === typed; })[0] : '';
+      if (hit || !typed) projectComboPick_(base, hit || ''); else t.value = h.value;
+    }
+    projectComboClose_(base);
+  }
+  function initProjectCombo_(base, onPick) {
+    var t = document.getElementById(base + '-input'), l = document.getElementById(base + '-list');
+    if (!t || !l || PROJECT_COMBO_[base]) return;   // bind once only
+    var st = PROJECT_COMBO_[base] = { items: [], active: -1, onPick: onPick };
+    t.addEventListener('focus', function () { t.select(); projectComboOpen_(base, ''); });
+    t.addEventListener('click', function () { if (!l.classList.contains('open')) projectComboOpen_(base, ''); });
+    t.addEventListener('input', function () { projectComboOpen_(base, t.value); });
+    t.addEventListener('blur', function () { setTimeout(function () { projectComboCommit_(base); }, 150); });
+    t.addEventListener('keydown', function (e) {
+      var open = l.classList.contains('open');
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!open) { projectComboOpen_(base, ''); return; }
+        if (!st.items.length) return;
+        st.active = (st.active + (e.key === 'ArrowDown' ? 1 : -1) + st.items.length) % st.items.length;
+        projectComboHighlight_(base);
+      } else if (e.key === 'Enter' && open) {
+        e.preventDefault();
+        if (st.active > -1) projectComboPick_(base, st.items[st.active]);
+      } else if (e.key === 'Escape' && open) {
+        projectComboClose_(base);
+        t.value = document.getElementById(base).value;
+      }
+    });
+    l.addEventListener('mousedown', function (e) { e.preventDefault(); });   // keep focus so click registers
+    l.addEventListener('click', function (e) {
+      var o = e.target.closest ? e.target.closest('.combo-opt') : null;
+      if (o) projectComboPick_(base, st.items[parseInt(o.getAttribute('data-i'), 10)]);
+    });
+  }
+  function fillModelSelect_(sel, project, preselect) {
+    var models = modelsForProject(project).slice(), cur = String(preselect || '').trim();
+    if (cur && models.indexOf(cur) < 0) models.unshift(cur);   // keep a legacy/unknown saved model
+    sel.innerHTML = models.map(function (m) { return '<option>' + leadEscHtml_(m) + '</option>'; }).join('');
+    if (cur) sel.value = cur;
+  }
+  initProjectCombo_('lead-location', function () { onLeadProjectChange(); });
+  initProjectCombo_('dl-location', function () { onDetailsProjectChange(); });
+
+  /* ===================== PROJECT TCP RANGE (read-only) ===================== */
+  function tcpKey_(n) { return String(n == null ? '' : n).toLowerCase().replace(/[^a-z0-9]/g, ''); }
+  var PROJECT_TCP_MAP = Object.create(null);
+  var PROJECT_TCP_LIST = [];
+  var PROJECT_TCP_OK = true;
+  function setProjectTcp_(rows, ok) {
+    rows = rows || [];
+    // A failed/empty refresh must never wipe good data that is already loaded.
+    if (ok === false && !rows.length && PROJECT_TCP_LIST.length) { PROJECT_TCP_OK = false; return; }
+    PROJECT_TCP_OK = ok !== false;
+    var map = Object.create(null), list = [];
+    rows.forEach(function (r) {
+      var k = tcpKey_(r && r.project);
+      if (!k) return;
+      map[k] = { min: r.min, max: r.max, models: r.models || [] };
+      list.push(String(r.project).trim());
+    });
+    PROJECT_TCP_MAP = map;
+    PROJECT_TCP_LIST = list;
+    // A form that is already open picks up late-arriving data.
+    renderProjectTcp_('lead');
+    renderProjectTcp_('dl');
+  }
+  function projectTcpText_(project) {
+    var hit = PROJECT_TCP_MAP[tcpKey_(project)];
+    if (!hit) return '-';
+    var min = Number(hit.min), max = Number(hit.max);   // null/'' -> 0 -> treated as missing
+    if (min > 0 && max > 0) return fmtMoney(min) + ' - ' + fmtMoney(max);
+    if (min > 0) return 'From ' + fmtMoney(min);
+    if (max > 0) return 'Up to ' + fmtMoney(max);
+    return '-';
+  }
+  function projectTcpValue_(project, which) {   // which: 'min' or 'max'
+    var hit = PROJECT_TCP_MAP[tcpKey_(project)];
+    if (!hit) return '-';
+    var n = Number(hit[which]);
+    return n > 0 ? fmtMoney(n) : '-';
+  }
+  function renderProjectTcp_(prefix) {          // prefix: 'lead' or 'dl'
+    var proj = document.getElementById(prefix + '-location');
+    var name = proj ? proj.value : '';
+    [['Min', 'min'], ['Max', 'max']].forEach(function (p) {
+      var el = document.getElementById(prefix + '-tcp' + p[0]);
+      if (!el) return;
+      var text = projectTcpValue_(name, p[1]);
+      el.textContent = text;
+      el.setAttribute('data-empty', String(text === '-'));
+    });
+  }
+
+  function populateLeadFormDropdowns(selected) {
+    projectComboSet_('lead-location', selected && selected.location ? selected.location : '');
+    onLeadProjectChange(selected ? selected.property : null);
+    populateSourceSelect_(document.getElementById('lead-source'), selected ? selected.source : null);
+
+    var agentSel = document.getElementById('lead-agent');
+    agentSel.innerHTML = '';
+    if (!isAdmin()) {
+      // The signed-in agent need not exist in the separate Agents lookup roster.
+      var owner = selected && selected.id ? String(selected.agent || '') : String((CURRENT_USER && CURRENT_USER.name) || '').trim();
+      agentSel.add(new Option(owner, owner));
+      agentSel.value = owner;
+      agentSel.disabled = true;
+    } else {
+      agentSel.disabled = false;
+      AGENTS.forEach(function (a) { agentSel.add(new Option(a.name, a.name)); });
+      if (selected && selected.agent) {
+        var selectedOwner = String(selected.agent);
+        if (!AGENTS.some(function (a) { return a.name === selectedOwner; })) agentSel.add(new Option(selectedOwner, selectedOwner));
+        agentSel.value = selectedOwner;
+      }
+    }
+  }
+
+  function onLeadProjectChange(preselectModel) {
+    fillModelSelect_(document.getElementById('lead-property'),
+      document.getElementById('lead-location').value, preselectModel);
+    renderProjectTcp_('lead');
+  }
+
+  function openLeadModal(lead) {
+    if (LEAD_SAVING) return;
+    LEAD_CREATE_REQUEST = null;
+    lead = lead || {};
+    document.getElementById('lead-modal-title').textContent = lead.id ? 'Edit Lead' : 'Add Lead';
+    document.querySelectorAll('#modal-lead input, #modal-lead select, #modal-lead textarea, #modal-lead button.btn-selector-option').forEach(function (el) {
+    el.disabled = false;
+    });
+    var saveBtn = document.querySelector('#modal-lead .btn-primary');
+    if (saveBtn) saveBtn.style.display = '';
+    var tagBlock = document.getElementById('tag-notes-block');
+    if (tagBlock) tagBlock.style.display = '';
+    populateLeadFormDropdowns(lead);
+    ensureLegacySelectOption_(document.getElementById('lead-financing'), lead.financing);
+
+    ['id', 'name', 'contact', 'email', 'source', 'budget', 'employment', 'financing', 'salaryRange', 'civilStatus', 'notes'].forEach(function (f) {
+      document.getElementById('lead-' + f).value =
+  crmLeadFieldValue_(f, lead[f]);
+    });
+    populateLeadSourcePageSelect_(document.getElementById('lead-leadSourcePage'), lead.leadSourcePage);
+    var spLead = document.getElementById('lead-leadSourcePage');
+    spLead.dataset.stored = lead.leadSourcePage || ''; spLead.dataset.origSource = String(lead.source || '').trim();
+    syncLeadSourcePageField_('lead');
+    var budgetEl = document.getElementById('lead-budget');
+    if (budgetEl) formatBudgetInput_(budgetEl);
+    renderBtnSelectorGroup('lead-temperature-group', 'lead-temperature', TEMPERATURE_OPTIONS, lead.temperature || 'Cold');
+    renderStageSelectorGroup('lead-stage-group', 'lead-stage', ADD_LEAD_STAGE_OPTIONS, lead.stage || 'Inquiry Stage');
+    resetTagNotesUI();
+    renderLeadSourceSuggestion_('lead');
+  }
+
+function viewLeadModal(lead) {
+    lead = lead || {};
+    openLeadModal(lead);
+    document.getElementById('lead-modal-title').textContent = 'View Lead';
+    document.querySelectorAll('#modal-lead input, #modal-lead select, #modal-lead textarea, #modal-lead button.btn-selector-option').forEach(function (el) {
+      el.disabled = true;
+    });
+    var tagBlock = document.getElementById('tag-notes-block');
+    if (tagBlock) tagBlock.style.display = 'none';
+    var syncBtn = document.getElementById('sync-tags-btn');
+    if (syncBtn) syncBtn.style.display = 'none';
+    var saveBtn = document.querySelector('#modal-lead .btn-primary');
+    if (saveBtn) saveBtn.style.display = 'none';
+  }
+
+  // Validates a raw Budget form value. Empty is allowed (treated as no
+  // Budget yet); if present it must be a non-negative number. Decimals are
+  // allowed since the CRM's financial fields (e.g. commissions) already
+  // use them. Returns { ok: true } or { ok: false, message: '...' }.
+  function validateBudgetInput_(rawValue) {
+    if (rawValue === undefined || rawValue === null || String(rawValue).trim() === '') {
+      return { ok: true };
+    }
+    var n = parseFloat(stripBudgetCommas_(rawValue));
+    if (isNaN(n) || n < 0) {
+      return { ok: false, message: 'Purchase Budget must be a valid non-negative number.' };
+    }
+    return { ok: true };
+  }
+
+  function stripBudgetCommas_(v) {
+    return String(v == null ? '' : v).replace(/,/g, '').trim();
+  }
+
+  function formatBudgetInput_(el) {
+    if (!el) return;
+    var old = el.value;
+    var caret = (document.activeElement === el && typeof el.selectionStart === 'number') ? el.selectionStart : null;
+    var charsBeforeCaret = caret === null ? 0 : old.slice(0, caret).replace(/[^0-9.]/g, '').length;
+
+    var raw = old.replace(/[^0-9.]/g, '');
+    var parts = raw.split('.');
+    var intPart = parts[0].replace(/^0+(?=\d)/, '').replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    var formatted = parts.length > 1 ? intPart + '.' + parts.slice(1).join('').slice(0, 2) : intPart;
+    el.value = formatted;
+
+    if (caret !== null) {            // put the caret back after the same digit it was after
+      var pos = 0, seen = 0;
+      while (pos < formatted.length && seen < charsBeforeCaret) {
+        if (/[0-9.]/.test(formatted.charAt(pos))) seen++;
+        pos++;
+      }
+      try { el.setSelectionRange(pos, pos); } catch (e) {}
+    }
+  }
+
+  var LEAD_SAVING = false;
+  var LEAD_CREATE_REQUEST = null;
+  var LEAD_BUSY_RETRIES = 0;
+
+  function setLeadSaving_(saving) {
+    LEAD_SAVING = saving;
+    var btn = document.getElementById('lead-save-btn');
+    if (btn) {
+      btn.disabled = saving;
+      btn.textContent = saving ? 'Saving Lead…' : 'Save Lead';
+    }
+  }
+
+  function submitLead() {
+    if (LEAD_SAVING) return;
+    var lead = {};
+    ['id', 'name', 'contact', 'email', 'temperature', 'source', 'leadSourcePage', 'stage', 'budget', 'employment', 'financing', 'salaryRange', 'civilStatus', 'location', 'property', 'agent', 'notes'].forEach(function (f) {
+      lead[f] = document.getElementById('lead-' + f).value;
+    });
+    lead.budget = String(lead.budget || '').replace(/,/g, '');
+    lead.notes = String(lead.notes || '').replace(/\s+$/, '');
+    if (!lead.name) { showToast('Name is required', true); return; }
+    var budgetCheck = validateBudgetInput_(lead.budget);
+    if (!budgetCheck.ok) { showToast(budgetCheck.message, true); return; }
+    var payload = JSON.stringify(lead);
+    if (!lead.id) {
+      // Keep the same token after an uncertain response so retrying cannot append twice.
+      if (!LEAD_CREATE_REQUEST || LEAD_CREATE_REQUEST.payload !== payload) {
+        LEAD_CREATE_REQUEST = { payload: payload, id: (window.crypto && window.crypto.randomUUID)
+          ? window.crypto.randomUUID() : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) };
+      }
+      lead.createRequestId = LEAD_CREATE_REQUEST.id;
+    }
+    setLeadSaving_(true);
+    function failed(err) { setLeadSaving_(false); onError(err); }
+    if (lead.id) {
+      google.script.run.withSuccessHandler(function (res) {
+        setLeadSaving_(false);
+        if (!res || !res.ok) { onError(res); return; }
+        closeModal('modal-lead');
+          if (res.aftersalesSync && !res.aftersalesSync.ok) {
+            showToast('Lead saved. Aftersales / Buyer Portal: ' + res.aftersalesSync.error, true);
+          } else {
+            showToast('Lead updated');
+          }
+        trackAnalyticsEvent('lead_edited');
+        loadLeads();
+      }).withFailureHandler(failed).updateLead(CURRENT_USER.email, lead.id, lead);
+    } else {
+      google.script.run.withSuccessHandler(function (res) {
+        setLeadSaving_(false);
+        if (res && !res.ok && /system is busy/i.test(res.error || '') && LEAD_BUSY_RETRIES < 2) {
+          LEAD_BUSY_RETRIES++;
+          setLeadSaving_(true);
+          showToast('Server is busy, retrying…');
+          setTimeout(function () { LEAD_SAVING = false; submitLead(); }, 4000);
+          return;
+        }
+        LEAD_BUSY_RETRIES = 0;
+        if (!res || !res.ok) { onError(res); return; }
+        LEAD_CREATE_REQUEST = null;
+        document.getElementById('lead-id').value = res.id;
+        closeAddLeadPage();
+        if (res.aftersalesSync && !res.aftersalesSync.ok) {
+          showToast('Lead saved. Aftersales / Buyer Portal: ' + res.aftersalesSync.error, true);
+        } else {
+          showToast('Lead added');
+        }
+        if (res.lead && !SHOW_UNASSIGNED_ONLY) {        // insert locally instead of a full reload
+          delete res.lead.createRequestId;
+          RECENT_LOCAL_ADDS[String(res.lead.id)] = res.lead;
+          if (!LEADS.some(function (l) { return String(l.id) === String(res.lead.id); })) {
+            LEADS.unshift(res.lead);
+            if (isAdmin() && isLeadUnassigned_(res.lead)) UNASSIGNED_COUNT++;
+          }
+          populateLeadFilterOptions(); renderLeads();
+          crmNotificationsChanged_();
+        } else loadLeads();
+
+        trackAnalyticsEvent('lead_created');
+      }).withFailureHandler(failed).addLeadForSession(CURRENT_USER.calendarToken, lead);
+    }
+  }
+
+  /* ===================== DELETE LEAD CONFIRMATION (Admin-only) ===================== */
+  var CURRENT_DELETE_LEAD_ID = null;
+
+  function removeLead(id) {
+    CURRENT_DELETE_LEAD_ID = id;
+    var btn = document.getElementById('delete-lead-confirm-btn');
+    if (btn) btn.disabled = false;
+    document.getElementById('modal-delete-lead').classList.add('active');
+  }
+
+  function cancelDeleteLead() {
+    CURRENT_DELETE_LEAD_ID = null;
+    closeModal('modal-delete-lead');
+  }
+
+  function confirmDeleteLead() {
+    if (!CURRENT_DELETE_LEAD_ID) return;
+    var id = CURRENT_DELETE_LEAD_ID;
+    var btn = document.getElementById('delete-lead-confirm-btn');
+    if (btn) btn.disabled = true;
+
+    google.script.run.withSuccessHandler(function (res) {
+      if (btn) btn.disabled = false;
+      CURRENT_DELETE_LEAD_ID = null;
+      closeModal('modal-delete-lead');
+      if (!res.ok) { onError(res); return; }
+      showToast('Lead deleted'); loadLeads();
+      trackAnalyticsEvent('lead_deleted');
+    }).withFailureHandler(function (err) {
+      if (btn) btn.disabled = false;
+      CURRENT_DELETE_LEAD_ID = null;
+      closeModal('modal-delete-lead');
+      onError(err);
+    }).deleteLead(CURRENT_USER.email, id);
+  }
+
+  function goToLeadsFiltered(type, value) {
+    if (typeof gaTrackSection === 'function') gaTrackSection('leads');
+    document.querySelectorAll('.nav-item').forEach(function (i) { i.classList.remove('active'); });
+    document.querySelectorAll('.page').forEach(function (p) { p.classList.remove('active'); });
+    var navItem = document.querySelector('.nav-item[data-page="leads"]');
+    if (navItem) navItem.classList.add('active');
+    document.getElementById('page-leads').classList.add('active');
+
+    function applyFilter() {
+      document.getElementById('leads-filter-stage').value = type === 'stage' ? value : '';
+      document.getElementById('leads-filter-temp').value = type === 'temperature' ? value : '';
+      renderLeads();
+    }
+
+    // Agent-assignment filter (not a temperature). Reuses the same
+    // SHOW_UNASSIGNED_ONLY / UNASSIGNED_LEADS_CACHE / getUnassignedLeads()
+    // path the "Show Unassigned Leads" toggle already uses, so the
+    // Dashboard count and this filtered list can never disagree.
+    if (type === 'agent' && value === 'Unassigned') {
+      SHOW_UNASSIGNED_ONLY = true;
+      var toggleBtn = document.getElementById('unassigned-toggle-btn');
+      if (toggleBtn) {
+        toggleBtn.style.display = '';
+        toggleBtn.textContent = 'Show All My Leads';
+        toggleBtn.classList.add('btn-gold');
+        toggleBtn.classList.remove('btn-outline');
+      }
+      showLeadsSkeleton_();
+
+      populateLeadFilterOptions();
+      applyFilter(); // clears stage/temperature filters
+      if(UNASSIGNED_REMOTE_!==false){saveCurrentPage_('leads');return;}
+
+      google.script.run.withSuccessHandler(function (res) {
+        if (!res.ok) { onError(res); return; }
+        UNASSIGNED_LEADS_CACHE = res.data;
+        renderLeads();
+      }).withFailureHandler(function (err) {
+        onError(err); showLeadsLoadError_(err);
+      }).getUnassignedLeadsForSession(CURRENT_USER.calendarToken);
+
+      saveCurrentPage_('leads');
+      return;
+    }
+
+    if (LEADS && LEADS.length) { populateLeadFilterOptions(); applyFilter(); }
+    else { loadLeads(applyFilter); }
+    saveCurrentPage_('leads');
+  }
+
+  /* ===================== TAG-BASED SMART NOTES ENGINE ===================== */
+    var NOTE_TEMPLATES = [
+      { id:'hot-buyer',       label:'Hot Buyer',       icon:'🔥', colorClass:'tpl-hot',       tagIds:['intent-ready','budget-fit','timeline-now'], recommendedWhenTemp:'Hot' },
+      { id:'warm-lead',       label:'Warm Lead',       icon:'🟡', colorClass:'tpl-warm',      tagIds:['intent-comparing','budget-financing','timeline-30'], recommendedWhenTemp:'Warm' },
+      { id:'cold-lead',       label:'Cold Lead',       icon:'❄️', colorClass:'tpl-cold',      tagIds:['intent-looking','timeline-3mo'], recommendedWhenTemp:'Cold' },
+      { id:'needs-financing', label:'Needs Financing', icon:'💰', colorClass:'tpl-financing', tagIds:['intent-ready','budget-financing','timeline-30'] }
+    ];
+
+  var selectedNoteTags = [];
+  var tagNotesAutoModeOn = true;
+  var NOTE_TAGS = [
+    // 🎯 INTENT
+    { id:'intent-ready',      category:'🎯 Intent', group:'level', label:'Ready to reserve',        sentence:'Client is ready to reserve a unit.' },
+    { id:'intent-comparing',  category:'🎯 Intent', group:'level', label:'Comparing projects',      sentence:'Client is comparing other projects.' },
+    { id:'intent-looking',    category:'🎯 Intent', group:'level', label:'Just exploring',          sentence:'Client is still exploring options.' },
+    { id:'intent-family',     category:'🎯 Intent',                label:'For own family',          sentence:'Buying for own family use.' },
+    { id:'intent-investment', category:'🎯 Intent',                label:'Investment / rental',     sentence:'Interested in investment or rental income.' },
+    { id:'intent-ofw',        category:'🎯 Intent',                label:'OFW for family',          sentence:'OFW client buying a home for family in the Philippines.' },
+    { id:'intent-consult',    category:'🎯 Intent',                label:'Consult spouse/family',   sentence:'Needs to consult spouse or family before deciding.' },
+    { id:'intent-info',       category:'🎯 Intent',                label:'Asked for price list',    sentence:'Requested price list and brochure.' },
+
+    // 💰 BUDGET
+    { id:'budget-fit',        category:'💰 Purchase Budget', group:'fit',    label:'Purchase Budget fits',           sentence:'Budget fits the unit price.' },
+    { id:'budget-low',        category:'💰 Purchase Budget', group:'fit',    label:'Purchase Budget is lower',       sentence:'Budget is below the unit price; offer lower-priced models.' },
+    { id:'budget-high',       category:'💰 Purchase Budget', group:'fit',    label:'Purchase Budget is higher',      sentence:'Budget is higher than the unit price; can offer a bigger model.' },
+    { id:'budget-pagibig',    category:'💰 Purchase Budget', group:'method', label:'Pag-IBIG loan',         sentence:'Will apply for Pag-IBIG housing loan.' },
+    { id:'budget-bank',       category:'💰 Purchase Budget', group:'method', label:'Bank loan',             sentence:'Will apply for a bank loan.' },
+    { id:'budget-cash',       category:'💰 Purchase Budget', group:'method', label:'Cash',                  sentence:'Will pay in cash.' },
+    { id:'budget-financing',  category:'💰 Purchase Budget', group:'method', label:'Needs financing help',  sentence:'Needs financing assistance.' },
+    { id:'budget-reservation',category:'💰 Purchase Budget',                 label:'Reservation fee ready', sentence:'Has reservation fee ready.' },
+    { id:'budget-amort',      category:'💰 Purchase Budget',                 label:'Asked monthly amort',   sentence:'Asked about the monthly amortization.' },
+
+    // ⏰ TIMELINE
+    { id:'timeline-now',      category:'⏰ Timeline', group:'when', label:'Buy right away',      sentence:'Wants to buy right away.' },
+    { id:'timeline-30',       category:'⏰ Timeline', group:'when', label:'Within 30 days',      sentence:'Plans to buy within 30 days.' },
+    { id:'timeline-3mo',      category:'⏰ Timeline', group:'when', label:'Within 3 months',     sentence:'Plans to buy within 3 months.' },
+    { id:'timeline-6mo',      category:'⏰ Timeline', group:'when', label:'Within 6 months',     sentence:'Plans to buy within 6 months.' },
+    { id:'timeline-nextyear', category:'⏰ Timeline', group:'when', label:'Next year',           sentence:'Plans to buy next year.' },
+    { id:'timeline-tour',     category:'⏰ Timeline',               label:'Wants site tour',     sentence:'Wants to schedule a site tour.' },
+    { id:'timeline-later',    category:'⏰ Timeline',               label:'Contact me later',    sentence:'Asked to be contacted again later.' }
+  ];
+
+  // Choices in the same group replace each other (e.g. only one "when").
+  NOTE_TAGS.forEach(function (t) {
+    t.conflictsWith = t.group
+      ? NOTE_TAGS.filter(function (o) { return o.group === t.group && o.id !== t.id; }).map(function (o) { return o.id; })
+      : [];
+  });
+
+  function bulletLine_(s) { return '• ' + s; }
+
+  // Grows the textarea with its content (the CSS padding-bottom adds extra writing room).
+  function autoGrowNotes_(el) {
+    if (!el || el.offsetParent === null || el.tagName !== 'TEXTAREA') return;   // hidden panel or contenteditable
+    el.style.height = 'auto';
+    el.style.height = (el.scrollHeight + 2) + 'px';
+  }
+
+  function sanitizeNotesHtml_(html) {
+    var allowed = { B:1, STRONG:1, I:1, EM:1, U:1, UL:1, OL:1, LI:1, P:1, BR:1, DIV:1 };
+    var tmp = document.createElement('div');
+    tmp.innerHTML = String(html || '');
+    function cleanNode(node) {
+      var children = Array.prototype.slice.call(node.childNodes);
+      children.forEach(function (ch) {
+        if (ch.nodeType === 3) return;
+        if (ch.nodeType !== 1) { node.removeChild(ch); return; }
+        var tag = ch.tagName.toUpperCase();
+        if (tag === 'SCRIPT' || tag === 'STYLE') { node.removeChild(ch); return; }
+        cleanNode(ch);
+        if (!allowed[tag]) {
+          while (ch.firstChild) node.insertBefore(ch.firstChild, ch);
+          node.removeChild(ch);
+        } else {
+          Array.prototype.slice.call(ch.attributes).forEach(function (a) { ch.removeAttribute(a.name); });
+        }
+      });
+    }
+    cleanNode(tmp);
+    return tmp.innerHTML;
+  }
+
+  function setDetailsNotesContent_(raw) {
+    var el = document.getElementById('dl-notes');
+    if (!el) return;
+    var s = String(raw == null ? '' : raw);
+    if (/<(b|strong|i|em|u|ul|ol|li|p|br|div)(\s|>|\/)/i.test(s)) {
+      el.innerHTML = sanitizeNotesHtml_(s);
+    } else {
+      el.innerHTML = escapeHtml(s).replace(/\r?\n/g, '<br>');
+    }
+  }
+
+  function getDetailsNotesContent_() {
+    var el = document.getElementById('dl-notes');
+    if (!el) return '';
+    var cleaned = sanitizeNotesHtml_(el.innerHTML).trim();
+    var plain = el.textContent.replace(/\u200B/g, '').trim();
+    if (!plain && !/<(ul|ol|li)\b/i.test(cleaned)) return '';
+    return cleaned;
+  }
+
+  function dlNotesCmd(cmd) {
+    var el = document.getElementById('dl-notes');
+    if (!el) return;
+    el.focus();
+    document.execCommand(cmd, false, null);
+  }
+
+  // If the notes END with a generated bullet, open a blank writing area after it so the
+  // agent can type straight away. If the agent already typed custom text, nothing is touched.
+  function prepareNotesForTyping_(el, focus) {
+    if (!el) return;
+    var text = el.value.replace(/\s+$/, '');
+    if (!text) {
+      el.value = '';
+    } else if (/^•\s/.test(text.split('\n').pop())) {
+      el.value = text + '\n\n';
+    }
+    autoGrowNotes_(el);
+    if (focus) {
+      el.focus({ preventScroll: true });
+      var n = el.value.length;
+      el.setSelectionRange(n, n);                    // caret lands in the writing area
+      el.scrollTop = el.scrollHeight;
+    }
+  }
+
+  function orderedSelectedSentences_(ids) {
+    var cats = [], out = [];
+    NOTE_TAGS.forEach(function (t) { if (cats.indexOf(t.category) === -1) cats.push(t.category); });
+    cats.forEach(function (c) {
+      NOTE_TAGS.filter(function (t) { return t.category === c && ids.indexOf(t.id) > -1; })
+        .forEach(function (t) { out.push(t.sentence); });
+    });
+    return out;
+  }
+
+  function buildNoteFromTags() {
+    return orderedSelectedSentences_(selectedNoteTags).map(bulletLine_).join('\n');
+  }
+
+  function renderTagCategories() {
+    var cats = [];
+    NOTE_TAGS.forEach(function (t) { if (cats.indexOf(t.category) === -1) cats.push(t.category); });
+    document.getElementById('tag-categories-container').innerHTML = cats.map(function (cat) {
+      var chips = NOTE_TAGS.filter(function (t) { return t.category === cat; }).map(function (t) {
+        return '<span class="tag-chip' + (selectedNoteTags.indexOf(t.id) > -1 ? ' selected' : '') +
+          '" onclick="toggleNoteTag(\'' + t.id + '\')">' + t.label + '</span>';
+      }).join('');
+      return '<label class="tag-category-label">' + cat + '</label><div>' + chips + '</div>';
+    }).join('');
+    var temp = (document.getElementById('lead-temperature') || {}).value;
+    document.getElementById('tag-templates-row').innerHTML = NOTE_TEMPLATES.map(function (tpl) {
+      var rec = tpl.recommendedWhenTemp && tpl.recommendedWhenTemp === temp;
+      return '<span class="template-btn ' + (tpl.colorClass || '') + (rec ? ' recommended' : '') +
+        '" onclick="applyNoteTemplate(\'' + tpl.id + '\')">' + (tpl.icon ? tpl.icon + ' ' : '') + tpl.label + '</span>';
+    }).join('');
+    updateTagProgress();
+  }
+
+  function toggleNoteTag(tagId) {
+    var tag = tagById_(tagId); if (!tag) return;
+    var before = selectedNoteTags.slice(), i = selectedNoteTags.indexOf(tagId);
+    if (i > -1) selectedNoteTags.splice(i, 1);
+    else {
+      (tag.conflictsWith || []).forEach(function (c) {
+        var k = selectedNoteTags.indexOf(c); if (k > -1) selectedNoteTags.splice(k, 1);
+      });
+      selectedNoteTags.push(tagId);
+    }
+    renderTagCategories();
+    applyTagDiffToNotes_('lead-notes', before, selectedNoteTags);
+    renderLeadSourceSuggestion_('lead');
+  }
+
+  function applyNoteTemplate(templateId) {
+    var tpl = NOTE_TEMPLATES.filter(function (t) { return t.id === templateId; })[0];
+    if (!tpl) return;
+    selectedNoteTags = (tpl.tagIds || []).slice();
+    if (tpl.noteText) {
+      document.getElementById('lead-notes').value = tpl.noteText;
+      tagNotesAutoModeOn = false;
+      document.getElementById('sync-tags-btn').style.display = '';
+    } else {
+      tagNotesAutoModeOn = true;
+      document.getElementById('sync-tags-btn').style.display = 'none';
+      regenerateNotesFromTags();
+    }
+    renderTagCategories();
+    prepareNotesForTyping_(document.getElementById('lead-notes'), true);   // cursor ready after the bullets
+  }
+
+    // Add sentences for newly selected tags, remove sentences for deselected ones.
+  // New bullets go right after the last existing bullet, so custom notes are never pushed above them.
+  function applyTagDiffToNotes_(textareaId, beforeIds, afterIds) {
+    var el = document.getElementById(textareaId); if (!el) return;
+    var lines = el.value.split('\n');
+    beforeIds.filter(function (id) { return afterIds.indexOf(id) < 0; }).forEach(function (id) {
+      var t = tagById_(id); if (!t) return;
+      lines = lines.reduce(function (out, line) {
+        if (line.indexOf(t.sentence) > -1) {
+          line = line.replace(t.sentence, '').replace(/\s{2,}/g, ' ').trim();
+          if (!line.replace(/^[•\-*\s]+/, '')) return out;   // nothing left but a bullet mark
+        }
+        out.push(line);
+        return out;
+      }, []);
+    });
+    afterIds.filter(function (id) { return beforeIds.indexOf(id) < 0; }).forEach(function (id) {
+      var t = tagById_(id); if (!t) return;
+      if (lines.some(function (l) { return l.indexOf(t.sentence) > -1; })) return;
+      var last = -1;
+      for (var i = lines.length - 1; i >= 0; i--) { if (/^•\s/.test(lines[i])) { last = i; break; } }
+      if (last >= 0) {
+        lines.splice(last + 1, 0, bulletLine_(t.sentence));
+      } else {
+        lines.unshift(bulletLine_(t.sentence));
+        if (lines.length > 1 && lines[1].trim() !== '') lines.splice(1, 0, '');   // keep custom text separate
+      }
+    });
+    el.value = lines.join('\n').replace(/^\s+/, '');
+    prepareNotesForTyping_(el, false);
+  }
+  function tagById_(id) { return NOTE_TAGS.filter(function (t) { return t.id === id; })[0]; }
+
+  function regenerateNotesFromTags() {
+    var el = document.getElementById('lead-notes');
+    el.value = buildNoteFromTags();
+    prepareNotesForTyping_(el, false);
+  }
+
+  function syncNotesWithTags() {
+    tagNotesAutoModeOn = true;
+    document.getElementById('sync-tags-btn').style.display = 'none';
+    regenerateNotesFromTags();
+  }
+
+  function updateTagProgress() {
+    var categories = [];
+    NOTE_TAGS.forEach(function (t) { if (categories.indexOf(t.category) === -1) categories.push(t.category); });
+    var filled = categories.filter(function (cat) {
+      return NOTE_TAGS.some(function (t) { return t.category === cat && selectedNoteTags.indexOf(t.id) > -1; });
+    }).length;
+    var pct = Math.round((filled / categories.length) * 100);
+    document.getElementById('tag-progress-fill').style.width = pct + '%';
+    document.getElementById('tag-progress-label').textContent = filled + ' of ' + categories.length + ' categories selected';
+  }
+
+  (function initTagNotesEngine() {
+    document.getElementById('lead-notes').addEventListener('input', function () {
+      if (tagNotesAutoModeOn) {
+        tagNotesAutoModeOn = false;
+        var btn = document.getElementById('sync-tags-btn');
+        if (btn) btn.style.display = '';
+      }
+      autoGrowNotes_(this);
+      renderLeadSourceSuggestion_('lead');
+    });
+  })();
+
+  function resetTagNotesUI() {
+    selectedNoteTags = [];
+    tagNotesAutoModeOn = true;
+    var btn = document.getElementById('sync-tags-btn');
+    if (btn) btn.style.display = 'none';
+    renderTagCategories();
+    autoGrowNotes_(document.getElementById('lead-notes'));
+  }
+
+  /* ===================== LEAD ACTIVITY LOG ===================== */
+  var CURRENT_ACTIVITY_LEAD_ID = null;
+  var ACTIVITY_ICONS = {Email: '✉️',Call: '📞',Presentation: '📊',Meeting: '🤝',Message: '💬','Follow-up': '🔔',Other: '📝'
+};
+  function fmtDateTime(d) {
+    if (!d) return '—';
+    var dt = new Date(d);
+    if (isNaN(dt)) return d;
+    return dt.toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' }) +
+      ' ' + dt.toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit', hour12: true });
+  }
+
+  function openActivityModal(lead) {
+    CURRENT_ACTIVITY_LEAD_ID = lead.id;
+    document.getElementById('activity-type').value = 'Email';
+    document.getElementById('activity-description').value = '';
+    document.getElementById('activity-list').innerHTML = '<div class="empty-state">Loading…</div>';
+    document.getElementById('modal-lead-activity').classList.add('active');
+    loadLeadActivities();
+  }
+
+  function loadLeadActivities() {
+    google.script.run.withSuccessHandler(function (res) {
+      if (!res.ok) { document.getElementById('activity-list').innerHTML = errorHtml_(res); return; }
+      renderActivityList(res.data);
+    }).withFailureHandler(function (err) {
+      document.getElementById('activity-list').innerHTML = errorHtml_(err);
+    }).getLeadActivities(CURRENT_USER.email, CURRENT_ACTIVITY_LEAD_ID);
+  }
+
+  function renderActivityList(rows) {
+    var el = document.getElementById('activity-list');
+    if (!rows.length) { el.innerHTML = '<div class="empty-state">No activity recorded yet</div>'; return; }
+    el.innerHTML = rows.map(function (r) {
+      var icon = ACTIVITY_ICONS[crmActivityIconType_(r.type)] || '📝';
+      return '<div style="background:#EBEFF8;border:1px solid #C7CFE0;border-radius:10px;padding:12px 14px;margin-bottom:10px;">' +
+        '<div style="font-weight:600;font-size:13px;">' + icon + ' ' + (r.type || 'Other') + '</div>' +
+        '<div style="font-size:13px;margin:4px 0;">' + (r.description || '') + '</div>' +
+        '<div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text-soft);">' +
+          '<span>' + (r.author || '') + '</span><span>' + fmtDateTime(r.createdAt) + '</span>' +
+        '</div></div>';
+    }).join('');
+  }
+
+  function submitLeadActivity() {
+    var type = document.getElementById('activity-type').value;
+    var desc = document.getElementById('activity-description').value.trim();
+    if (!desc) { showToast('Description is required', true); return; }
+    google.script.run.withSuccessHandler(function (res) {
+      if (!res.ok) { onError(res); return; }
+      document.getElementById('activity-description').value = '';
+      if (typeof invalidateCalendarActivities === 'function') invalidateCalendarActivities();
+      loadLeadActivities();
+      var lead = CURRENT_RENDERED_LEADS[CURRENT_ACTIVITY_LEAD_ID];
+      if (lead) {
+        lead.lastActivityAt = new Date().toISOString();
+        lead.hasActivity = true;
+        lead.daysSinceActivity = 0;
+      }
+      renderLeads();
+      showToast('Activity added');
+    }).withFailureHandler(onError).addLeadActivity(CURRENT_USER.email, CURRENT_ACTIVITY_LEAD_ID, type, desc);
+  }
+
+  /* ===================== LEAD DETAILS (merged View + Activity) ===================== */
+  var CURRENT_DETAILS_LEAD = null;
+
+  var DETAILS_ACTIVITY_ICON_HTML = {
+    Email: '&#9993;', Call: '&#128222;', Presentation: '&#128202;', Meeting: '&#129309;', Other: '&#128221;',
+    Message: '&#128172;', 'Follow-up': '&#128276;'
+  };
+  function detailsActivityIconClass_(type) {
+    return 'type-' +
+      crmActivityIconType_(type)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-');
+  }
+
+  function initialsFromName_(name) {
+    return (name || '').split(' ').filter(Boolean).slice(0, 2)
+      .map(function (w) { return w[0].toUpperCase(); }).join('') || '--';
+  }
+
+  // Shows Lead Source Page for Facebook/Meta-origin leads, otherwise the Original Agent.
+  // Reads stored fields only; never the current agent, never inferred from notes.
+  function renderDetailsOrigin_(lead) {
+    var el = document.getElementById('details-origin-info');
+    if (!el) return;
+    var page = String((lead && lead.leadSourcePage) || '').trim();
+    var label = page ? 'Lead Source Page' : 'Original Agent';
+    var value = page || String((lead && lead.originalAgent) || '').trim() || 'Not recorded';
+    el.innerHTML = '<span class="do-label">' + label + '</span><span class="do-value">' + leadEscHtml_(value) + '</span>';
+  }
+
+  var DETAILS_RETURN_PAGE = 'leads';
+  function openDetailsModal(lead, returnPage) {
+    DETAILS_RETURN_PAGE = (returnPage === 'reports' || returnPage === 'inbox') ? returnPage : 'leads';
+    CURRENT_DETAILS_LEAD = lead;
+    var admin = isAdmin();
+
+    document.getElementById('details-lead-name').innerHTML = '<span class="lead-name-cell">' + leadActivityDotHtml_(lead) + '<span>' + leadEscHtml_(lead.name || 'Lead Details') + '</span></span>';
+    document.getElementById('details-avatar').textContent = initialsFromName_(lead.name);
+    document.getElementById('details-id-meta').textContent = lead.id ? ('#' + lead.id) : '--';
+    document.getElementById('details-source-meta').textContent = lead.source || '--';
+    var sourcePageMeta = document.getElementById('details-sourcepage-meta');
+    if (sourcePageMeta) sourcePageMeta.textContent = leadSourcePageText_(lead.leadSourcePage);
+    document.getElementById('details-agent-meta').textContent = lead.agent || '--';
+
+    var tempBadge = document.getElementById('details-temp-badge');
+    tempBadge.textContent = lead.temperature || '—';
+    tempBadge.className = 'pill pill-' + slug(lead.temperature);
+
+    var stageBadge = document.getElementById('details-stage-badge');
+    stageBadge.textContent = getSalesFunnelStage(lead.stage);
+    stageBadge.className = 'pill pill-' + slug(getSalesFunnelStage(lead.stage));
+    document.getElementById('details-stage-age').innerHTML = stageAgeHtml_(lead);
+
+    var canEdit = canEditLead_(lead);
+    document.getElementById('details-view-fields').style.display = canEdit ? 'none' : 'grid';
+    document.getElementById('details-edit-fields').style.display = canEdit ? 'block' : 'none';
+
+    // Force Transfer is Admin-only — the frontend hides the button, but the
+    // real enforcement lives server-side in forceTransferLead().
+    var ftBtn = document.getElementById('details-force-transfer-btn');
+    if (ftBtn) ftBtn.style.display = admin ? 'inline-flex' : 'none';
+
+    var mtBtn = document.getElementById('details-manual-transfer-btn');
+    if (mtBtn) mtBtn.style.display = admin ? 'none' : 'inline-flex';
+    if (mtBtn) mtBtn.innerHTML = isLeadUnassigned_(lead) ? '&#10003; Claim Lead' : '&#8646; Manual Transfer';
+
+    setDetailsLocked_(false);
+    renderDetailsOrigin_(lead);
+    if (canEdit) {
+      populateDetailsEditForm(lead);
+    } else {
+      renderDetailsViewFields(lead);
+    }
+
+    closeDetailsActivityForm();   // form hidden/reset on every lead open
+    document.getElementById('dl-activity-description').value = '';
+    document.getElementById('dl-activity-description').style.height = '';
+    document.getElementById('details-activity-list').innerHTML =
+      '<div class="details-loading"><div class="details-spinner"></div>Loading activity…</div>';
+
+    document.querySelectorAll('.nav-item').forEach(function (i) { i.classList.remove('active'); });
+    document.querySelectorAll('.page').forEach(function (p) { p.classList.remove('active'); });
+    document.getElementById('page-lead-details').classList.add('active');
+    autoGrowNotes_(document.getElementById('dl-notes'));
+    saveCurrentPage_('lead-details', lead.id);
+    loadDetailsActivities(lead.id);
+    startStageAgeTimer_();
+  }
+
+  function closeDetailsPage() {
+    document.querySelectorAll('.page').forEach(function (p) { p.classList.remove('active'); });
+    document.getElementById('page-' + DETAILS_RETURN_PAGE).classList.add('active');
+    document.querySelectorAll('.nav-item').forEach(function(item){item.classList.remove('active');});
+    var leadsNav = document.querySelector('.nav-item[data-page="' + DETAILS_RETURN_PAGE + '"]');
+    if (leadsNav) leadsNav.classList.add('active');
+    saveCurrentPage_(DETAILS_RETURN_PAGE);
+    if (DETAILS_RETURN_PAGE === 'reports') loadReportsPage();
+    else if (DETAILS_RETURN_PAGE === 'inbox') inboxResumeAfterDetails_();
+    startStageAgeTimer_();
+  }
+
+  /* ---- Agent: read-only info cards ---- */
+  function renderDetailsViewFields(lead) {
+    var sourcePageDisplay = leadEscHtml_(leadSourcePageText_(lead.leadSourcePage));
+    var rows = [
+      ['Full Name', lead.name], ['Contact No.', lead.contact],
+      ['Email', lead.email], ['Source', lead.source],
+      ['Lead Source Page', sourcePageDisplay],
+      ['Purchase Budget', fmtMoney(lead.budget)], ['Projected Commission', fmtMoney(calculatePotentialIncome(lead.budget))],
+      ['Work / Employment', lead.employment],
+      ['Financing', lead.financing],
+      ['Salary Range', lead.salaryRange],
+      ['Minimum TCP', projectTcpValue_(lead.location, 'min')],
+      ['Maximum TCP', projectTcpValue_(lead.location, 'max')],
+      ['Civil Status', lead.civilStatus],
+      ['Project', lead.location], ['House Model', lead.property],
+      ['Assigned Agent', lead.agent],
+      ['Last Contact', fmtDate(lead.lastContact)],
+    ];
+    var html = rows.map(function (r) {
+      return '<div class="dv-row"><div class="dv-label">' + r[0] + '</div><div class="dv-value">' + (r[1] || '—') + '</div></div>';
+    }).join('');
+    html += '<div class="dv-row full"><div class="dv-label">Notes</div><div class="dv-value">' + (lead.notes || '—') + '</div></div>';
+    document.getElementById('details-view-fields').innerHTML = html;
+  }
+
+    var DETAILS_NOTE_REQUEST = null;   // {leadId, text, id} — same id is reused on retry so the server can dedupe
+
+  function newClientRequestId_() {
+    return (window.crypto && window.crypto.randomUUID) ? window.crypto.randomUUID()
+      : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+  }
+
+  function setDetailsSaving_(saving) {
+    DETAILS_SAVING = saving;
+    var b = document.getElementById('details-save-btn');
+    if (b) { b.disabled = saving; b.textContent = saving ? 'Saving…' : 'Save Changes'; }
+  }
+
+  function renderDetailsSavedNotes_(lead) {
+    var box = document.getElementById('dl-saved-notes');
+    if (!box) return;
+    var text = String((lead && lead.notes) || '').trim();
+    box.hidden = !text;
+    box.textContent = '';
+    if (!text) return;
+    var h = document.createElement('div'); h.className = 'dv-label'; h.textContent = 'Saved notes';
+    var t = document.createElement('div'); t.className = 'dl-saved-notes-text'; t.textContent = text;
+    box.append(h, t);
+  }
+
+  function submitLeadDetails() {
+    if (!CURRENT_DETAILS_LEAD || DETAILS_SAVING) return;
+    var savedLeadId = CURRENT_DETAILS_LEAD.id;
+    var _oldEmail = String(CURRENT_DETAILS_LEAD.email || '').trim().toLowerCase();
+    var data = {};
+    ['name', 'contact', 'email', 'temperature', 'source', 'leadSourcePage', 'stage', 'budget', 'employment', 'financing', 'salaryRange', 'civilStatus', 'lastContact'].forEach(function (f) {
+      data[f] = document.getElementById('dl-' + f).value;
+    });
+    data.location = document.getElementById('dl-location').value;
+    data.property = document.getElementById('dl-property').value;
+    data.notes = getDetailsNotesContent_();   // saved straight to the Notes column
+    data.budget = stripBudgetCommas_(data.budget);   // store a plain number, display formatting only
+    if (isAdmin()) data.agent = document.getElementById('dl-agent').value;
+
+    if (!data.name) { showToast('Name is required', true); return; }
+    var budgetCheck = validateBudgetInput_(data.budget);
+    if (!budgetCheck.ok) { showToast(budgetCheck.message, true); return; }
+
+    setDetailsSaving_(true);
+    google.script.run.withSuccessHandler(function (res) {
+      setDetailsSaving_(false);
+      if (!res || !res.ok) { showToast((res && res.error) || 'Unable to save lead.', true); return; }
+      if (res.aftersalesSync && !res.aftersalesSync.ok) {
+        showToast('Lead saved. Aftersales / Buyer Portal: ' + res.aftersalesSync.error, true);
+      } else {
+        showToast('Changes saved successfully.');
+      }
+      trackAnalyticsEvent('lead_edited');
+
+      // Auto welcome email to the client (server sends it only once per lead+email)
+      var _clientEmail = String(data.email || '').trim();
+      if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(_clientEmail) && _clientEmail.toLowerCase() !== _oldEmail) {
+        google.script.run
+          .withSuccessHandler(function (r) {
+            if (r && r.ok && r.sent) {
+              showToast('Welcome email sent to ' + _clientEmail);
+              if (CURRENT_DETAILS_LEAD && String(CURRENT_DETAILS_LEAD.id) === String(savedLeadId)) loadDetailsActivities(savedLeadId);
+            } else if (r && !r.ok) {
+              showToast('Lead saved, but the welcome email failed: ' + r.error, true);
+            }
+          })
+          .withFailureHandler(function () {})
+          .cm_sendWelcome(CURRENT_USER.email, savedLeadId);
+      }
+
+      var patch = res.lead || data;
+      applyUpdatedLeadLocally_(savedLeadId, patch);
+      NEEDS_FOLLOWUP_LEADS_CACHE = (NEEDS_FOLLOWUP_LEADS_CACHE || []).filter(function (i) { return String(i.leadId) !== String(savedLeadId); });
+      populateLeadFilterOptions(); renderLeads(true);
+
+      if (!CURRENT_DETAILS_LEAD || String(CURRENT_DETAILS_LEAD.id) !== String(savedLeadId)) return;
+      Object.assign(CURRENT_DETAILS_LEAD, patch);
+      var L = CURRENT_DETAILS_LEAD;
+      // Saved: remove the "Not saved yet" note
+      var stagePendingNote = document.getElementById('dl-stage-pending');
+      if (stagePendingNote) { stagePendingNote.hidden = true; stagePendingNote.textContent = ''; }
+      renderDetailsOrigin_(L);
+      document.getElementById('details-lead-name').textContent = L.name;
+      document.getElementById('details-avatar').textContent = initialsFromName_(L.name);
+      document.getElementById('details-source-meta').textContent = L.source;
+      var sp = document.getElementById('details-sourcepage-meta');
+      if (sp) sp.textContent = leadSourcePageText_(L.leadSourcePage);
+      var spSel = document.getElementById('dl-leadSourcePage');
+      if (spSel) { spSel.dataset.stored = L.leadSourcePage || ''; spSel.dataset.origSource = String(L.source || '').trim(); syncLeadSourcePageField_('dl'); }
+      document.getElementById('details-agent-meta').textContent = L.agent || '--';
+      var tb = document.getElementById('details-temp-badge');
+      tb.textContent = L.temperature; tb.className = 'pill pill-' + slug(L.temperature);
+      var sb = document.getElementById('details-stage-badge');
+      sb.textContent = getSalesFunnelStage(L.stage); sb.className = 'pill pill-' + slug(getSalesFunnelStage(L.stage));
+      document.getElementById('details-stage-age').innerHTML = stageAgeHtml_(L);
+      // Notes box is intentionally left as-is.
+      loadDetailsActivities(savedLeadId);   // only real activity (calls, emails, transfers, etc.)
+    }).withFailureHandler(function (err) { setDetailsSaving_(false); onError(err); })
+      .updateLead(CURRENT_USER.email, savedLeadId, data);
+  }
+
+  /* ---- Admin: editable form ---- */
+  function populateDetailsEditForm(lead) {
+    ensureLegacySelectOption_(document.getElementById('dl-financing'), lead.financing);
+    ['name', 'contact', 'email', 'source', 'budget', 'employment', 'financing', 'salaryRange', 'civilStatus', 'lastContact'].forEach(function (f) {
+      var el = document.getElementById('dl-' + f);
+      if (el) el.value = lead[f] || '';
+    });
+    setDetailsNotesContent_(lead.notes || '');   // notes stay in the box
+    formatBudgetInput_(document.getElementById('dl-budget'));
+    DETAILS_NOTE_REQUEST = null;
+    renderDetailsSavedNotes_(lead);
+    populateLeadSourcePageSelect_(document.getElementById('dl-leadSourcePage'), lead.leadSourcePage);
+    renderBtnSelectorGroup('dl-temperature-group', 'dl-temperature', TEMPERATURE_OPTIONS, lead.temperature || 'Cold');
+    renderStageSelectorGroup('dl-stage-group', 'dl-stage', ADD_LEAD_STAGE_OPTIONS, lead.stage || 'Inquiry Stage');
+    var pendingNote = document.getElementById('dl-stage-pending'); if (pendingNote) pendingNote.hidden = true;
+
+    populateSourceSelect_(document.getElementById('dl-source'), lead.source);
+    var spDl = document.getElementById('dl-leadSourcePage');
+    spDl.dataset.stored = lead.leadSourcePage || ''; spDl.dataset.origSource = String(lead.source || '').trim();
+    syncLeadSourcePageField_('dl');
+
+    resetDetailsTagNotesUI();
+
+    projectComboSet_('dl-location', lead.location || '');
+    onDetailsProjectChange(lead.property);
+
+    var agentSel = document.getElementById('dl-agent');
+    agentSel.innerHTML = AGENTS.map(function (a) { return '<option>' + a.name + '</option>'; }).join('');
+    if (lead.agent) agentSel.value = lead.agent;
+    agentSel.disabled = !isAdmin(); // reassignment stays behind Manual Transfer, not this form
+
+    renderLeadSourceSuggestion_('dl');
+  }
+
+  function onDetailsProjectChange(preselectModel) {
+    fillModelSelect_(document.getElementById('dl-property'),
+      document.getElementById('dl-location').value, preselectModel);
+    renderProjectTcp_('dl');
+  }
+
+  /* ---- Activity timeline (shared by both roles) ---- */
+  function loadDetailsActivities(leadId) {
+    google.script.run.withSuccessHandler(function (res) {
+      if (!CURRENT_DETAILS_LEAD || String(CURRENT_DETAILS_LEAD.id) !== String(leadId)) return;
+      if (!res.ok) { document.getElementById('details-activity-list').innerHTML = errorHtml_(res); return; }
+      renderDetailsActivityList(res.data);
+    }).withFailureHandler(function (err) {
+      document.getElementById('details-activity-list').innerHTML = errorHtml_(err);
+    }).getLeadActivities(CURRENT_USER.email, leadId);
+  }
+
+  function renderDetailsActivityList(rows) {
+    var el = document.getElementById('details-activity-list');
+    if (!rows.length) {
+      el.innerHTML = '<div class="empty-state"><div class="big">📋</div>No activity recorded yet</div>';
+      return;
+    }
+    el.innerHTML = rows.map(function (r) {
+      return '<div class="details-activity-card">' +
+        '<div class="details-activity-icon ' + detailsActivityIconClass_(r.type) + '">' + (DETAILS_ACTIVITY_ICON_HTML[crmActivityIconType_(r.type)] || DETAILS_ACTIVITY_ICON_HTML.Other) + '</div>' +
+        '<div class="details-activity-body">' +
+          '<div class="details-activity-title">' + leadEscHtml_(crmActivityLabel_(r.type)) + '</div>' +
+          '<div class="details-activity-desc">' + leadEscHtml_(r.description || '') + '</div>' +
+          '<div class="details-activity-meta"><span>' + (r.author || '') + '</span><span>' + fmtDateTime(r.createdAt) + '</span></div>' +
+        '</div></div>';
+    }).join('');
+  }
+
+    var ACTIVITY_FORM_LEAD_ID = null, ACTIVITY_SAVING = false;
+
+  function openDetailsActivityForm() {
+    if (!CURRENT_DETAILS_LEAD) return;
+    ACTIVITY_FORM_LEAD_ID = String(CURRENT_DETAILS_LEAD.id);   // form is bound to THIS lead
+    document.getElementById('dl-activity-form').style.display = 'flex';
+    document.getElementById('dl-activity-open-btn').style.display = 'none';
+    document.getElementById('dl-activity-description').focus();
+  }
+
+  function closeDetailsActivityForm() {
+    ACTIVITY_FORM_LEAD_ID = null;
+    var f = document.getElementById('dl-activity-form'), b = document.getElementById('dl-activity-open-btn');
+    if (f) f.style.display = 'none';
+    if (b) b.style.display = '';
+    var t = document.getElementById('dl-activity-type'); if (t) t.value = 'Email';
+    var d = document.getElementById('dl-activity-description'); if (d) { d.value = ''; d.style.height = ''; }
+  }
+
+  function submitDetailsActivity() {
+    if (!CURRENT_DETAILS_LEAD || ACTIVITY_SAVING) return;
+    var leadId = ACTIVITY_FORM_LEAD_ID;
+    if (!leadId || leadId !== String(CURRENT_DETAILS_LEAD.id)) {
+      closeDetailsActivityForm();
+      showToast('Please click + Add Activity again for this lead.', true);
+      return;
+    }
+    var type = document.getElementById('dl-activity-type').value;
+    var desc = document.getElementById('dl-activity-description').value.trim();
+    if (!desc) { showToast('Description is required', true); return; }
+
+    var btn = document.getElementById('dl-activity-save-btn');
+    ACTIVITY_SAVING = true; btn.disabled = true;
+
+    google.script.run.withSuccessHandler(function (res) {
+      ACTIVITY_SAVING = false; btn.disabled = false;
+      if (!res || !res.ok) {   // keep what the user typed
+        showToast((res && res.error) || 'Unable to save activity. Your note is still here, please try again.', true);
+        return;
+      }
+      if (typeof invalidateCalendarActivities === 'function') invalidateCalendarActivities();
+      showToast('Activity added');
+      crmDropFollowUp_(leadId);
+      if (ACTIVITY_FORM_LEAD_ID === leadId) closeDetailsActivityForm();
+      if (CURRENT_DETAILS_LEAD && String(CURRENT_DETAILS_LEAD.id) === leadId) loadDetailsActivities(leadId);
+    }).withFailureHandler(function (err) {
+      ACTIVITY_SAVING = false; btn.disabled = false;
+      showToast('Failed to save activity: ' + ((err && err.message) || err) + ' Your note is kept.', true);
+    }).addLeadActivity(CURRENT_USER.email, leadId, type, desc);
+  }
+
+  /* ===================== TAG-BASED NOTES (Details modal, admin edit) ===================== */
+  var selectedDetailsNoteTags = [];
+  var tagDetailsNotesAutoModeOn = true;
+
+  function renderDetailsTagCategories() {
+    var catBox = document.getElementById('dl-tag-categories-container');
+    var tplRow = document.getElementById('dl-tag-templates-row');
+    if (!catBox && !tplRow) return;
+    var categories = [];
+    NOTE_TAGS.forEach(function (t) { if (categories.indexOf(t.category) === -1) categories.push(t.category); });
+
+    if (catBox) {
+      catBox.innerHTML = categories.map(function (cat, idx) {
+        var catTags = NOTE_TAGS.filter(function (t) { return t.category === cat; });
+        var selCount = catTags.filter(function (t) { return selectedDetailsNoteTags.indexOf(t.id) > -1; }).length;
+        var chips = catTags.map(function (t) {
+          var isSel = selectedDetailsNoteTags.indexOf(t.id) > -1;
+          return '<span class="tag-chip' + (isSel ? ' selected' : '') + '" onclick="toggleDetailsNoteTag(\'' + t.id + '\')">' + t.label + '</span>';
+        }).join('');
+        var openAttr = (idx === 0 || selCount > 0) ? ' open' : '';
+        return '<details class="tag-cat-details"' + openAttr + '><summary><span>' + cat + '</span><span class="tag-cat-badge">' + selCount + '/' + catTags.length + '</span></summary><div class="tag-cat-chips">' + chips + '</div></details>';
+      }).join('');
+    }
+
+    if (tplRow) {
+      var currentDlTemp = (document.getElementById('dl-temperature') || {}).value;
+      tplRow.innerHTML = NOTE_TEMPLATES.map(function (tpl) {
+        var recommended = tpl.recommendedWhenTemp && tpl.recommendedWhenTemp === currentDlTemp;
+        return '<span class="template-btn ' + (tpl.colorClass || '') + (recommended ? ' recommended' : '') +
+          '" onclick="applyDetailsNoteTemplate(\'' + tpl.id + '\')">' + (tpl.icon ? tpl.icon + ' ' : '') + tpl.label + '</span>';
+      }).join('');
+    }
+
+    updateDetailsTagProgress();
+  }
+
+  function toggleDetailsNoteTag(tagId) {
+    var tag = tagById_(tagId);
+    if (!tag) return;
+    var idx = selectedDetailsNoteTags.indexOf(tagId);
+    var beforeTags = selectedDetailsNoteTags.slice();
+
+    if (idx > -1) {
+      selectedDetailsNoteTags.splice(idx, 1);
+    } else {
+      (tag.conflictsWith || []).forEach(function (conflictId) {
+        var cIdx = selectedDetailsNoteTags.indexOf(conflictId);
+        if (cIdx > -1) {
+          selectedDetailsNoteTags.splice(cIdx, 1);
+          var conflictTag = tagById_(conflictId);
+          showToast('"' + tag.label + '" replaces "' + (conflictTag ? conflictTag.label : conflictId) + '"');
+        }
+      });
+      selectedDetailsNoteTags.push(tagId);
+    }
+
+    renderDetailsTagCategories();
+    applyTagDiffToNotes_('dl-notes', beforeTags, selectedDetailsNoteTags);
+    renderLeadSourceSuggestion_('dl');
+  }
+
+  function applyDetailsNoteTemplate(templateId) {
+    var tpl = NOTE_TEMPLATES.filter(function (t) { return t.id === templateId; })[0];
+    if (!tpl) return;
+    var beforeTags = selectedDetailsNoteTags.slice();
+    selectedDetailsNoteTags = (tpl.tagIds || []).slice();
+    if (tpl.recommendedWhenTemp) {
+      var tempEl = document.getElementById('dl-temperature');
+      if (tempEl) tempEl.value = tpl.recommendedWhenTemp;
+    }
+    tagDetailsNotesAutoModeOn = true;
+    var syncBtn = document.getElementById('dl-sync-tags-btn');
+    if (syncBtn) syncBtn.style.display = 'none';
+    renderDetailsTagCategories();
+    applyTagDiffToNotes_('dl-notes', beforeTags, selectedDetailsNoteTags);
+    renderLeadSourceSuggestion_('dl');
+  }
+
+  function buildDetailsNoteFromTags_() {
+    var categories = [];
+    NOTE_TAGS.forEach(function (t) { if (categories.indexOf(t.category) === -1) categories.push(t.category); });
+    var sentences = [];
+    categories.forEach(function (cat) {
+      NOTE_TAGS.filter(function (t) { return t.category === cat && selectedDetailsNoteTags.indexOf(t.id) > -1; })
+        .forEach(function (t) { sentences.push(t.sentence); });
+    });
+    return sentences.map(bulletLine_).join('\n');
+  }
+
+  function regenerateDetailsNotesFromTags() {
+    var el = document.getElementById('dl-notes');
+    el.value = buildDetailsNoteFromTags_();
+    prepareNotesForTyping_(el, false);
+  }
+
+  function syncDetailsNotesWithTags() {
+    tagDetailsNotesAutoModeOn = true;
+    var syncBtn = document.getElementById('dl-sync-tags-btn');
+    if (syncBtn) syncBtn.style.display = 'none';
+    regenerateDetailsNotesFromTags();
+  }
+
+  function updateDetailsTagProgress() {
+    var categories = [];
+    NOTE_TAGS.forEach(function (t) { if (categories.indexOf(t.category) === -1) categories.push(t.category); });
+    var filled = categories.filter(function (cat) {
+      return NOTE_TAGS.some(function (t) { return t.category === cat && selectedDetailsNoteTags.indexOf(t.id) > -1; });
+    }).length;
+    var pct = Math.round((filled / categories.length) * 100);
+    var fillEl = document.getElementById('dl-tag-progress-fill');
+    var lblEl = document.getElementById('dl-tag-progress-label');
+    if (fillEl) fillEl.style.width = pct + '%';
+    if (lblEl) lblEl.textContent = filled + ' of ' + categories.length + ' categories selected';
+  }
+
+  (function initDetailsTagNotesEngine() {
+    var el = document.getElementById('dl-notes');
+    if (el) el.addEventListener('input', function () {
+      if (tagDetailsNotesAutoModeOn) {
+        tagDetailsNotesAutoModeOn = false;
+        var btn = document.getElementById('dl-sync-tags-btn');
+        if (btn) btn.style.display = '';
+      }
+      autoGrowNotes_(this);
+      renderLeadSourceSuggestion_('dl');
+    });
+  })();
+
+  function resetDetailsTagNotesUI() {
+    selectedDetailsNoteTags = [];
+    tagDetailsNotesAutoModeOn = true;
+    var btn = document.getElementById('dl-sync-tags-btn');
+    if (btn) btn.style.display = 'none';
+    renderDetailsTagCategories();
+    autoGrowNotes_(document.getElementById('dl-notes'));
+  }
+
+  /* ===================== FORCE TRANSFER (Admin-only) ===================== */
+  // Frontend hides this feature from non-admins (buttons only render when
+  // isAdmin() is true), but that is purely a UX convenience — the real
+  // authorization check happens server-side in forceTransferLead(), which
+  // independently re-verifies the requesting user regardless of what the
+  // client sends.
+  var CURRENT_FT_LEAD = null;
+  var ftAwaitingConfirm = false;
+  var FT_TIMER = null, FT_STATE = null;
+
+  var TRANSFER_AGENTS_REQUEST=0;
+  function loadTransferAgentAccounts(done) {
+    var request=++TRANSFER_AGENTS_REQUEST,token=CURRENT_USER&&CURRENT_USER.calendarToken;
+    if(!token){showToast('Please sign out and sign in again to load transfer agents.',true);return;}
+    google.script.run.withSuccessHandler(function(res){
+      if(request!==TRANSFER_AGENTS_REQUEST||!CURRENT_USER||token!==CURRENT_USER.calendarToken)return;
+      if(!res||!res.ok){showToast(res&&res.error||'Unable to load Agent_Accounts. Please try again.',true);return;}
+      done(res.agents||[]);
+    }).withFailureHandler(function(){if(request===TRANSFER_AGENTS_REQUEST&&CURRENT_USER&&token===CURRENT_USER.calendarToken)showToast('Unable to load Agent_Accounts. Please try again.',true);}).getTransferAgentAccounts(token);
+  }
+  function openForceTransferModal(lead, transferAgents) {
+    if (!isAdmin() || !lead) return;
+    if(!transferAgents){loadTransferAgentAccounts(function(agents){openForceTransferModal(lead,agents);});return;}
+
+    CURRENT_FT_LEAD = lead;
+    ftAwaitingConfirm = false;
+    resetForceTransferModal_();
+
+    document.getElementById('ft-lead-name').textContent = lead.name || '--';
+    document.getElementById('ft-lead-name').dataset.leadId = lead.id;
+    var currentAgentLabel = (lead.agent && lead.agent.trim()) ? lead.agent : 'Unassigned';
+    document.getElementById('ft-current-agent').textContent = currentAgentLabel;
+
+    document.getElementById('ft-confirm-block').style.display = 'none';
+    var confirmBtn = document.getElementById('ft-confirm-btn');
+    confirmBtn.textContent = 'Confirm Transfer';
+    confirmBtn.disabled = false;
+
+    // Destination dropdown excludes the lead's current agent — transferring
+    // a lead to the same agent it already belongs to is not a valid action.
+    var currentAgentLower = (lead.agent || '').trim().toLowerCase();
+    var eligibleAgents = transferAgents.filter(function (a) {
+      return String(a.name || '').trim().toLowerCase() !== currentAgentLower;
+    });
+
+    var agentSel = document.getElementById('ft-new-agent');
+    agentSel.textContent='';eligibleAgents.forEach(function(a){agentSel.add(new Option(a.name,a.name));});
+
+    if (!eligibleAgents.length) {
+      showToast('No other active agents are available to transfer this lead to', true);
+    }
+
+    setupTransferAgentSearch('ft-new-agent');
+    document.getElementById('modal-force-transfer').classList.add('active');
+  }
+
+  function setupTransferAgentSearch(id) {
+    var select=document.getElementById(id),picker=document.getElementById(id+'-picker');
+    if(!picker){
+      picker=document.createElement('details');picker.id=id+'-picker';picker.className='transfer-agent-picker';
+      var summary=document.createElement('summary');summary.setAttribute('aria-label','Choose transfer agent');var caption=document.createElement('span');summary.appendChild(caption);
+      var menu=document.createElement('div');menu.className='transfer-agent-menu';var search=document.createElement('input');search.type='search';search.placeholder='Search agents…';search.setAttribute('aria-label','Search transfer agents');var list=document.createElement('div');list.className='transfer-agent-options';list.setAttribute('aria-label','Available agents');menu.append(search,list);picker.append(summary,menu);select.after(picker);select.hidden=true;
+      function render(){list.textContent='';var query=search.value.trim().toLowerCase();Array.from(select.options).filter(function(option){return option.textContent.toLowerCase().indexOf(query)!==-1;}).forEach(function(option){var button=document.createElement('button');button.type='button';button.textContent=option.textContent;button.disabled=option.disabled||select.disabled;button.setAttribute('aria-pressed',String(option.value===select.value));button.onclick=function(){select.value=option.value;caption.textContent=option.textContent;picker.open=false;select.dispatchEvent(new Event('change',{bubbles:true}));summary.focus();};list.appendChild(button);});if(!list.children.length){var empty=document.createElement('p');empty.textContent='No agents match your search.';list.appendChild(empty);}}
+      search.oninput=render;
+      picker.addEventListener('toggle',function(){if(picker.open){search.value='';render();search.focus();}});
+      picker.addEventListener('keydown',function(event){if(event.key==='Escape'){event.preventDefault();event.stopPropagation();picker.open=false;summary.focus();}if(event.key==='ArrowDown'&&event.target===search){event.preventDefault();var first=list.querySelector('button:not(:disabled)');if(first)first.focus();}});
+      document.addEventListener('click',function(event){if(!picker.contains(event.target))picker.open=false;});
+      select.addEventListener('change',function(){caption.textContent=select.selectedOptions.length?select.selectedOptions[0].textContent:'Select an agent';});
+    }
+    picker.open=false;picker.querySelector('summary span').textContent=select.selectedOptions.length?select.selectedOptions[0].textContent:'No agents available';
+  }
+
+  function onForceTransferAgentChange() {
+    // Changing the destination agent after the confirm step was shown
+    // invalidates that confirmation — force the admin to re-confirm the
+    // actual agent they've now selected.
+    if (ftAwaitingConfirm) {
+      ftAwaitingConfirm = false;
+      document.getElementById('ft-confirm-block').style.display = 'none';
+      document.getElementById('ft-confirm-btn').textContent = 'Confirm Transfer';
+    }
+  }
+
+  function handleForceTransferClick() {
+    if (!CURRENT_FT_LEAD) return;
+    var agentSel = document.getElementById('ft-new-agent');
+    var newAgent = agentSel.value;
+    if (!newAgent) { showToast('Please select an agent to transfer to', true); return; }
+
+    var fromLabel = (CURRENT_FT_LEAD.agent && CURRENT_FT_LEAD.agent.trim()) ? CURRENT_FT_LEAD.agent : 'Unassigned';
+    var isAssign = (fromLabel === 'Unassigned');
+
+    if (!ftAwaitingConfirm) {
+      document.getElementById('ft-confirm-from').textContent = fromLabel;
+      document.getElementById('ft-confirm-to').textContent = newAgent;
+      document.getElementById('ft-confirm-verb').textContent = isAssign ? 'assign' : 'transfer';
+      document.getElementById('ft-confirm-block').style.display = 'block';
+      document.getElementById('ft-confirm-btn').textContent = isAssign ? 'Yes, Assign' : 'Yes, Transfer';
+      ftAwaitingConfirm = true;
+      return;
+    }
+
+    beginForceTransferCountdown(newAgent);
+  }
+
+  function submitForceTransfer(newAgent) {
+    var btn = document.getElementById('ft-confirm-btn');
+    btn.disabled = true;
+
+    google.script.run.withSuccessHandler(function (res) {
+      btn.disabled = false;
+      if (!res.ok) { onError(res); return; }
+
+      closeModal('modal-force-transfer');
+      showToast('Lead transferred to ' + res.toAgent);
+      trackAnalyticsEvent('lead_transferred', { transfer_type: 'forced' });
+      // Refresh the Admin Leads Table from the authoritative server data
+      // returned by forceTransferLead (same shape as getMyLeads' payload).
+      if (res.data) LEADS = res.data;
+      populateLeadFilterOptions();
+      renderLeads(true);
+
+      // If the Lead Details modal is open on this same lead, refresh it
+      // in place rather than requiring the admin to reopen it.
+      if (CURRENT_DETAILS_LEAD && String(CURRENT_DETAILS_LEAD.id) === String(res.leadId)) {
+        CURRENT_DETAILS_LEAD.agent = res.toAgent;
+        document.getElementById('details-agent-meta').textContent = res.toAgent;
+        if (res.originalAgent) CURRENT_DETAILS_LEAD.originalAgent = res.originalAgent;
+        renderDetailsOrigin_(CURRENT_DETAILS_LEAD);
+        var dlAgentSel = document.getElementById('dl-agent');
+        if (dlAgentSel) dlAgentSel.value = res.toAgent;
+        loadDetailsActivities(res.leadId); // pick up the new Force Transfer audit entry
+      }
+
+      CURRENT_FT_LEAD = null;
+      ftAwaitingConfirm = false;
+    }).withFailureHandler(function (err) {
+      btn.disabled = false;
+      onError(err);
+    }).forceTransferLead(CURRENT_USER.email, CURRENT_FT_LEAD.id, newAgent);
+  }
+
+  function beginForceTransferCountdown(newAgent) {
+    var fromLabel = (CURRENT_FT_LEAD.agent && CURRENT_FT_LEAD.agent.trim()) ? CURRENT_FT_LEAD.agent : 'Unassigned';
+    FT_STATE = {
+      leadId: CURRENT_FT_LEAD.id,
+      fromAgent: fromLabel,
+      toAgent: newAgent,
+      startedAt: Date.now(),
+      remindersSent: { 5: false, 10: false, 15: false }
+    };
+
+    document.getElementById('ft-agent-select-field').style.display = 'none';
+    document.getElementById('ft-confirm-block').style.display = 'none';
+    document.getElementById('ft-modal-actions').style.display = 'none';
+    document.getElementById('ft-progress-agent-name').textContent = fromLabel;
+    document.getElementById('ft-progress-wrap').style.display = 'block';
+
+    if (FT_TIMER) clearInterval(FT_TIMER);
+    FT_TIMER = setInterval(tickForceTransferCountdown, 1000);
+    tickForceTransferCountdown();
+  }
+
+  function tickForceTransferCountdown() {
+    if (!FT_STATE) return;
+    var TOTAL = 15 * 60;
+    var elapsed = Math.floor((Date.now() - FT_STATE.startedAt) / 1000);
+    var remaining = Math.max(TOTAL - elapsed, 0);
+    var pct = Math.min((elapsed / TOTAL) * 100, 100);
+
+    document.getElementById('ft-progress-cover').style.width = (100 - pct) + '%';
+    var mm = Math.floor(remaining / 60), ss = remaining % 60;
+    document.getElementById('ft-progress-time').textContent = remaining > 0
+      ? (mm + ':' + (ss < 10 ? '0' : '') + ss + ' remaining') : 'Grace period ended';
+
+    [5, 10, 15].forEach(function (mark) {
+      if (!FT_STATE.remindersSent[mark] && elapsed >= mark * 60) {
+        FT_STATE.remindersSent[mark] = true;
+        trackAnalyticsEvent('email_automation_triggered', { email_type: 'force_transfer_reminder' });
+        google.script.run.withFailureHandler(function (e) {console.error('sendForceTransferReminderEmail failed:', e); })
+        .sendForceTransferReminderEmail(CURRENT_USER.email, FT_STATE.leadId, FT_STATE.fromAgent, FT_STATE.toAgent, mark);
+      }
+    });
+
+    if (elapsed >= TOTAL) {
+      clearInterval(FT_TIMER);
+      FT_TIMER = null;
+      finishForceTransferNow();
+    }
+  }
+
+  function cancelForceTransferCountdown() {
+    if (FT_TIMER) clearInterval(FT_TIMER);
+    FT_TIMER = null;
+    FT_STATE = null;
+    ftAwaitingConfirm = false;
+    resetForceTransferModal_();
+    closeModal('modal-force-transfer');
+  }
+
+  function finishForceTransferNow() {
+    if (!FT_STATE) return;
+    if (FT_TIMER) clearInterval(FT_TIMER);
+    FT_TIMER = null;
+    var toAgent = FT_STATE.toAgent;
+    FT_STATE = null;
+    submitForceTransfer(toAgent);
+  }
+
+  function resetForceTransferModal_() {
+    document.getElementById('ft-agent-select-field').style.display = '';
+    document.getElementById('ft-confirm-block').style.display = 'none';
+    document.getElementById('ft-progress-wrap').style.display = 'none';
+    document.getElementById('ft-modal-actions').style.display = '';
+    document.getElementById('ft-progress-cover').style.width = '100%';
+  }
+  var CURRENT_MT_LEAD = null;
+  var MT_MODE = null;             // 'claim' (Unassigned -> self) or 'transfer' (owned -> another agent)
+  var mtAwaitingConfirm = false;
+  var MT_TIMER = null, MT_STATE = null;
+
+  function openManualTransferModal(lead, transferAgents) {
+    if (isAdmin() || !lead) return;
+    if(!transferAgents){loadTransferAgentAccounts(function(agents){openManualTransferModal(lead,agents);});return;}
+    var rawAgentLower = (lead.agent || '').trim().toLowerCase();
+    // Treat explicit "Unassigned" text the same as a blank field — matches
+    // the definition manualTransferLead() now enforces server-side.
+    var currentAgentLower = (rawAgentLower === 'unassigned') ? '' : rawAgentLower;
+    var myEmailLower_ = ((CURRENT_USER && CURRENT_USER.email) || '').trim().toLowerCase();
+    var myRosterAgent_ = transferAgents.filter(function (a) {
+      return String(a.email || '').trim().toLowerCase() === myEmailLower_;
+    })[0];
+    var myName = (myRosterAgent_ && myRosterAgent_.name) || (CURRENT_USER && CURRENT_USER.name) || '';
+    var myNameLower = myName.trim().toLowerCase();
+
+    // Only block opening the modal when the lead belongs to someone else.
+    // Unassigned -> claim, and owned-by-me -> transfer, are both valid.
+    if (currentAgentLower && currentAgentLower !== myNameLower) {
+      showToast('This lead is already assigned to another agent.', true);
+      return;
+    }
+
+    CURRENT_MT_LEAD = lead;
+    mtAwaitingConfirm = false;
+    resetManualTransferModal_();
+    document.getElementById('mt-lead-name').textContent = lead.name || '--';
+
+    var agentSel = document.getElementById('mt-new-agent');
+    var confirmBtn = document.getElementById('mt-confirm-btn');
+    var helperText = document.getElementById('mt-helper-text');
+
+    if (!currentAgentLower) {
+      MT_MODE = 'claim';
+      showConfirmPopup(
+        'Claim this lead?',
+        'Lead: ' + (lead.name || '--') + ' · Current Agent: Unassigned · Assign this lead to you?',
+        'Yes, Claim',
+        function () { doManualTransferNow_(myName || '__SELF__', false); }
+      );
+      return;
+    } else {
+      MT_MODE = 'transfer';
+      var otherAgents = transferAgents.filter(function (a) {
+        return String(a.name || '').trim().toLowerCase() !== myNameLower;
+      });
+      agentSel.textContent='';agentSel.add(new Option('Unassigned Leads','__UNASSIGNED__'));
+      otherAgents.forEach(function(a){agentSel.add(new Option(a.name,a.name));});
+      agentSel.disabled = false;
+      if (helperText) helperText.textContent = 'This lead is currently assigned to you. Select another agent to transfer it to.';
+      confirmBtn.textContent = 'Confirm Transfer';
+      if (!otherAgents.length) showToast('No other active agents are available to transfer this lead to', true);
+    }
+
+    setupTransferAgentSearch('mt-new-agent');
+    document.getElementById('modal-manual-transfer').classList.add('active');
+  }
+
+  function submitManualTransfer() {
+    if (!CURRENT_MT_LEAD) return;
+    var newAgent = document.getElementById('mt-new-agent').value;
+    if (!newAgent) { showToast('Please select an agent to transfer to', true); return; }
+
+    // Claiming an Unassigned lead is immediate — no confirmation step or
+    // countdown, matching the original claim behavior.
+    if (MT_MODE === 'claim') {
+      doManualTransferNow_(newAgent, false);
+      return;
+    }
+
+    // Transferring an owned lead to another agent mirrors Admin Force
+    // Transfer: confirm once, then a 15-minute grace period with the same
+    // reminder-email mechanism.
+    if (!mtAwaitingConfirm) {
+      document.getElementById('mt-confirm-to').textContent =
+        newAgent === '__UNASSIGNED__' ? 'Unassigned Leads' : newAgent;
+      document.getElementById('mt-confirm-block').style.display = 'block';
+      document.getElementById('mt-confirm-btn').textContent = 'Yes, Transfer';
+      mtAwaitingConfirm = true;
+      return;
+    }
+
+    doManualTransferNow_(newAgent, false);
+  }
+
+  var MT_SAVING_=false;
+  function doManualTransferNow_(newAgent, viaTransferNow) {
+    if(MT_SAVING_||!CURRENT_MT_LEAD)return;
+    MT_SAVING_=true;
+    var savingLeadId=CURRENT_MT_LEAD.id, claiming=MT_MODE==='claim';
+    var btn = document.getElementById('mt-confirm-btn');
+    btn.disabled = true;
+    var detailBtn=document.getElementById('details-manual-transfer-btn');
+    if(detailBtn){detailBtn.disabled=true;if(claiming)detailBtn.textContent='Claiming…';}
+    function finished(){MT_SAVING_=false;btn.disabled=false;if(detailBtn){detailBtn.disabled=false;detailBtn.textContent=claiming?'✓ Claim Lead':'⇄ Manual Transfer';}}
+
+    var runner=google.script.run.withSuccessHandler(function (res) {
+      finished();
+      if (!res.ok) {
+        onError(res);
+        // Lost a race (or data changed): drop the stale lead from the Unassigned view.
+        UNASSIGNED_LEADS_CACHE = null;
+        refreshUnassignedViewThen_(function () { renderLeads(true); });
+        return;
+      }
+
+      closeModal('modal-manual-transfer');
+      if (!res.pending) crmDropFollowUp_(res.leadId);
+      showToast(MT_MODE === 'claim'
+        ? 'Lead successfully assigned to you.'
+        : (res.pending
+            ? 'Transfer request sent to ' + res.toAgent + '. They have 15 minutes to approve.'
+            : 'Lead successfully transferred to ' + res.toAgent + '.'));
+      if (MT_MODE === 'claim') trackAnalyticsEvent('lead_claimed');
+        else trackAnalyticsEvent('lead_transferred', { transfer_type: 'manual' });
+
+      if (res.data) LEADS = res.data;
+      if(res.lead){
+        var found=LEADS.some(function(l){return String(l.id)===String(res.leadId);});
+        LEADS=LEADS.map(function(l){return String(l.id)===String(res.leadId)?res.lead:l;});
+        if(!found){
+          if(claiming){
+            RECENT_LOCAL_ADDS[String(res.leadId)]=res.lead;   // survives an older in-flight fetch
+            LEADS.unshift(res.lead);
+          } else {refreshLeadsTab();}   // re-fetch sorted data; keeps current view and filters
+        }
+      }
+      UNASSIGNED_LEADS_CACHE = null;
+      if(claiming){
+        pinClaimedLead_(res.leadId);
+        showLeadsTabAfterClaim_();
+        if(!res.lead) refreshLeadsTab();   // backend didn't return the lead: fetch it fresh
+      } else {
+        populateLeadFilterOptions();
+        refreshUnassignedViewThen_(function () { renderLeads(true); });
+      }
+
+      if (CURRENT_DETAILS_LEAD && String(CURRENT_DETAILS_LEAD.id) === String(res.leadId)) {
+        if (!res.pending) {
+          CURRENT_DETAILS_LEAD.agent = res.toAgent;
+          document.getElementById('details-agent-meta').textContent = res.toAgent;
+        if (res.originalAgent) CURRENT_DETAILS_LEAD.originalAgent = res.originalAgent;
+        renderDetailsOrigin_(CURRENT_DETAILS_LEAD);
+        var editable=canEditLead_(CURRENT_DETAILS_LEAD);
+        document.getElementById('details-view-fields').style.display=editable?'none':'grid';
+        document.getElementById('details-edit-fields').style.display=editable?'block':'none';
+        if(editable)populateDetailsEditForm(CURRENT_DETAILS_LEAD);else renderDetailsViewFields(CURRENT_DETAILS_LEAD);
+        if(detailBtn)detailBtn.textContent=isLeadUnassigned_(CURRENT_DETAILS_LEAD)?'✓ Claim Lead':'⇄ Manual Transfer';
+        }
+        loadDetailsActivities(res.leadId);
+      }
+
+      CURRENT_MT_LEAD = null;
+      mtAwaitingConfirm = false;
+    }).withFailureHandler(function (err) {
+      finished();
+      onError(err);
+    });
+    if(claiming)runner.claimLeadForSession(CURRENT_USER.calendarToken,savingLeadId);
+    else runner.manualTransferLead(
+        CURRENT_USER.email,
+        savingLeadId,
+        newAgent,
+        viaTransferNow === true
+      );
+  }
+
+  function beginManualTransferCountdown(newAgent) {
+    MT_STATE = {
+      leadId: CURRENT_MT_LEAD.id,
+      fromAgent: (CURRENT_USER && CURRENT_USER.name) || '',
+      toAgent: newAgent,
+      startedAt: Date.now(),
+      remindersSent: { 5: false, 10: false, 15: false }
+    };
+
+    document.getElementById('mt-agent-select-field').style.display = 'none';
+    document.getElementById('mt-confirm-block').style.display = 'none';
+    document.getElementById('mt-modal-actions').style.display = 'none';
+    document.getElementById('mt-progress-wrap').style.display = 'block';
+
+    if (MT_TIMER) clearInterval(MT_TIMER);
+    MT_TIMER = setInterval(tickManualTransferCountdown, 1000);
+    tickManualTransferCountdown();
+  }
+
+  function tickManualTransferCountdown() {
+    if (!MT_STATE) return;
+    var TOTAL = 15 * 60;
+    var elapsed = Math.floor((Date.now() - MT_STATE.startedAt) / 1000);
+    var remaining = Math.max(TOTAL - elapsed, 0);
+    var pct = Math.min((elapsed / TOTAL) * 100, 100);
+
+    document.getElementById('mt-progress-cover').style.width = (100 - pct) + '%';
+    var mm = Math.floor(remaining / 60), ss = remaining % 60;
+    document.getElementById('mt-progress-time').textContent = remaining > 0
+      ? (mm + ':' + (ss < 10 ? '0' : '') + ss + ' remaining') : 'Grace period ended';
+
+    // Reuses the existing Force Transfer reminder-email function/timing —
+    // no new email system.
+    [5, 10, 15].forEach(function (mark) {
+      if (!MT_STATE.remindersSent[mark] && elapsed >= mark * 60) {
+        MT_STATE.remindersSent[mark] = true;
+        trackAnalyticsEvent('email_automation_triggered', { email_type: 'manual_transfer_reminder' });
+        google.script.run.withFailureHandler(function (e) { console.error('sendForceTransferReminderEmail failed:', e); })
+          .sendForceTransferReminderEmail(
+            CURRENT_USER.email,
+            MT_STATE.leadId,
+            MT_STATE.fromAgent,
+            MT_STATE.toAgent === '__UNASSIGNED__' ? 'Unassigned Leads' : MT_STATE.toAgent,
+            mark
+          );
+      }
+    });
+
+    if (elapsed >= TOTAL) {
+      clearInterval(MT_TIMER);
+      MT_TIMER = null;
+
+      var toAgent = MT_STATE.toAgent;
+      MT_STATE = null;
+
+      doManualTransferNow_(toAgent, false);
+    }
+  }
+
+  function cancelManualTransferCountdown() {
+    if (MT_TIMER) clearInterval(MT_TIMER);
+    MT_TIMER = null;
+    MT_STATE = null;
+    mtAwaitingConfirm = false;
+    resetManualTransferModal_();
+    closeModal('modal-manual-transfer');
+  }
+
+  function finishManualTransferNow() {
+    if (!MT_STATE) return;
+    if (MT_TIMER) clearInterval(MT_TIMER);
+    MT_TIMER = null;
+    var toAgent = MT_STATE.toAgent;
+    MT_STATE = null;
+    doManualTransferNow_(toAgent, true);
+  }
+
+  function resetManualTransferModal_() {
+    var selField = document.getElementById('mt-agent-select-field');
+    if (selField) selField.style.display = '';
+    var confirmBlock = document.getElementById('mt-confirm-block');
+    if (confirmBlock) confirmBlock.style.display = 'none';
+    var progressWrap = document.getElementById('mt-progress-wrap');
+    if (progressWrap) progressWrap.style.display = 'none';
+    var actions = document.getElementById('mt-modal-actions');
+    if (actions) actions.style.display = '';
+    var cover = document.getElementById('mt-progress-cover');
+    if (cover) cover.style.width = '100%';
+  }
+
+  (function initTemplateTemperatureHighlight() {
+    var mainTemp = document.getElementById('lead-temperature');
+    if (mainTemp) mainTemp.addEventListener('change', function () { renderTagCategories(); });
+
+    var dlTemp = document.getElementById('dl-temperature');
+    if (dlTemp) dlTemp.addEventListener('change', function () { renderDetailsTagCategories(); });
+  })();
+
+  function goToAddLeadPage() {
+    if (LEAD_SAVING) return;
+    document.querySelectorAll('.nav-item').forEach(function (i) { i.classList.remove('active'); });
+    document.querySelectorAll('.page').forEach(function (p) { p.classList.remove('active'); });
+    document.getElementById('page-add-lead').classList.add('active');
+    saveCurrentPage_('add-lead');
+    openLeadModal();
+  }
+
+  function closeAddLeadPage() {
+    document.querySelectorAll('.page').forEach(function (p) { p.classList.remove('active'); });
+    document.getElementById('page-leads').classList.add('active');
+    var leadsNav = document.querySelector('.nav-item[data-page="leads"]');
+    if (leadsNav) leadsNav.classList.add('active');
+    saveCurrentPage_('leads');
+    startStageAgeTimer_();
+  }
+  
+  function autoGrowActivityBox_(el) {
+    el.style.height = 'auto';
+    el.style.height = Math.min(el.scrollHeight + 2, 200) + 'px';
+  }
+
+  var DETAILS_SAVING = false, DETAILS_LOCKED_LEAD_ID = null;
+  function setDetailsLocked_(locked, leadId) {
+    DETAILS_LOCKED_LEAD_ID = locked ? String(leadId) : null;
+    var ov = document.getElementById('details-lock-overlay');
+    if (ov) ov.style.display = locked ? 'flex' : 'none';
+    document.querySelectorAll('#details-edit-fields input, #details-edit-fields select, #details-edit-fields textarea, #details-edit-fields button')
+      .forEach(function (el) { el.disabled = locked; });
+  }
+
+  /* ===================== RECEIVER TRANSFER COUNTDOWN ===================== */
+  var TRANSFER_WATCH = { poll: null, tick: null, items: [], offset: 0, bound: false, busy: null };
+
+  function startTransferCountdownWatcher_() {
+    stopTransferCountdownWatcher_();
+    if (!CURRENT_USER || isAdmin()) return;
+    refreshPendingTransfers_();
+    TRANSFER_WATCH.poll = setInterval(refreshPendingTransfers_, 60000);
+    TRANSFER_WATCH.tick = setInterval(renderTransferBanner_, 1000);
+    if (!TRANSFER_WATCH.bound) {
+      TRANSFER_WATCH.bound = true;
+      document.addEventListener('visibilitychange', function () {
+        if (!document.hidden && TRANSFER_WATCH.poll) refreshPendingTransfers_();
+      });
+    }
+  }
+
+  var TRANSFER_UI = { open: false, index: 0, seen: Object.create(null), sig: '', lastFocus: null };
+
+  function stopTransferCountdownWatcher_() {
+    clearInterval(TRANSFER_WATCH.poll); clearInterval(TRANSFER_WATCH.tick);
+    TRANSFER_WATCH.poll = TRANSFER_WATCH.tick = null;
+    TRANSFER_WATCH.items = [];
+    TRANSFER_WATCH.busy = null; TRANSFER_WATCH.busyAction = null;
+    TRANSFER_UI.seen = Object.create(null);
+    closeTransferPopup_();
+    renderTransferBanner_();
+  }
+
+  function tsEl_(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function fmtTransferTime_(s) { s = Math.max(0, s); return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2); }
+
+  function respondToTransfer_(requestId, action) {
+    if (TRANSFER_WATCH.busy) return;   // blocks double-clicks / duplicate submissions
+    var session = SESSION_ID, finished = false;
+    TRANSFER_WATCH.busy = requestId;
+    TRANSFER_WATCH.busyAction = action;
+    renderTransferBanner_();
+    function finish(res) {
+      if (finished || session !== SESSION_ID) return;
+      finished = true;
+      TRANSFER_WATCH.busy = null; TRANSFER_WATCH.busyAction = null;
+      if (res && res.ok) {
+        TRANSFER_WATCH.items = TRANSFER_WATCH.items.filter(function (i) { return i.requestId !== requestId; });
+        showToast(res.message);
+        if (action === 'approve') loadLeads();
+      } else showToast((res && res.error) || 'Unable to respond. Please try again.', true);
+      renderTransferBanner_();
+      refreshPendingTransfers_();
+    }
+    google.script.run.withSuccessHandler(finish).withFailureHandler(function (e) {
+      finish({ ok: false, error: e && e.message });
+    }).respondToLeadTransferRequest(CURRENT_USER.calendarToken, requestId, action);   // existing backend, unchanged
+  }
+
+  function openTransferPopup_(index) {
+    TRANSFER_UI.lastFocus = document.activeElement;
+    TRANSFER_UI.index = index || 0;
+    TRANSFER_UI.open = true;
+    TRANSFER_UI.sig = '';
+    renderTransferBanner_();
+  }
+
+  function closeTransferPopup_() {
+    var root = document.getElementById('ts-overlay');
+    if (root) root.remove();
+    TRANSFER_UI.open = false; TRANSFER_UI.sig = '';
+    var f = TRANSFER_UI.lastFocus;
+    TRANSFER_UI.lastFocus = null;
+    if (f && document.contains(f) && f.focus) f.focus();
+  }
+
+  function buildTransferPopup_(live) {
+    var root = document.getElementById('ts-overlay');
+    if (!root) {
+      root = tsEl_('div', 'ts-overlay'); root.id = 'ts-overlay';
+      root.addEventListener('mousedown', function (e) {
+        if (e.target === root && !TRANSFER_WATCH.busy) closeTransferPopup_();
+      });
+      document.body.appendChild(root);
+    }
+    root.textContent = '';
+    var item = live[TRANSFER_UI.index];
+    var anyBusy = !!TRANSFER_WATCH.busy;
+    var busy = TRANSFER_WATCH.busy === item.requestId;
+    var sender = item.requesterName || item.fromAgent || 'Another agent';
+
+    var card = tsEl_('div', 'ts-card');
+    card.setAttribute('role', 'dialog'); card.setAttribute('aria-modal', 'true');
+    card.setAttribute('aria-labelledby', 'ts-title'); card.setAttribute('aria-describedby', 'ts-desc');
+    card.setAttribute('aria-busy', String(busy)); card.tabIndex = -1;
+
+    var head = tsEl_('div', 'ts-head', 'Lead Transfer Request'); head.id = 'ts-title';
+    var body = tsEl_('div', 'ts-body');
+
+    if (live.length > 1) {
+      var pager = tsEl_('div', 'ts-pager');
+      var prev = tsEl_('button', null, '‹'); prev.type = 'button'; prev.setAttribute('aria-label', 'Previous request');
+      prev.disabled = anyBusy || TRANSFER_UI.index === 0;
+      prev.onclick = function () { TRANSFER_UI.index--; TRANSFER_UI.sig = ''; renderTransferBanner_(); };
+      var next = tsEl_('button', null, '›'); next.type = 'button'; next.setAttribute('aria-label', 'Next request');
+      next.disabled = anyBusy || TRANSFER_UI.index >= live.length - 1;
+      next.onclick = function () { TRANSFER_UI.index++; TRANSFER_UI.sig = ''; renderTransferBanner_(); };
+      pager.append(prev, tsEl_('span', null, 'Request ' + (TRANSFER_UI.index + 1) + ' of ' + live.length), next);
+      body.appendChild(pager);
+    }
+
+    var intro = tsEl_('p', null, sender + ' wants to transfer a lead to you.'); intro.id = 'ts-desc';
+    body.appendChild(intro);
+
+    var requested = '';
+    if (item.requestedAtMs) {
+      var d = new Date(item.requestedAtMs);
+      if (!isNaN(d)) requested = d.toLocaleString('en-PH', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    }
+    var dl = tsEl_('dl', 'ts-details');
+    [['Client', item.leadName || item.leadId], ['Lead ID', item.leadId ? '#' + item.leadId : ''],
+     ['Project', item.project], ['House model', item.houseModel],
+     ['From', sender], ['Requested', requested]].forEach(function (r) {
+      if (!String(r[1] || '').trim()) return;
+      var row = tsEl_('div', 'ts-row');
+      row.append(tsEl_('dt', null, r[0]), tsEl_('dd', null, r[1]));
+      dl.appendChild(row);
+    });
+    body.appendChild(dl);
+
+    var timer = tsEl_('div', 'ts-timer'); timer.id = 'ts-timer';
+    var tt = tsEl_('span', 'ts-time'); tt.id = 'ts-time';
+    timer.append(tsEl_('span', null, 'Time left to respond'), tt);
+    body.appendChild(timer);
+    body.appendChild(tsEl_('p', 'ts-note', 'Accepting assigns this lead to you. If you decline or the timer runs out, the lead stays with ' +
+      (item.fromAgent || 'the current agent') + '.'));
+
+    var actions = tsEl_('div', 'ts-actions');
+    var later = tsEl_('button', 'btn btn-outline', 'Review later'); later.type = 'button'; later.disabled = anyBusy;
+    later.onclick = closeTransferPopup_;
+    var decline = tsEl_('button', 'btn btn-outline ts-decline'); decline.type = 'button'; decline.disabled = anyBusy;
+    var accept = tsEl_('button', 'btn btn-primary'); accept.type = 'button'; accept.disabled = anyBusy;
+    if (busy && TRANSFER_WATCH.busyAction === 'decline') decline.append(tsEl_('span', 'ts-spin'), document.createTextNode('Declining…'));
+    else decline.textContent = 'Decline';
+    if (busy && TRANSFER_WATCH.busyAction === 'approve') accept.append(tsEl_('span', 'ts-spin'), document.createTextNode('Accepting…'));
+    else accept.textContent = 'Accept Lead';
+    decline.onclick = function () { respondToTransfer_(item.requestId, 'decline'); };
+    accept.onclick = function () { respondToTransfer_(item.requestId, 'approve'); };
+    actions.append(later, decline, accept);
+
+    card.append(head, body, actions);
+    root.appendChild(card);
+    (anyBusy ? card : accept).focus();
+  }
+
+  function updateTransferTimer_(item, now) {
+    var s = Math.max(0, Math.floor((item.expiresAtMs - now) / 1000));
+    var t = document.getElementById('ts-time'), box = document.getElementById('ts-timer');
+    if (t) t.textContent = fmtTransferTime_(s);
+    if (box) { box.classList.toggle('ts-warn', s <= 600 && s > 300); box.classList.toggle('ts-urgent', s <= 300); }
+  }
+
+  function renderTransferBanner_() {
+    var box = document.getElementById('transfer-countdown-banner');
+    if (!box) return;
+    var now = Date.now() + TRANSFER_WATCH.offset;
+    var live = TRANSFER_WATCH.items.filter(function (i) { return i.expiresAtMs > now; });
+    var someExpired = live.length !== TRANSFER_WATCH.items.length;
+    TRANSFER_WATCH.items = live;
+
+    // Small banner so the receiver can reopen the popup after "Review later".
+    if (!live.length) {
+      if (box.firstChild) box.textContent = '';
+      box.dataset.count = '0';
+    } else {
+      if (box.dataset.count !== String(live.length)) {
+        box.textContent = '';
+        var btn = tsEl_('button', 'ts-banner'); btn.type = 'button';
+        var label = tsEl_('span', null, '⇄ ' + live.length + ' lead transfer request' + (live.length === 1 ? '' : 's') + ' waiting — Review');
+        var time = tsEl_('span', 'ts-banner-time'); time.id = 'ts-banner-time';
+        btn.append(label, time);
+        btn.onclick = function () { openTransferPopup_(0); };
+        box.appendChild(btn);
+        box.dataset.count = String(live.length);
+      }
+      var soonest = live.reduce(function (m, i) { return Math.min(m, i.expiresAtMs); }, Infinity);
+      var bt = document.getElementById('ts-banner-time');
+      if (bt) bt.textContent = fmtTransferTime_(Math.floor((soonest - now) / 1000));
+    }
+
+    // Auto-open once for each newly arrived request.
+    var fresh = -1;
+    live.forEach(function (i, idx) {
+      if (!TRANSFER_UI.seen[i.requestId]) { TRANSFER_UI.seen[i.requestId] = true; if (fresh < 0) fresh = idx; }
+    });
+    if (fresh >= 0 && !TRANSFER_UI.open) {
+      TRANSFER_UI.lastFocus = document.activeElement;
+      TRANSFER_UI.index = fresh; TRANSFER_UI.open = true; TRANSFER_UI.sig = '';
+    }
+
+    if (TRANSFER_UI.open) {
+      if (!live.length) closeTransferPopup_();
+      else {
+        TRANSFER_UI.index = Math.min(TRANSFER_UI.index, live.length - 1);
+        var sig = live.map(function (i) { return i.requestId; }).join(',') + '|' + TRANSFER_UI.index + '|' +
+          (TRANSFER_WATCH.busy || '') + (TRANSFER_WATCH.busyAction || '');
+        if (sig !== TRANSFER_UI.sig) { TRANSFER_UI.sig = sig; buildTransferPopup_(live); }   // rebuilt only on change, not every second
+        updateTransferTimer_(live[TRANSFER_UI.index], now);
+      }
+    }
+    if (typeof crmNotificationsChanged_ === 'function') crmNotificationsChanged_();
+    if (someExpired) refreshPendingTransfers_();
+  }
+
+  // Keyboard: Escape = review later; Tab stays inside the popup.
+  document.addEventListener('keydown', function (e) {
+    if (!TRANSFER_UI.open) return;
+    var card = document.querySelector('#ts-overlay .ts-card');
+    if (!card) return;
+    if (e.key === 'Escape') {
+      if (!TRANSFER_WATCH.busy) { e.preventDefault(); e.stopPropagation(); closeTransferPopup_(); }
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    var f = Array.prototype.slice.call(card.querySelectorAll('button:not([disabled])'));
+    if (!f.length) { e.preventDefault(); card.focus(); return; }
+    var first = f[0], last = f[f.length - 1];
+    if (!card.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+    else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  }, true);
+
+  function refreshPendingTransfers_() {
+    var session = SESSION_ID;
+    google.script.run.withSuccessHandler(function (res) {
+      if (session !== SESSION_ID || !res || !res.ok) return;
+      TRANSFER_WATCH.offset = (res.serverNow || Date.now()) - Date.now();
+      TRANSFER_WATCH.items = res.data || [];   // replaced wholesale, so no duplicates
+      renderTransferBanner_();
+    }).getMyPendingTransferRequests(CURRENT_USER.email);
+  }
+  
+  /* ================= LEAD OPTION COMPATIBILITY ================= */
+  function crmActivityType_(value) {
+    var raw = String(value || '').trim();
+
+    var key = raw
+      .toLowerCase()
+      .replace(/\s*\/\s*/g, '/')
+      .replace(/\s+/g, ' ');
+
+    var aliases = {
+      'email': 'Email',
+      'call': 'Call',
+      'meeting': 'Meeting',
+
+      'message': 'Message',
+      'message/chat': 'Message',
+
+      'follow-up': 'Follow-up',
+      'follow up': 'Follow-up',
+
+      'presentation': 'Presentation',
+      'presentation/online via gmeet or zoom': 'Presentation',
+      'presentation/online via google meet or zoom': 'Presentation',
+
+      'face to face': 'Face to Face Meeting',
+      'face to face meeting': 'Face to Face Meeting',
+      'face-to-face meeting': 'Face to Face Meeting',
+
+      'other': 'Other',
+      'others': 'Other',
+      'other/concern': 'Other',
+      'others/concern': 'Other'
+    };
+
+    return aliases[key] || raw || 'Other';
+  }
+
+  function crmActivityLabel_(value) {
+    var type = crmActivityType_(value);
+
+    return {
+      Message: 'Message / Chat',
+      Presentation: 'Presentation / Online via Google Meet or Zoom',
+      'Face to Face Meeting': 'Face-to-Face Meeting',
+      Other: 'Other / Concern'
+    }[type] || type;
+  }
+
+  function crmActivityIconType_(value) {
+    var type = crmActivityType_(value);
+
+    return type === 'Face to Face Meeting'
+      ? 'Meeting'
+      : type;
+  }
+
+  function crmLeadFieldValue_(field, value) {
+    var text = String(
+      value == null ? '' : value
+    ).trim();
+
+    if (
+      field === 'civilStatus' &&
+      /^(separated|seperated)(\s*\/\s*divorced)?$/i.test(text)
+    ) {
+      return 'Separated/Divorced';
+    }
+
+    return text;
+  }
+
+      /* ===================== LEAD PDF EXPORT (auto-download) ===================== */
+  var PDF_LOGO_URL_ = 'https://i.imgur.com/TcCQCER.png';
+  var PDF_BUSY_ = false;
+
+  function togglePdfMenu_(force) {
+    var list = document.getElementById('pdf-menu-list');
+    var btn = document.getElementById('pdf-menu-btn');
+    if (!list || !btn) return;
+    var open = typeof force === 'boolean' ? force : list.hidden;
+    list.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+  }
+
+  // Close the dropdown when clicking anywhere outside it.
+  document.addEventListener('click', function (e) {
+    var menu = document.getElementById('pdf-menu');
+    if (menu && !menu.contains(e.target)) togglePdfMenu_(false);
+  });
+
+  function pdfProgress_(show, text) {
+    var box = document.getElementById('pdf-progress');
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'pdf-progress';
+      box.className = 'pdf-progress';
+      box.setAttribute('role', 'status');
+      box.setAttribute('aria-live', 'polite');
+      var spin = document.createElement('span');
+      spin.className = 'pdf-spinner';
+      spin.setAttribute('aria-hidden', 'true');
+      var label = document.createElement('span');
+      label.className = 'pdf-progress-text';
+      box.append(spin, label);
+      document.body.appendChild(box);
+    }
+    box.querySelector('.pdf-progress-text').textContent = text || '';
+    box.classList.toggle('show', !!show);
+  }
+
+  // Name_Project.pdf, with characters Windows does not allow removed.
+  function pdfFileName_(lead) {
+    var clean = function (s) {
+      return String(s || '').replace(/[\\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ').trim();
+    };
+    var name = clean(lead.name) || 'Lead';
+    var project = clean(lead.location) || 'No Project';
+    return name + '_' + project + '.pdf';
+  }
+
+  function pdfEsc_(v) {
+    return leadEscHtml_(v == null ? '' : v);
+  }
+
+  function pdfRow_(label, value) {
+    var v = (value === undefined || value === null || String(value).trim() === '') ? '—' : value;
+    return '<tr><th>' + pdfEsc_(label) + '</th><td>' + pdfEsc_(v) + '</td></tr>';
+  }
+
+  function pdfFormatDateClean_(d) {
+    if (!d) return '—';
+    if (d instanceof Date) {
+      if (isNaN(d.getTime())) return '—';
+      return d.toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' });
+    }
+    var s = String(d).trim();
+    // Fix Google Sheets / Excel serial numbers (e.g. 46318 -> Oct 23, 2026)
+    var num = Number(s);
+    if (!isNaN(num) && num > 30000 && num < 70000) {
+      var serialDate = new Date((num - 25569) * 86400 * 1000);
+      if (!isNaN(serialDate.getTime())) {
+        return serialDate.toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' });
+      }
+    }
+    var parsed = new Date(s);
+    if (!isNaN(parsed.getTime()) && parsed.getFullYear() > 1990 && parsed.getFullYear() < 2100) {
+      return parsed.toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' });
+    }
+    return s || '—';
+  }
+
+  function buildLeadPdfElement_(lead, activities, withActivity, logoOk) {
+    var generated = new Date().toLocaleString('en-PH', {
+      month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit'
+    });
+
+    var temp = String(lead.temperature || 'Cold').trim();
+    var tempClass = /hot/i.test(temp) ? 'pdf-badge-hot' : (/warm/i.test(temp) ? 'pdf-badge-warm' : 'pdf-badge-cold');
+    var tempIcon = /hot/i.test(temp) ? '🔥' : (/warm/i.test(temp) ? '🌡️' : '❄️');
+    var tempBadge = '<span class="pdf-badge ' + tempClass + '">' + tempIcon + ' ' + pdfEsc_(temp) + '</span>';
+
+    var stageText = getSalesFunnelStage(lead.stage) || lead.stage || 'Inquiry Stage';
+    var stageBadge = '<span class="pdf-badge pdf-badge-stage">📌 ' + pdfEsc_(stageText) + '</span>';
+
+    var sourceText = lead.source || 'Direct';
+    var sourceBadge = '<span class="pdf-badge pdf-badge-source">🌐 ' + pdfEsc_(sourceText) + '</span>';
+
+    var agentText = lead.agent || 'Unassigned';
+    var agentBadge = '<span class="pdf-badge pdf-badge-agent">👤 Agent: ' + pdfEsc_(agentText) + '</span>';
+
+    var contactRows = [
+      ['Contact No.', lead.contact],
+      ['Email Address', lead.email],
+      ['Civil Status', lead.civilStatus],
+      ['Work / Employment', lead.employment],
+      ['Salary Range', lead.salaryRange],
+      ['Date Added', pdfFormatDateClean_(lead.createdAt)],
+      ['Last Contact', pdfFormatDateClean_(lead.lastContact)]
+    ].map(function (r) { return pdfRow_(r[0], r[1]); }).join('');
+
+    var propertyRows = [
+      ['Target Project', lead.location],
+      ['House Model', lead.property],
+      ['Purchase Budget', fmtMoney(lead.budget)],
+      ['Financing Option', lead.financing],
+      ['Minimum TCP', projectTcpValue_(lead.location, 'min')],
+      ['Maximum TCP', projectTcpValue_(lead.location, 'max')],
+      ['Projected Commission', fmtMoney(calculatePotentialIncome(lead.budget))],
+      ['Lead Source Page', leadSourcePageText_(lead.leadSourcePage)]
+    ].map(function (r) { return pdfRow_(r[0], r[1]); }).join('');
+
+    var notes = lead.notes ? pdfEsc_(lead.notes).replace(/\n/g, '<br>') : '—';
+
+    var hasActivities = withActivity && activities && activities.length > 0;
+    var totalPages = hasActivities ? '2' : '1';
+
+    var actHtml = '';
+    if (withActivity) {
+      var actList = activities || [];
+      var listHtml = actList.map(function (a) {
+        var aType = String(a.type || 'Other').toLowerCase();
+        var typeClass = 'act-type-other';
+        var typeIcon = '📌';
+        if (aType.indexOf('call') >= 0) { typeClass = 'act-type-call'; typeIcon = '📞'; }
+        else if (aType.indexOf('email') >= 0) { typeClass = 'act-type-email'; typeIcon = '✉️'; }
+        else if (aType.indexOf('presentation') >= 0) { typeClass = 'act-type-presentation'; typeIcon = '📊'; }
+        else if (aType.indexOf('meeting') >= 0) { typeClass = 'act-type-meeting'; typeIcon = '🤝'; }
+
+        var authorName = a.author || a.agent || 'CRM Agent';
+        return '<div class="pdf-act-card">' +
+          '<div class="pdf-act-header">' +
+            '<span class="pdf-act-type ' + typeClass + '">' + typeIcon + ' ' + pdfEsc_(crmActivityLabel_(a.type)) + '</span>' +
+            '<span class="pdf-act-date">' + pdfEsc_(fmtDateTime(a.createdAt)) + '</span>' +
+          '</div>' +
+          '<div class="pdf-act-body">' + pdfEsc_(a.description || 'No description recorded.').replace(/\n/g, '<br>') + '</div>' +
+          '<div class="pdf-act-author">Recorded by: <strong>' + pdfEsc_(authorName) + '</strong></div>' +
+          '</div>';
+      }).join('');
+
+      actHtml =
+        '<div class="pdf-page-break html2pdf__page-break">' +
+          '<div class="pdf-sub-header">' +
+            '<div class="pdf-sub-header-left"><strong>INNER SPARC REALTY CORPORATION</strong> • Activity Log</div>' +
+            '<div class="pdf-sub-header-right">Client: <strong>' + pdfEsc_(lead.name || 'Lead') + '</strong></div>' +
+          '</div>' +
+          '<div class="pdf-gold-divider" style="margin-bottom:10px;"></div>' +
+          '<div class="pdf-section-title">' +
+            '<span>⏱️</span> Comprehensive Lead Activity History ' +
+            '<span class="pdf-count-pill">' + actList.length + ' ' + (actList.length === 1 ? 'record' : 'records') + '</span>' +
+          '</div>' +
+          (listHtml || '<div class="pdf-act-card"><div class="pdf-act-body" style="color:#64748b;">No activities recorded yet for this client.</div></div>') +
+          '<div class="pdf-footer">' +
+            '<div>Inner SPARC Realty Services • Confidential Client Record • Not for Public Distribution</div>' +
+            '<div>Page 2 of 2</div>' +
+          '</div>' +
+        '</div>';
+    }
+
+    var el = document.createElement('div');
+    el.className = 'lead-pdf';
+    el.innerHTML =
+      '<!-- PAGE 1: CLIENT OVERVIEW -->' +
+      '<div class="pdf-page-1-wrapper">' +
+        '<div class="pdf-header">' +
+          '<div class="pdf-header-left">' +
+            (logoOk ? '<img class="pdf-logo" src="' + PDF_LOGO_URL_ + '" alt="Inner SPARC" crossorigin="anonymous">' : '') +
+            '<div>' +
+              '<div class="pdf-company-title">INNER SPARC REALTY CORPORATION</div>' +
+              '<div class="pdf-company-sub">Client Profile & Activity Dossier • Confidential Record</div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="pdf-header-right">' +
+            '<div class="pdf-lead-ref">LEAD #' + pdfEsc_(lead.id) + '</div>' +
+            '<div class="pdf-gen-date">' + pdfEsc_(generated) + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="pdf-gold-divider"></div>' +
+        '<div class="pdf-hero-card">' +
+          '<div class="pdf-hero-avatar">' + pdfEsc_((lead.name || 'L').charAt(0).toUpperCase()) + '</div>' +
+          '<div class="pdf-hero-info">' +
+            '<div class="pdf-hero-name">' + pdfEsc_(lead.name || 'Lead Record') + '</div>' +
+            '<div class="pdf-hero-badges">' +
+              tempBadge + stageBadge + sourceBadge + agentBadge +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="pdf-grid">' +
+          '<div class="pdf-grid-col">' +
+            '<div class="pdf-col-header">👤 Personal & Contact Profile</div>' +
+            '<table class="pdf-table">' + contactRows + '</table>' +
+          '</div>' +
+          '<div class="pdf-grid-col">' +
+            '<div class="pdf-col-header">🏠 Property & Investment Preference</div>' +
+            '<table class="pdf-table">' + propertyRows + '</table>' +
+          '</div>' +
+        '</div>' +
+        '<div class="pdf-section-title"><span>📝</span> Client Notes & Special Instructions</div>' +
+        '<div class="pdf-notes-box">' + notes + '</div>' +
+        '<div class="pdf-footer">' +
+          '<div>Inner SPARC Realty Services • Confidential Client Record • Not for Public Distribution</div>' +
+          '<div>Page 1 of ' + totalPages + '</div>' +
+        '</div>' +
+      '</div>' +
+      actHtml;
+
+    return el;
+  }
+
+  // Checks the logo once. If it can't load, the PDF is still made without it.
+  function preloadPdfLogo_() {
+    return new Promise(function (resolve) {
+      var img = new Image();
+      img.crossOrigin = 'anonymous';
+      var timer = setTimeout(function () { resolve(false); }, 4000);
+      img.onload = function () { clearTimeout(timer); resolve(true); };
+      img.onerror = function () { clearTimeout(timer); resolve(false); };
+      img.src = PDF_LOGO_URL_;
+    });
+  }
+
+  function generateLeadPdf_(lead, activities, withActivity, logoOk) {
+    var el = buildLeadPdfElement_(lead, activities, withActivity, logoOk);
+
+    // Remember the current scroll so it can be restored after capture.
+    var savedScrollX = window.scrollX || 0;
+    var savedScrollY = window.scrollY || 0;
+    window.scrollTo(0, 0);
+
+    var overlay = document.createElement('div');
+    overlay.id = 'pdf-render-overlay';
+    overlay.style.cssText =
+      'position:absolute;top:0;left:0;width:718px;background:#ffffff;' +
+      'z-index:2147483646;margin:0 auto;padding:0;';
+
+    el.style.position = 'static';
+    el.style.margin = '0 auto';
+    el.style.width = '718px';
+    el.style.background = '#ffffff';
+
+    overlay.appendChild(el);
+    document.body.appendChild(overlay);
+
+    var opt = {
+      margin: [10, 10, 10, 10],
+      filename: pdfFileName_(lead),
+      image: { type: 'jpeg', quality: 0.98 },
+      html2canvas: {
+        scale: 2,
+        useCORS: true,
+        backgroundColor: '#ffffff',
+        logging: false,
+        x: 0,
+        y: 0,
+        scrollX: 0,
+        scrollY: 0,
+        windowWidth: 718,
+        width: 718
+      },
+      jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+      pagebreak: {
+        mode: ['css', 'legacy'],
+        before: '.pdf-page-break',
+        avoid: ['.pdf-act-card', '.pdf-hero-card', '.pdf-grid-col', '.pdf-notes-box', '.pdf-page-1-wrapper', 'tr']
+      }
+    };
+
+    var ready = (document.fonts && document.fonts.ready)
+      ? document.fonts.ready
+      : Promise.resolve();
+
+    function restore() {
+      overlay.remove();
+      window.scrollTo(savedScrollX, savedScrollY);
+    }
+
+    return ready
+      .then(function () {
+        return html2pdf().set(opt).from(overlay).save();
+      })
+      .then(restore, function (err) {
+        restore();
+        throw err;
+      });
+  }
+
+  function loadLeadPdfLibrary_() {
+    if (typeof html2pdf === 'function') return Promise.resolve();
+    return new Promise(function (resolve, reject) {
+      var script = document.createElement('script');
+      function failed() {
+        script.remove();
+        reject(new Error('The PDF library could not load. Check your connection and try again.'));
+      }
+      script.src = 'https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.2/html2pdf.bundle.min.js';
+      script.onload = function () {
+        if (typeof html2pdf === 'function') resolve();
+        else failed();
+      };
+      script.onerror = failed;
+      document.head.appendChild(script);
+    });
+  }
+
+  function downloadLeadPdf_(withActivity) {
+    togglePdfMenu_(false);
+    var lead = CURRENT_DETAILS_LEAD;
+    if (!lead) { showToast('Open a lead first.', true); return; }
+    if (PDF_BUSY_) return;
+    PDF_BUSY_ = true;
+    pdfProgress_(true, 'Preparing PDF…');
+
+    var activityReady = withActivity
+      ? new Promise(function (resolve, reject) {
+          google.script.run
+            .withSuccessHandler(function (res) {
+              if (!res || !res.ok) reject(new Error((res && res.error) || 'Unable to load activity.'));
+              else resolve(res.data || []);
+            })
+            .withFailureHandler(function (err) {
+              reject(new Error((err && err.message) || 'Unable to load activity.'));
+            })
+            .getLeadActivities(CURRENT_USER.email, lead.id);
+        })
+      : Promise.resolve([]);
+
+    Promise.all([activityReady, loadLeadPdfLibrary_()])
+      .then(function (results) {
+        var activities = results[0];
+        pdfProgress_(true, 'Generating PDF…');
+        return preloadPdfLogo_().then(function (logoOk) {
+          return generateLeadPdf_(lead, activities, withActivity, logoOk);
+        });
+      })
+      .then(function () {
+        PDF_BUSY_ = false;
+        pdfProgress_(false);
+        showToast('PDF downloaded: ' + pdfFileName_(lead));
+      })
+      .catch(function (err) {
+        PDF_BUSY_ = false;
+        pdfProgress_(false);
+        showToast('Unable to create PDF: ' + ((err && err.message) || err), true);
+      });
+  }
+  
+</script>

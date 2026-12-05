@@ -1,0 +1,968 @@
+<!-- @module Leads | Leads table/board view, filters, Add Lead, and Lead Details modal. | Dependencies: Index.html, Leads.js.html, GMerged_Leads -->
+<!-- =========================================================
+     LEADS.HTML
+     Extracted from Index.html — Leads page + Lead-related modals
+     (modal-lead-details, modal-lead, modal-lead-activity, modal-force-transfer)
+      Include from Index.html body with: include('Leads')
+========================================================= -->
+
+<!-- ---------------- LEADS PAGE ---------------- -->
+<div id="transfer-countdown-banner"></div>
+<div class="page" id="page-leads">
+  <div class="page-header">
+    <div><h1>Leads</h1><p>Prospective buyers and inquiries</p></div>
+    <div class="page-header-actions">
+      <button type="button" class="dashboard-refresh-btn" id="leads-refresh-btn" onclick="refreshLeadsTab()" title="Refresh leads" aria-label="Refresh leads">
+        <span class="refresh-ico" aria-hidden="true">↻</span> <span class="refresh-label">Refresh</span>
+      </button>
+      <button type="button" class="btn btn-gold add-lead-cta" onclick="goToAddLeadPage()" aria-label="Add a new lead">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        Add Lead
+      </button>
+    </div>
+  </div>
+    <div class="search-bar">
+    <input type="text" id="leads-search" placeholder="Search by name, contact, email..." oninput="renderLeads()">
+    <select id="leads-filter-temp" onchange="renderLeads()">
+      <option value="">All Temperatures</option><option>Hot</option><option>Warm</option><option>Cold</option>
+    </select>
+    <select id="leads-filter-stage" onchange="renderLeads()"><option value="">All Stages</option></select>
+    <select id="leads-filter-source" onchange="renderLeads()"><option value="">All Sources</option></select>
+    <select id="leads-filter-sourcepage" onchange="renderLeads()"><option value="">All Source Pages</option></select>
+    <select id="leads-filter-followup" onchange="renderLeads()">
+      <option value="">All Follow-up Status</option>
+      <option value="needs-followup">Need to Follow-up (3+ Days)</option>
+      <option value="activity-green">🟢 1 Day (Active)</option>
+      <option value="activity-orange">🟠 3 Days (Follow-up Due)</option>
+      <option value="activity-red">🔴 5+ Days (Urgent / Inactive)</option>
+    </select>
+      <button type="button" class="btn btn-outline" id="unassigned-toggle-btn" onclick="toggleUnassignedFilter()">Show Unassigned Leads</button>
+  </div>
+  <div class="leads-view-toolbar">
+    <div class="leads-view-toggle" role="group" aria-label="Leads view">
+      <button type="button" id="leads-view-table" class="btn btn-outline" aria-pressed="true" onclick="setLeadsView('table')">Table</button>
+      <button type="button" id="leads-view-board" class="btn btn-outline" aria-pressed="false" onclick="setLeadsView('board')">Board</button>
+    </div>
+    <div class="leads-guide-container" aria-label="Lead activity status guide">
+      <span class="leads-guide-label">Lead activity:</span>
+      <span class="leads-guide-item tone-green" onclick="filterByGuideActivity('activity-green')" title="Click to filter: Active (1 day)"><span class="leads-guide-dot dot-green"></span> 1 day</span>
+      <span class="leads-guide-item tone-orange" onclick="filterByGuideActivity('activity-orange')" title="Click to filter: Follow-up needed (3 days)"><span class="leads-guide-dot dot-orange"></span> 3 days</span>
+      <span class="leads-guide-item tone-red" onclick="filterByGuideActivity('activity-red')" title="Click to filter: Urgent (5 days)"><span class="leads-guide-dot dot-red"></span> 5 days</span>
+    </div>
+    <span id="leads-board-hint" hidden>Drag a card to change its stage, or use its stage selector.</span>
+    <div class="leads-sort">
+      <label for="leads-sort">Sort By</label>
+      <select id="leads-sort" onchange="setLeadsSort(this.value)">
+        <option value="recent" selected>Most Recently Added</option>
+        <option value="alpha">Alphabetical: A–Z</option>
+        <option value="alphadesc">Alphabetical: Z–A</option>
+        <option value="budget">Purchase Budget: Max (Highest first)</option>
+        <option value="budgetmin">Purchase Budget: Min (Lowest first)</option>
+      </select>
+    </div>
+  </div>
+  <div id="leads-board" class="leads-board" aria-label="Leads by stage" hidden></div>
+  <div class="table-wrap" id="leads-table-view">
+    <table>
+      <thead id="leads-thead"><tr id="leads-header-row"></tr></thead>
+      <tbody id="leads-tbody"></tbody>
+    </table>
+  </div>
+  <div id="leads-pagination" class="leads-pagination" hidden></div>
+  <span id="leads-loading-status" class="lead-loading-status" role="status" aria-live="polite"></span>
+</div>
+
+<!-- ---------------- MODAL: LEAD DETAILS (merged view + activity) ---------------- -->
+<div class="page" id="page-lead-details">
+  <div class="modal details-modal" id="modal-lead-details" style="max-width:100%;margin:0;box-shadow:none;border:none;">
+    <button type="button" class="details-close" onclick="closeDetailsPage()">&times;</button>
+
+    <div class="details-header">
+      <div class="details-header-left">
+        <div class="details-avatar" id="details-avatar">--</div>
+        <div class="details-header-info">
+          <h2 id="details-lead-name">Lead Details</h2>
+          <div class="details-info-row">
+            <span class="pill" id="details-temp-badge"></span>
+            <span class="pill" id="details-stage-badge"></span>
+            <span id="details-stage-age"></span>
+            <span class="details-meta-item">📡 <span id="details-source-meta">--</span></span>
+            <span class="details-meta-item">📍 <span id="details-sourcepage-meta">--</span></span>
+          </div>
+          <div class="details-id-row"><span class="details-id-icon" aria-hidden="true">🆔</span><span id="details-id-meta">--</span></div>
+          <span id="details-agent-meta" hidden></span>
+        </div>
+      </div>
+      <div class="details-header-actions" style="display:flex;align-items:center;gap:8px;margin-right:44px;">
+                <div class="pdf-menu" id="pdf-menu">
+          <button type="button" class="btn btn-outline" id="pdf-menu-btn" aria-haspopup="true" aria-expanded="false" aria-controls="pdf-menu-list" onclick="togglePdfMenu_()" style="white-space:nowrap;">
+            Download PDF &#9662;
+          </button>
+          <div class="pdf-menu-list" id="pdf-menu-list" role="menu" hidden>
+            <button type="button" role="menuitem" onclick="downloadLeadPdf_(false)">Client Information only</button>
+            <button type="button" role="menuitem" onclick="downloadLeadPdf_(true)">Client Information + Lead Activity</button>
+      </div>
+        </div>
+        <button type="button" class="btn btn-outline" id="details-manual-transfer-btn"
+          onclick="openManualTransferModal(CURRENT_DETAILS_LEAD)" style="display:none;white-space:nowrap;">
+          &#8646; Manual Transfer
+        </button>
+        <button type="button" class="btn btn-outline" id="details-force-transfer-btn"
+          onclick="openForceTransferModal(CURRENT_DETAILS_LEAD)" style="display:none;white-space:nowrap;">
+          &#8646; Force Transfer
+        </button>
+        <button type="button" class="btn btn-outline" onclick="closeDetailsPage()" title="Close Lead Details" aria-label="Close Lead Details" style="font-size:18px;line-height:1;padding:6px 11px;">&times;</button>
+      </div>
+    </div>
+
+    <div class="details-grid">
+
+      <!-- LEFT: Lead Info -->
+      <div class="details-left">
+        <p class="details-panel-title">👤 Client Information</p>
+
+        <!-- Agent: read-only cards -->
+        <div id="details-view-fields" class="details-info-card"></div>
+
+        <!-- Admin: editable form -->
+        <div id="details-edit-fields" class="details-edit-form" style="display:none;">
+          <div class="form-grid details-form-grid-3col">
+            <div class="field"><label>Full Name</label><input id="dl-name"></div>
+            <div class="field"><label>Contact No.</label><input id="dl-contact"></div>
+            <div class="field"><label>Email</label><input id="dl-email"></div>
+            <div class="field full">
+              <label>Temperature</label>
+              <input type="hidden" id="dl-temperature">
+              <div class="btn-selector-group" id="dl-temperature-group"></div>
+            </div>
+            <div class="field"><label>Source</label>
+              <select id="dl-source" onchange="syncLeadSourcePageField_('dl')"></select>
+            </div>
+            <div class="field"><label>Lead Source Page</label>
+              <select id="dl-leadSourcePage" onchange="handleLeadSourcePageChange_('dl-leadSourcePage')"></select>
+              <div class="field full" id="dl-source-suggestion-wrap" style="display:none;margin-top:8px;">
+                <div style="background:var(--gold-light);border:1px solid var(--gold);border-radius:8px;padding:8px 12px;font-size:12.5px;color:#8A5A16;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                  <span id="dl-source-suggestion-text"></span>
+                  <button type="button" class="btn btn-outline" style="padding:4px 10px;font-size:11.5px;" onclick="applyLeadSourceSuggestion_('dl')">Use this</button>
+                </div>
+              </div>
+            </div>
+            <div class="field full">
+              <label>Stage</label>
+              <input type="hidden" id="dl-stage">
+              <div class="btn-selector-group stage-selector-group" id="dl-stage-group"></div>
+              <div class="stage-pending-note" id="dl-stage-pending" hidden role="status"></div> 
+            </div>
+            <div class="field"><label>Purchase Budget (₱)</label><input id="dl-budget" type="text" inputmode="decimal" autocomplete="off" placeholder="0.00" oninput="formatBudgetInput_(this)"></div>
+            <div class="field">
+              <label>Work / Employment</label>
+              <select id="dl-employment">
+                <option value="">Select employment</option>
+                <option>OFW</option>
+                <option>Locally Employed</option>
+                <option>Self-Employed</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label>Financing</label>
+              <select id="dl-financing">
+                <option value="">Select financing</option>
+                <option>Bank</option>
+                <option>Pag-IBIG</option>
+                <option>In-house</option>
+                <option>Spot Cash</option>
+                <option>Deferred Cash</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label>Salary Range</label>
+              <select id="dl-salaryRange">
+                <option value="">Select salary range</option>
+                <option>₱20K below</option>
+                <option>₱20K–₱30K</option>
+                <option>₱30K–₱50K</option>
+                <option>₱50K–₱80K</option>
+                <option>₱80K and up</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label>Civil Status</label>
+              <select id="dl-civilStatus">
+                <option value="">Select civil status</option>
+                <option>Single</option>
+                <option>Married</option>
+                <option>Widowed</option>
+                <option>Separated/Divorced</option>
+              </select>
+            </div>
+            <div class="field"><label>Project</label>
+              <div class="combo">
+                <input type="hidden" id="dl-location">
+                <input type="text" class="combo-input" id="dl-location-input" role="combobox" aria-expanded="false"
+                  aria-controls="dl-location-list" autocomplete="off" inputmode="search" placeholder="Search project…">
+                <div class="combo-list" id="dl-location-list" role="listbox"></div>
+              </div>
+            </div>
+            <div class="field"><label>House Model</label><select id="dl-property"></select></div>
+            <div class="field">
+              <label for="dl-tcpMin">Minimum TCP</label>
+              <div class="readonly-field" id="dl-tcpMin" role="status" aria-live="polite" data-empty="true">-</div>
+            </div>
+            <div class="field">
+              <label for="dl-tcpMax">Maximum TCP</label>
+              <div class="readonly-field" id="dl-tcpMax" role="status" aria-live="polite" data-empty="true">-</div>
+            </div>
+            <div class="field"><label>Agent</label><select id="dl-agent"></select></div>
+            <div class="field"><label>Last Contact</label><input id="dl-lastContact" type="date"></div>
+            <div class="field full">
+              <label>Notes (you can edit this)</label>
+              <div class="dl-rte-wrap">
+                <div class="dl-rte-toolbar" role="toolbar" aria-label="Notes formatting">
+                  <button type="button" class="dl-rte-btn" onmousedown="event.preventDefault();dlNotesCmd('bold')" title="Bold"><b>B</b></button>
+                  <button type="button" class="dl-rte-btn" onmousedown="event.preventDefault();dlNotesCmd('italic')" title="Italic"><i>I</i></button>
+                  <button type="button" class="dl-rte-btn" onmousedown="event.preventDefault();dlNotesCmd('underline')" title="Underline"><u>U</u></button>
+                  <button type="button" class="dl-rte-btn" onmousedown="event.preventDefault();dlNotesCmd('insertUnorderedList')" title="Bullet List">&bull; List</button>
+                  <button type="button" class="dl-rte-btn" onmousedown="event.preventDefault();dlNotesCmd('insertOrderedList')" title="Numbered List">1. List</button>
+                  <button type="button" class="dl-rte-btn" onmousedown="event.preventDefault();dlNotesCmd('removeFormat')" title="Clear Formatting">Clear</button>
+                </div>
+                <div id="dl-notes" class="dl-rte-editor" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="Add notes..."></div>
+              </div>
+            </div>
+          </div>
+          <div class="details-save-row">
+            <div class="details-origin" id="details-origin-info" aria-live="polite"></div>
+            <button class="btn btn-primary" id="details-save-btn" onclick="submitLeadDetails()">Save Changes</button>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- RIGHT: Activity Timeline -->
+      <div class="details-right">
+        <div class="details-activity-header">
+          <h3>🕐 Lead Activity</h3>
+          <button type="button" class="btn btn-outline" id="dl-activity-open-btn" onclick="openDetailsActivityForm()">+ Add Activity</button>
+        </div>
+
+        <div class="details-add-activity" id="dl-activity-form" style="display:none;">
+          <select id="dl-activity-type">
+            <option value="Email">Email</option>
+            <option value="Call">Call</option>
+            <option value="Meeting">Meeting</option>
+            <option value="Message">Message / Chat</option>
+            <option value="Follow-up">Follow-up</option>
+            <option value="Presentation">Presentation / Online via Google Meet or Zoom</option>
+            <option value="Face to Face Meeting">Face-to-Face Meeting</option>
+            <option value="Other">Other / Concern</option>
+          </select>
+          <textarea id="dl-activity-description" placeholder="What happened?"></textarea>
+          <div class="details-activity-actions">
+            <button type="button" class="btn btn-primary" id="dl-activity-save-btn" onclick="submitDetailsActivity()">Save Activity</button>
+            <button type="button" class="btn btn-outline" onclick="closeDetailsActivityForm()">Cancel</button>
+          </div>
+        </div>
+
+        <div id="details-activity-list" class="details-timeline"></div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<!-- ---------------- PAGE: ADD LEAD ---------------- -->
+<div class="page" id="page-add-lead">
+  <div class="page-header">
+    <div><h1 id="lead-modal-title">Add Lead</h1><p>Create a new lead record</p></div>
+    <button type="button" class="details-close" style="position:static;font-size:26px;" onclick="closeAddLeadPage()">&times;</button>
+  </div>
+  <div class="modal" id="modal-lead" style="max-width:100%;margin:0;box-shadow:none;border:none;padding:0;">
+    <div class="lead-form-layout">
+      <input type="hidden" id="lead-id">
+      <section class="lead-form-section"><div class="lead-section-heading"><span>01</span><div><h2>Contact details</h2><p>Start with the person behind the inquiry.</p></div></div><div class="form-grid lead-contact-grid">
+      <div class="field"><label for="lead-name">Full name <span class="lead-required">*</span></label><input id="lead-name" autocomplete="name" placeholder="Enter full name" required></div>
+      <div class="field"><label for="lead-contact">Contact number</label><input id="lead-contact" type="tel" autocomplete="tel" placeholder="09XX XXX XXXX"></div>
+      <div class="field"><label for="lead-email">Email address</label><input id="lead-email" type="email" autocomplete="email" placeholder="name@example.com"></div>
+      </div></section>
+      <section class="lead-form-section"><div class="lead-section-heading"><span>02</span><div><h2>Lead profile</h2><p>Set interest level, source, and current stage.</p></div></div><div class="form-grid">
+      <div class="field full">
+        <label>Temperature</label>
+        <input type="hidden" id="lead-temperature">
+        <div class="btn-selector-group" id="lead-temperature-group"></div>
+      </div>
+      <div class="field"><label>Source</label>
+        <select id="lead-source" onchange="syncLeadSourcePageField_('lead')"></select>
+      </div>
+      <div class="field"><label>Lead Source Page</label>
+        <select id="lead-leadSourcePage" onchange="handleLeadSourcePageChange_('lead-leadSourcePage')"></select>
+        <div class="field full" id="lead-source-suggestion-wrap" style="display:none;margin-top:8px;">
+          <div style="background:var(--gold-light);border:1px solid var(--gold);border-radius:8px;padding:8px 12px;font-size:12.5px;color:#8A5A16;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <span id="lead-source-suggestion-text"></span>
+            <button type="button" class="btn btn-outline" style="padding:4px 10px;font-size:11.5px;" onclick="applyLeadSourceSuggestion_('lead')">Use this</button>
+          </div>
+        </div>
+      </div>
+      <div class="field full">
+          <label>Stage</label>
+          <input type="hidden" id="lead-stage">
+          <div class="btn-selector-group stage-selector-group" id="lead-stage-group"></div>
+        </div>
+      </div></section>
+      <section class="lead-form-section"><div class="lead-section-heading"><span>03</span><div><h2>Buyer &amp; Purchase Budget</h2><p>Add what you know. You can fill in more details later.</p></div></div><div class="form-grid">
+      <div class="field"><label>Purchase Budget (₱)</label><input id="lead-budget" type="text" inputmode="decimal" placeholder="0.00" oninput="formatBudgetInput_(this)"></div>
+      <div class="field">
+        <label>Work / Employment</label>
+        <select id="lead-employment">
+          <option value="">Select employment</option>
+          <option>OFW</option>
+          <option>Locally Employed</option>
+          <option>Self-Employed</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label>Financing</label>
+        <select id="lead-financing">
+          <option value="">Select financing</option>
+          <option>Bank</option>
+          <option>Pag-IBIG</option>
+          <option>In-house</option>
+          <option>Spot Cash</option>
+          <option>Deferred Cash</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label>Salary Range</label>
+        <select id="lead-salaryRange">
+          <option value="">Select salary range</option>
+          <option>₱20K below</option>
+          <option>₱20K–₱30K</option>
+          <option>₱30K–₱50K</option>
+          <option>₱50K–₱80K</option>
+          <option>₱80K and up</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label>Civil Status</label>
+        <select id="lead-civilStatus">
+          <option value="">Select civil status</option>
+          <option>Single</option>
+          <option>Married</option>
+          <option>Widowed</option>
+          <option>Separated/Divorced</option>
+        </select>
+      </div>
+      </div></section>
+      <section class="lead-form-section"><div class="lead-section-heading"><span>04</span><div><h2>Property &amp; assignment</h2><p>Connect this lead with a property and an agent.</p></div></div><div class="form-grid">
+      <div class="field"><label>Project</label>
+        <div class="combo">
+          <input type="hidden" id="lead-location">
+          <input type="text" class="combo-input" id="lead-location-input" role="combobox" aria-expanded="false"
+            aria-controls="lead-location-list" autocomplete="off" inputmode="search" placeholder="Search project…">
+          <div class="combo-list" id="lead-location-list" role="listbox"></div>
+        </div>
+      </div>
+      <div class="field"><label>House Model</label><select id="lead-property"></select></div>
+      <div class="field">
+        <label for="lead-tcpMin">Minimum TCP</label>
+        <div class="readonly-field" id="lead-tcpMin" role="status" aria-live="polite" data-empty="true">-</div>
+      </div>
+      <div class="field">
+        <label for="lead-tcpMax">Maximum TCP</label>
+        <div class="readonly-field" id="lead-tcpMax" role="status" aria-live="polite" data-empty="true">-</div>
+      </div>
+      <div class="field"><label>Agent</label><select id="lead-agent"></select></div>
+      </div></section>
+      <section class="lead-form-section"><div class="lead-section-heading"><span>05</span><div><h2>Notes &amp; next steps</h2><p>Capture the conversation or use quick tags below.</p></div></div><div class="form-grid">
+      <div class="field full">
+        <label>Notes (you can edit this)</label>
+        <textarea id="lead-notes"></textarea>
+        <button type="button" class="btn btn-outline" id="sync-tags-btn" onclick="syncNotesWithTags()" style="display:none;margin-top:6px;font-size:12px;padding:6px 12px;">
+          &#8635; Sync with Tags
+        </button>
+
+        <div class="tag-notes-wrap" id="tag-notes-block">
+          <style>
+            .tag-category-label{font-size:11px;font-weight:600;color:#888;text-transform:uppercase;margin:10px 0 4px;display:block;}
+            .tag-chip{display:inline-block;padding:5px 12px;margin:0 6px 6px 0;border-radius:999px;border:1px solid #ccc;background:#fff;font-size:12px;cursor:pointer;transition:all .15s;}
+            .tag-chip.selected{background:#1a2b6d;color:#fff;border-color:#1a2b6d;}
+            .template-btn{font-size:11px;padding:4px 10px;margin:0 6px 6px 0;border-radius:6px;border:1px solid #ccc;background:#f5f5f5;cursor:pointer;}
+            .tag-progress-bar-bg{height:6px;background:#eee;border-radius:4px;overflow:hidden;margin-top:8px;}
+            .tag-progress-bar-fill{height:100%;background:#1a2b6d;width:0%;transition:width .2s;}
+            .tag-progress-label{font-size:11px;color:#888;margin-top:3px;}
+          </style>
+          <div id="tag-templates-row"></div>
+          <div id="tag-categories-container"></div>
+          <div class="tag-progress-bar-bg"><div class="tag-progress-bar-fill" id="tag-progress-fill"></div></div>
+          <div class="tag-progress-label" id="tag-progress-label"></div>
+        </div>
+      </div>
+    </div></section>
+    <div class="modal-actions">
+      <span class="lead-form-hint">Only full name is required. Add other details when available.</span>
+      <button class="btn btn-outline" onclick="closeAddLeadPage()">Cancel</button>
+      <button class="btn btn-primary" id="lead-save-btn" onclick="submitLead()">Save Lead</button>
+    </div>
+    </div>
+  </div>
+</div>
+
+<!-- ---------------- MODAL: LEAD ACTIVITY (standalone log, kept for compatibility) ---------------- -->
+<div class="modal-overlay" id="modal-lead-activity">
+  <div class="modal">
+    <button type="button" onclick="closeModal('modal-lead-activity')" style="position:absolute;top:14px;right:16px;background:none;border:none;font-size:20px;line-height:1;cursor:pointer;color:#888;">&times;</button>
+    <h2>Lead Activity</h2>
+
+    <div class="form-grid" style="margin-bottom:14px;">
+      <div class="field"><label>Type</label>
+        <select id="activity-type">
+          <option value="Email">Email</option>
+          <option value="Call">Call</option>
+          <option value="Meeting">Meeting</option>
+          <option value="Message">Message / Chat</option>
+          <option value="Follow-up">Follow-up</option>
+          <option value="Presentation">Presentation / Online via Google Meet or Zoom</option>
+          <option value="Face to Face Meeting">Face-to-Face Meeting</option>
+          <option value="Other">Other / Concern</option>
+        </select>
+      </div>
+      <div class="field full"><label>Description</label><textarea id="activity-description" placeholder="What happened?"></textarea></div>
+    </div>
+    <div class="modal-actions" style="justify-content:flex-start;margin-top:0;border-top:none;padding-top:0;">
+      <button class="btn btn-primary" onclick="submitLeadActivity()">Add Activity</button>
+    </div>
+
+    <div id="activity-list" style="margin-top:18px;max-height:400px;overflow-y:auto;"></div>
+  </div>
+</div>
+
+<!-- ---------------- MODAL: MANUAL TRANSFER (Agent) ---------------- -->
+<div class="modal-overlay" id="modal-manual-transfer">
+  <div class="modal" style="max-width:480px;">
+    <h2 style="font-size:22px;">Manual Transfer</h2>
+
+    <div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:14px 16px;margin-bottom:16px;">
+      <div style="font-size:11px;font-weight:700;color:var(--text-soft);text-transform:uppercase;letter-spacing:.3px;margin-bottom:4px;">Lead</div>
+      <div style="font-size:15px;font-weight:700;color:var(--navy-dark);" id="mt-lead-name">--</div>
+    </div>
+
+    <div class="field" id="mt-agent-select-field">
+      <label>Assign To</label>
+      <select id="mt-new-agent"></select>
+    </div>
+
+    <div style="font-size:13px;color:var(--text-soft);margin:-6px 0 16px;" id="mt-helper-text">
+      This lead is unassigned. Claiming it will assign it to you — you will not be able to assign it to another agent.
+    </div>
+
+    <div id="mt-confirm-block" style="display:none;margin-top:-6px;margin-bottom:16px;background:var(--gold-light);border:1px solid var(--gold);border-radius:10px;padding:12px 14px;font-size:13px;color:#8A5A16;">
+      Are you sure you want to transfer this lead to <strong id="mt-confirm-to">--</strong>?
+      <div style="margin-top:4px;font-size:12px;color:#8A5A16;">
+        Confirming sends the selected agent an Approve / Decline email. They have 15 minutes to respond (reminders at 5 and 10 minutes). The lead stays with you until they approve; if they decline or time runs out, nothing changes.
+      </div>
+    </div>
+
+    <div class="ft-progress-wrap" id="mt-progress-wrap" style="display:none;">
+      <div class="ft-progress-track">
+        <div class="zone zone-green"></div>
+        <div class="zone zone-orange"></div>
+        <div class="zone zone-red"></div>
+        <div class="ft-progress-cover" id="mt-progress-cover"></div>
+      </div>
+      <div class="ft-progress-labels">
+        <span class="l-green">1–5 min</span>
+        <span class="l-orange">5–10 min</span>
+        <span class="l-red">10–15 min</span>
+      </div>
+      <div class="ft-progress-time" id="mt-progress-time">15:00 remaining</div>
+      <div class="ft-progress-note">Reminder emails go to you at 5, 10, and 15 min.</div>
+      <div class="ft-progress-actions">
+        <button class="btn btn-outline" onclick="cancelManualTransferCountdown()">Cancel Countdown</button>
+        <button class="btn btn-primary" onclick="finishManualTransferNow()">Transfer Now</button>
+      </div>
+    </div>
+
+    <div class="modal-actions" id="mt-modal-actions">
+      <button class="btn btn-outline" onclick="closeModal('modal-manual-transfer')">Cancel</button>
+      <button class="btn btn-primary" id="mt-confirm-btn" onclick="submitManualTransfer()">Claim Lead</button>
+    </div>
+  </div>
+</div>
+
+<!-- ---------------- MODAL: FORCE TRANSFER (Admin-only) ---------------- -->
+<div class="modal-overlay" id="modal-force-transfer">
+  <div class="modal" style="max-width:560px;">
+    <h2 style="font-size:22px;">Force Transfer Lead</h2>
+
+    <div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:14px 16px;margin-bottom:16px;">
+      <div style="font-size:11px;font-weight:700;color:var(--text-soft);text-transform:uppercase;letter-spacing:.3px;margin-bottom:4px;">Lead</div>
+      <div style="font-size:15px;font-weight:700;color:var(--navy-dark);margin-bottom:12px;" id="ft-lead-name">--</div>
+      <div style="font-size:11px;font-weight:700;color:var(--text-soft);text-transform:uppercase;letter-spacing:.3px;margin-bottom:4px;">Current Assigned Agent</div>
+      <div style="font-size:14px;color:var(--text);" id="ft-current-agent">--</div>
+    </div>
+
+    <div class="field" id="ft-agent-select-field">
+      <label>Transfer To</label>
+      <select id="ft-new-agent" onchange="onForceTransferAgentChange()"></select>
+    </div>
+
+    <div id="ft-confirm-block" style="display:none;margin-top:14px;background:var(--gold-light);border:1px solid var(--gold);border-radius:10px;padding:12px 14px;font-size:13px;color:#8A5A16;">
+      Are you sure you want to <span id="ft-confirm-verb">transfer</span> this lead
+      from <strong id="ft-confirm-from">--</strong> to <strong id="ft-confirm-to">--</strong>?
+      <div style="margin-top:4px;font-size:12px;color:#8A5A16;">
+        Confirming starts a 15-minute grace period. The current agent gets a reminder email at 5, 10, and 15 minutes to reach out before the lead moves.
+      </div>
+    </div>
+
+    <div class="ft-progress-wrap" id="ft-progress-wrap" style="display:none;">
+      <div class="ft-progress-track">
+        <div class="zone zone-green"></div>
+        <div class="zone zone-orange"></div>
+        <div class="zone zone-red"></div>
+        <div class="ft-progress-cover" id="ft-progress-cover"></div>
+      </div>
+      <div class="ft-progress-labels">
+        <span class="l-green">1–5 min</span>
+        <span class="l-orange">5–10 min</span>
+        <span class="l-red">10–15 min</span>
+      </div>
+      <div class="ft-progress-time" id="ft-progress-time">15:00 remaining</div>
+      <div class="ft-progress-note">Reminder emails go to <strong id="ft-progress-agent-name">--</strong> at 5, 10, and 15 min.</div>
+      <div class="ft-progress-actions">
+        <button class="btn btn-outline" onclick="cancelForceTransferCountdown()">Cancel Countdown</button>
+        <button class="btn btn-primary" onclick="finishForceTransferNow()">Transfer Now</button>
+      </div>
+    </div>
+
+    <div class="modal-actions" id="ft-modal-actions">
+      <button class="btn btn-outline" onclick="closeModal('modal-force-transfer')">Cancel</button>
+      <button class="btn btn-primary" id="ft-confirm-btn" onclick="handleForceTransferClick()">Confirm Transfer</button>
+    </div>
+  </div>
+</div>
+
+<!-- ---------------- MODAL: DELETE LEAD CONFIRMATION (Admin-only) ---------------- -->
+<div class="modal-overlay" id="modal-delete-lead">
+  <div class="modal" style="max-width:420px;">
+    <h2 style="font-size:20px;">Delete Confirmation</h2>
+    <p style="font-size:13.5px;color:var(--text-soft);margin:0 0 20px 0;line-height:1.5;">
+      Are you sure you want to delete this lead? This action cannot be undone.
+    </p>
+    <div class="modal-actions">
+      <button class="btn btn-outline" onclick="cancelDeleteLead()">Cancel</button>
+      <button class="btn btn-primary" style="background:var(--danger);" id="delete-lead-confirm-btn" onclick="confirmDeleteLead()">Yes, Delete</button>
+    </div>
+  </div>
+</div>
+
+<style>
+#mt-new-agent[hidden],#ft-new-agent[hidden]{display:none!important}.transfer-agent-picker{position:relative}.transfer-agent-picker summary{list-style:none;cursor:pointer;border:1px solid var(--border,#dce1ed);border-radius:8px;padding:11px 12px;font-size:13px;display:flex;justify-content:space-between;gap:8px;background:white;color:var(--navy-dark,#242582)}.transfer-agent-picker summary:after{content:"▾"}.transfer-agent-picker summary::-webkit-details-marker{display:none}.transfer-agent-menu{position:absolute;top:calc(100% + 5px);left:0;right:0;z-index:20;padding:8px;border:1px solid #dfe3ef;border-radius:10px;background:white;box-shadow:0 8px 24px #24258220}.transfer-agent-menu input{width:100%;box-sizing:border-box;padding:10px;border:1px solid #dfe3ef;border-radius:7px;font:inherit;font-size:12px}.transfer-agent-options{max-height:180px;overflow:auto;margin-top:6px}.transfer-agent-options button{display:block;width:100%;text-align:left;white-space:normal;padding:9px 10px;border:0;border-radius:6px;background:white;color:#242582;font:inherit;font-size:12px;cursor:pointer}.transfer-agent-options button:hover,.transfer-agent-options button:focus-visible,.transfer-agent-options button[aria-pressed=true]{background:#efeffa}.transfer-agent-options p{padding:10px;font-size:12px;color:#7a8198}
+</style>
+<style>
+/* Keep transfer search inside the scrolling modal instead of clipping an overlay. */
+#modal-force-transfer .transfer-agent-menu,#modal-manual-transfer .transfer-agent-menu{position:static;margin-top:6px;box-shadow:none;box-sizing:border-box}#modal-force-transfer .transfer-agent-options,#modal-manual-transfer .transfer-agent-options{max-height:min(180px,25vh);overscroll-behavior:contain}#modal-force-transfer .modal-actions,#modal-manual-transfer .modal-actions{position:sticky;bottom:0;background:white;padding-top:12px;z-index:2}
+</style>
+
+<style>
+/* Transfer request popup (matches showConfirmPopup style) */
+.ts-banner{display:flex;align-items:center;gap:10px;width:100%;margin:0 0 12px;padding:11px 14px;border:1px solid #c9d3f5;border-radius:12px;background:#eef2ff;color:#222689;font:inherit;font-size:13.5px;font-weight:600;text-align:left;cursor:pointer}
+.ts-banner:hover{background:#e3e9ff}
+.ts-banner:focus-visible,.ts-card .btn:focus-visible,.ts-pager button:focus-visible{outline:3px solid #8f98e8;outline-offset:2px}
+.ts-banner-time{margin-left:auto;font-variant-numeric:tabular-nums}
+.ts-overlay{position:fixed;inset:0;background:rgba(15,23,42,.45);display:flex;align-items:center;justify-content:center;padding:20px;z-index:99999}
+.ts-card{background:#fff;width:min(440px,100%);max-height:calc(100vh - 40px);overflow:auto;border-radius:18px;box-shadow:0 20px 60px rgba(0,0,0,.22);outline:none}
+.ts-head{padding:18px 22px;background:#222689;color:#fff;font-weight:700;font-size:17px;border-radius:18px 18px 0 0}
+.ts-body{padding:22px;font-size:14px;line-height:1.6;color:#333}
+.ts-body p{margin:0 0 14px}
+.ts-pager{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;font-size:12.5px;font-weight:600;color:#555}
+.ts-pager button{width:32px;height:32px;border:1px solid #d6dbe6;border-radius:8px;background:#fff;color:#222689;font-size:16px;cursor:pointer}
+.ts-pager button:disabled{opacity:.4;cursor:not-allowed}
+.ts-details{margin:0 0 14px;padding:4px 14px;border:1px solid #E3E7F0;border-radius:12px;background:#F5F7FA}
+.ts-row{display:flex;justify-content:space-between;gap:16px;padding:8px 0;border-bottom:1px solid #E8ECF4;font-size:13.5px}
+.ts-row:last-child{border-bottom:0}
+.ts-row dt{color:#6B7080;flex:none}
+.ts-row dd{margin:0;color:#18243A;font-weight:600;text-align:right;overflow-wrap:anywhere;min-width:0}
+.ts-timer{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-radius:10px;background:#E5F7EA;color:#168447;font-size:13px;font-weight:700}
+.ts-timer.ts-warn{background:#FFF0DF;color:#C76100}
+.ts-timer.ts-urgent{background:#FFE5E5;color:#B42318}
+.ts-time{font-size:16px;font-variant-numeric:tabular-nums}
+.ts-note{margin:12px 0 0;font-size:12.5px;color:#666; padding-top: 12px}
+.ts-actions{padding:0 22px 22px;display:flex;justify-content:flex-end;gap:10px}
+.ts-actions .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:42px}
+.ts-actions .btn:disabled{opacity:.6;cursor:not-allowed}
+.ts-decline{color:#B42318}
+.ts-spin{width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:tsSpin .7s linear infinite}
+@keyframes tsSpin{to{transform:rotate(360deg)}}
+@media (max-width:480px){.ts-actions{flex-direction:column-reverse}.ts-row{flex-direction:column;gap:2px}.ts-row dd{text-align:left}}
+</style>
+
+<style>
+.leads-pagination{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;margin-top:14px;padding:4px 2px}
+.leads-pagination[hidden]{display:none}
+.lp-info{font-size:13px;color:var(--text-soft,#6B7080)}
+.lp-nav{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.lp-btn{min-width:36px;height:36px;padding:0 12px;border:1px solid var(--border,#dce1ed);border-radius:8px;background:#fff;color:var(--navy-dark,#222689);font:inherit;font-size:13px;font-weight:600;cursor:pointer;transition:background .15s,border-color .15s}
+.lp-btn:hover:not(:disabled){background:#efeffa;border-color:#b9bfe0}
+.lp-btn:focus-visible{outline:3px solid #8f98e8;outline-offset:1px}
+.lp-btn[aria-current="page"]{background:var(--navy-dark,#222689);border-color:var(--navy-dark,#222689);color:#fff;cursor:default}
+.lp-btn:disabled{opacity:.45;cursor:not-allowed}
+.lp-gap{padding:0 4px;color:var(--text-soft,#6B7080)}
+@media (max-width:560px){.leads-pagination{justify-content:center;text-align:center}.lp-btn{min-width:40px;height:40px}}
+</style>
+
+<style>
+.pdf-menu{position:relative;display:inline-block}
+.pdf-menu-list{position:absolute;right:0;top:calc(100% + 6px);min-width:260px;background:#fff;border:1px solid #dce1ed;border-radius:10px;box-shadow:0 10px 30px #24258226;padding:6px;z-index:1000}
+.details-header{position:relative;z-index:50}
+.pdf-menu-list[hidden]{display:none}
+.pdf-menu-list button{display:block;width:100%;text-align:left;padding:10px 12px;border:0;border-radius:7px;background:#fff;font:inherit;font-size:13px;color:#242582;cursor:pointer}
+.pdf-menu-list button:hover,.pdf-menu-list button:focus-visible{background:#efeffa;outline:none}
+.pdf-progress{position:fixed;right:20px;bottom:20px;z-index:100000;display:flex;align-items:center;gap:10px;background:#222689;color:#fff;padding:12px 16px;border-radius:10px;box-shadow:0 10px 30px #0004;font-size:13px;font-weight:600;opacity:0;transform:translateY(8px);transition:opacity .2s,transform .2s;pointer-events:none}
+.pdf-progress.show{opacity:1;transform:none}
+.pdf-spinner{width:16px;height:16px;border:2px solid #ffffff66;border-top-color:#fff;border-radius:50%;animation:pdf-spin .7s linear infinite}
+@keyframes pdf-spin{to{transform:rotate(360deg)}}
+/* ===== EXECUTIVE PDF REPORT STYLING ===== */
+.lead-pdf {
+  width: 718px;
+  margin: 0 auto;
+  box-sizing: border-box;
+  padding: 16px 20px;
+  font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  color: #1e293b;
+  font-size: 11px;
+  line-height: 1.45;
+  background: #ffffff;
+}
+
+.pdf-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-bottom: 10px;
+}
+
+.pdf-header-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.pdf-logo {
+  height: 44px;
+  width: auto;
+  object-fit: contain;
+}
+
+.pdf-company-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: #1e2478;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+
+.pdf-company-sub {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: #64748b;
+  margin-top: 1px;
+}
+
+.pdf-header-right {
+  text-align: right;
+  max-width: 250px;
+}
+
+.pdf-lead-ref {
+  display: inline-block;
+  padding: 3px 8px;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #1e293b;
+  letter-spacing: 0.3px;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pdf-gen-date {
+  font-size: 9px;
+  color: #94a3b8;
+  margin-top: 3px;
+}
+
+.pdf-gold-divider {
+  height: 2.5px;
+  background: linear-gradient(90deg, #1e2478 0%, #2e35a6 70%, #d4a017 100%);
+  border-radius: 2px;
+  margin-bottom: 12px;
+}
+
+.pdf-hero-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  break-inside: avoid !important;
+  page-break-inside: avoid !important;
+}
+
+.pdf-hero-avatar {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: #1e2478;
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.pdf-hero-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.pdf-hero-name {
+  font-size: 16px;
+  font-weight: 800;
+  color: #0f172a;
+  line-height: 1.2;
+  margin-bottom: 5px;
+}
+
+.pdf-hero-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+
+.pdf-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2.5px 7px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.pdf-badge-hot { background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; }
+.pdf-badge-warm { background: #fef3c7; color: #b45309; border: 1px solid #fde68a; }
+.pdf-badge-cold { background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; }
+.pdf-badge-stage { background: #e0e7ff; color: #3730a3; border: 1px solid #c7d2fe; }
+.pdf-badge-source { background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; }
+.pdf-badge-agent { background: #fdf4ff; color: #7e22ce; border: 1px solid #f0abfc; }
+
+.pdf-section-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 800;
+  color: #1e2478;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin: 12px 0 6px;
+  padding-bottom: 4px;
+  border-bottom: 1.5px solid #e2e8f0;
+  break-inside: avoid !important;
+  page-break-inside: avoid !important;
+}
+
+.pdf-count-pill {
+  font-size: 9px;
+  font-weight: 700;
+  background: #e2e8f0;
+  color: #475569;
+  padding: 1.5px 6px;
+  border-radius: 10px;
+}
+
+.pdf-grid {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.pdf-grid-col {
+  flex: 1;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 7px;
+  overflow: hidden;
+  break-inside: avoid !important;
+  page-break-inside: avoid !important;
+}
+
+.pdf-col-header {
+  background: #f1f5f9;
+  padding: 6px 10px;
+  font-size: 10px;
+  font-weight: 800;
+  color: #1e2478;
+  border-bottom: 1px solid #e2e8f0;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+}
+
+.pdf-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.pdf-table tr {
+  border-bottom: 1px solid #f1f5f9;
+  break-inside: avoid !important;
+  page-break-inside: avoid !important;
+}
+
+.pdf-table tr:last-child {
+  border-bottom: none;
+}
+
+.pdf-table th {
+  width: 44%;
+  padding: 5px 8px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #64748b;
+  background: #fafafa;
+  text-align: left;
+  vertical-align: middle;
+  border-right: 1px solid #f1f5f9;
+}
+
+.pdf-table td {
+  padding: 5px 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #0f172a;
+  text-align: left;
+  vertical-align: middle;
+}
+
+.pdf-notes-box {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-left: 3.5px solid #1e2478;
+  border-radius: 6px;
+  padding: 8px 12px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: #334155;
+  margin-bottom: 12px;
+  break-inside: avoid !important;
+  page-break-inside: avoid !important;
+}
+
+/* Page 2: Dedicated Activity Log */
+.pdf-page-break {
+  page-break-before: always !important;
+  break-before: page !important;
+  padding-top: 14px;
+}
+
+.pdf-sub-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 10px;
+  color: #64748b;
+  padding-bottom: 6px;
+}
+
+.pdf-sub-header strong {
+  color: #1e2478;
+}
+
+.pdf-act-card {
+  border: 1px solid #e2e8f0;
+  border-radius: 7px;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  background: #ffffff;
+  break-inside: avoid !important;
+  page-break-inside: avoid !important;
+  -webkit-column-break-inside: avoid !important;
+  display: block !important;
+}
+
+.pdf-act-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+.pdf-act-type {
+  display: inline-flex;
+  align-items: center;
+  padding: 2.5px 7px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+.act-type-call { background: #eff6ff; color: #1d4ed8; }
+.act-type-email { background: #eef2ff; color: #4338ca; }
+.act-type-presentation { background: #faf5ff; color: #7e22ce; }
+.act-type-meeting { background: #ecfdf5; color: #047857; }
+.act-type-other { background: #f1f5f9; color: #334155; }
+
+.pdf-act-date {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.pdf-act-body {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: #1e293b;
+  margin: 4px 0;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.pdf-act-author {
+  font-size: 9px;
+  color: #94a3b8;
+  font-weight: 500;
+  margin-top: 3px;
+}
+
+.pdf-act-author strong {
+  color: #64748b;
+}
+
+.pdf-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 16px;
+  padding-top: 8px;
+  border-top: 1px solid #e2e8f0;
+  font-size: 9px;
+  color: #94a3b8;
+  break-inside: avoid !important;
+  page-break-inside: avoid !important;
+}
+</style>

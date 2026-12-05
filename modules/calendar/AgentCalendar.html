@@ -1,0 +1,1664 @@
+<!-- @module Calendar | Agent/Admin monthly Calendar view, personal note editor, and Notes timeline side panel. | Dependencies: api/rpc.js, Facebook_Post_Log (agent-calendar-note) -->
+<!-- =========================================================
+     AgentCalendar.html
+========================================================= -->
+<style>
+.calendar-layout{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(280px,1fr);gap:20px}
+.calendar-card{background:white;border:1px solid #e1e6f0;border-radius:12px;padding:22px}
+.calendar-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:20px}
+.calendar-toolbar h2{margin:0;font-size:19px;color:var(--primary,#242582)}
+.calendar-week,.calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
+.calendar-week span{text-align:center;padding:10px 0;font-size:12px;color:var(--text-soft,#64748b)}
+.calendar-day{font:inherit;text-align:left;min-height:82px;padding:12px;border:1px solid #e1e6f0;border-radius:8px;background:#fff;color:var(--text,#242582);cursor:pointer;position:relative}
+.calendar-day:hover{background:#f3f4ff}.calendar-day.today{border-color:#ff922b}.calendar-day.selected{background:#242582;color:white;border-color:#242582}
+.calendar-day.has-note:after{content:'';display:block;width:7px;height:7px;background:#ff922b;border-radius:50%;margin-top:12px}
+.calendar-day:focus-visible{outline:3px solid #ff922b;outline-offset:2px}
+.calendar-note-label{display:block;font-size:13px;margin:18px 0 8px}.calendar-note-input{width:100%;box-sizing:border-box;min-height:220px;resize:vertical;padding:12px;border:1px solid #dce1ed;border-radius:8px;font:inherit;font-size:14px;line-height:1.6}
+.calendar-actions{display:flex;gap:10px;margin-top:16px;flex-wrap:wrap}.calendar-status{font-size:13px;color:var(--text-soft,#64748b);min-height:20px;margin-top:12px}
+@media(max-width:900px){.calendar-layout{grid-template-columns:1fr}.calendar-card{padding:14px}.calendar-day{min-height:58px;padding:8px}.calendar-week,.calendar-grid{gap:3px}}
+#page-calendar{--cal-ink:#242582;--cal-orange:#ff922b;--cal-muted:#7a8198;--cal-line:#ececf5;color:#242582}
+#page-calendar .calendar-hero{display:flex;align-items:center;justify-content:space-between;gap:24px;margin:8px 0 28px}
+.calendar-eyebrow{font-size:10px;font-weight:800;letter-spacing:2px;color:#8185a2;margin-bottom:10px}
+#page-calendar .calendar-hero h1{font-size:34px;letter-spacing:-1.3px;margin:0 0 10px;font-weight:800}
+.calendar-hero p{font-size:13px;color:#7a8198;margin:0;line-height:1.7}
+.calendar-summary{display:flex;align-items:center;gap:14px;background:#fff;border:1px solid var(--cal-line);padding:14px 20px;border-radius:16px;box-shadow:0 4px 16px #24258204}
+.calendar-summary-icon{display:grid;place-items:center;width:40px;height:40px;background:#fff2e5;color:#ed7a16;border-radius:12px;font-size:23px}
+.calendar-summary strong{display:block;font-size:22px;letter-spacing:-.6px}.calendar-summary small{font-size:10px;color:var(--cal-muted)}
+#page-calendar .calendar-layout{grid-template-columns:minmax(0,1.85fr) minmax(310px,1fr);gap:24px;align-items:start}
+#page-calendar .calendar-card{border:1px solid var(--cal-line);border-radius:22px;padding:26px;box-shadow:0 8px 32px #24258204;overflow:hidden}
+#page-calendar .calendar-toolbar{margin-bottom:24px}.calendar-month-caption{margin:6px 0 0;font-size:11px;color:var(--cal-muted)}
+#page-calendar .calendar-toolbar h2{font-size:22px;letter-spacing:-.7px;font-weight:800}
+.calendar-navigation{display:flex;align-items:center;gap:6px;background:#f7f7fc;border:1px solid var(--cal-line);padding:5px;border-radius:13px}
+#page-calendar .calendar-navigation .btn{border:0;background:transparent;box-shadow:none;border-radius:9px;min-width:32px;padding:8px 10px;color:var(--cal-ink);font-family:inherit;font-weight:600}
+#page-calendar .calendar-navigation #calendar-today{background:white;box-shadow:0 2px 5px #24258208;font-size:11px}
+#page-calendar .calendar-week{gap:8px;margin-bottom:8px}#page-calendar .calendar-week span{font-size:10px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:#9297ab;padding:8px}
+#page-calendar .calendar-grid{gap:8px}
+#page-calendar .calendar-day{height:96px;min-height:0;padding:12px;display:flex;flex-direction:column;justify-content:flex-start;align-items:stretch;background:#fafafe;border:1px solid transparent;border-radius:13px;color:#434963;transition:background .15s,border-color .15s,transform .15s;font-size:12px;font-weight:600;overflow:hidden}
+#page-calendar .calendar-day:hover{background:#eeeefb;border-color:#deddf6;transform:translateY(-2px)}
+#page-calendar .calendar-day.today{border-color:#ffc083;background:#fff9f2}
+#page-calendar .calendar-day.selected{background:linear-gradient(145deg,#34359b,#242582);color:#fff;border-color:#242582;box-shadow:0 5px 12px #24258220}
+#page-calendar .calendar-day.has-note:after{display:none}
+.calendar-day-top{display:flex;align-items:center;justify-content:space-between;gap:4px}.calendar-note-dot{width:6px;height:6px;border-radius:50%;background:#ff922b;flex-shrink:0}
+.calendar-day-preview{font-size:9px;font-weight:500;line-height:1.5;color:#7e829b;margin-top:13px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;text-align:left}
+.selected .calendar-day-preview{color:#dcdcf9}.calendar-day-today{font-size:8px;text-transform:uppercase;letter-spacing:.5px;color:#df7b20;margin-top:auto;padding-top:5px}.selected .calendar-day-today{color:#ffbe80}
+.calendar-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:10px;color:var(--cal-muted);margin-top:22px;padding-top:18px;border-top:1px solid var(--cal-line)}
+.calendar-legend{display:flex;align-items:center;gap:7px}.calendar-editor{position:sticky;top:24px}
+.calendar-editor-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:22px}.calendar-editor-top .calendar-eyebrow{margin:0}
+.calendar-personal-badge{font-size:9px;font-weight:600;color:#74769d;background:#f0f0fa;padding:6px 9px;border-radius:20px}
+.calendar-date-tile{height:48px;width:48px;background:#fff2e5;color:#ec8425;border-radius:14px;display:grid;place-items:center;font-size:24px;flex-shrink:0}
+.calendar-editor-heading{display:flex;align-items:center;gap:13px;padding-bottom:23px;border-bottom:1px solid var(--cal-line)}
+#page-calendar #calendar-selected-date{font-size:15px;font-weight:700;line-height:1.6;letter-spacing:-.3px;margin:0}.calendar-editor-sub{font-size:10px;color:var(--cal-muted);margin:4px 0 0}
+#page-calendar .calendar-note-label{font-size:11px;font-weight:600;margin:24px 0 10px}
+#page-calendar .calendar-note-input{min-height:280px;border:1px solid #e9e9f3;background:#fafafe;border-radius:14px;padding:16px;font-family:inherit;font-size:12px;line-height:1.9;color:#353957;outline:none;transition:border-color .15s,box-shadow .15s}
+#page-calendar .calendar-note-input:focus{border-color:#a4a4d9;box-shadow:0 0 0 4px #24258208;background:#fff}
+#page-calendar .calendar-note-input::placeholder{color:#a0a3b7}.calendar-editor-hint{display:flex;justify-content:space-between;gap:10px;font-size:9px;color:#969aad;margin-top:9px}
+#page-calendar .calendar-actions{gap:10px;margin-top:22px}#page-calendar .calendar-actions .btn{font-family:inherit;font-size:11px;font-weight:700;padding:12px 18px;border-radius:11px}
+#page-calendar #calendar-save{flex:1;background:#242582;color:white;border:1px solid #242582;box-shadow:0 4px 10px #24258215}
+#page-calendar #calendar-delete{background:white;border:1px solid var(--cal-line);color:#8c8fa4}
+#page-calendar button:disabled{cursor:wait;opacity:.55;transform:none}
+#page-calendar .calendar-status{font-size:11px;line-height:1.7;margin-top:14px;color:#6d7292;overflow-wrap:anywhere}
+@media(min-width:1500px){#page-calendar .calendar-day{height:112px}.calendar-day-preview{font-size:10px}}
+@media(max-width:1100px){#page-calendar .calendar-layout{grid-template-columns:1fr}.calendar-editor{position:static}#page-calendar .calendar-note-input{min-height:200px}}
+@media(max-width:600px){#page-calendar .calendar-hero{align-items:flex-start;gap:14px}#page-calendar .calendar-hero h1{font-size:27px}.calendar-hero p{font-size:11px}.calendar-summary{padding:10px;gap:8px}.calendar-summary-icon{display:none}.calendar-summary strong{font-size:18px}.calendar-summary small{font-size:8px;white-space:nowrap}#page-calendar .calendar-card{padding:16px;border-radius:17px}#page-calendar .calendar-grid,#page-calendar .calendar-week{gap:4px}#page-calendar .calendar-day{height:70px;padding:7px;border-radius:9px}.calendar-day-preview{font-size:8px;margin-top:7px;-webkit-line-clamp:1}.calendar-day-today{font-size:6px}#page-calendar .calendar-toolbar h2{font-size:18px}.calendar-footer>span{display:none}}
+@media(prefers-reduced-motion:reduce){#page-calendar .calendar-day{transition:none}#page-calendar .calendar-day:hover{transform:none}}
+#page-calendar .calendar-hero{margin:0 0 18px}#page-calendar .calendar-hero h1{font-size:26px;letter-spacing:-.7px;margin-bottom:5px}.calendar-hero .calendar-eyebrow{display:none}
+#page-calendar .calendar-summary{padding:10px 15px;border-radius:12px}.calendar-summary strong{font-size:20px}
+#page-calendar .calendar-card{padding:20px;border-radius:16px}#page-calendar .calendar-layout{gap:18px;grid-template-columns:minmax(0,1.55fr) minmax(320px,1fr)}
+#page-calendar .calendar-day{height:74px;padding:10px;border-radius:10px}#page-calendar .calendar-toolbar{margin-bottom:14px}.calendar-month-caption{display:none}
+#page-calendar .calendar-note-input{min-height:120px;font-size:13px;padding:12px;border-radius:10px}#page-calendar .calendar-note-label{margin:14px 0 8px}
+.calendar-editor-heading{padding-bottom:14px}.calendar-editor-top{margin-bottom:14px}.calendar-editor-sub{display:none}
+.calendar-day-preview{margin-top:8px;font-size:10px;-webkit-line-clamp:1}.calendar-note-badge{font-size:9px;padding:2px 5px;border-radius:5px;background:#eeeeff;color:#5556a6}.selected .calendar-note-badge{background:#ffffff26;color:#fff}
+.calendar-list-header{display:flex;align-items:center;justify-content:space-between;margin:16px 0 10px;font-size:12px;font-weight:700}
+#page-calendar .calendar-new{font:inherit;font-size:11px;color:#242582;background:#efeffa;border:0;border-radius:8px;padding:8px 11px;cursor:pointer}
+.calendar-note-list{max-height:245px;overflow:auto;display:flex;flex-direction:column;gap:8px}
+.calendar-note-item{border:1px solid #e9e9f3;border-radius:10px;padding:10px 12px;display:flex;align-items:flex-start;gap:10px;background:#fff}
+.calendar-note-item.editing{border-color:#b5b5e2;background:#f9f9fe}
+#page-calendar .calendar-note-item.tone-0{background:#eeebff;color:#6653b0;border-color:#ded7fa}
+#page-calendar .calendar-note-item.tone-1{background:#e8f3ff;color:#286aa9;border-color:#cfe5fa}
+#page-calendar .calendar-note-item.tone-2{background:#e7f7ef;color:#29805d;border-color:#c9ebda}
+#page-calendar .calendar-note-item.tone-3{background:#fff1e5;color:#ad6428;border-color:#f5dcc5}
+#page-calendar .calendar-note-item.tone-4{background:#fcebf4;color:#ac467d;border-color:#f2d1e3}
+#page-calendar .calendar-note-item .calendar-note-text,#page-calendar .calendar-note-item .calendar-list-time{color:inherit}
+#page-calendar .calendar-note-item.editing{box-shadow:inset 0 0 0 1px currentColor}
+#page-calendar .calendar-note-item .calendar-note-edit{background:#ffffffb3;color:inherit}
+.calendar-note-text{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:#434963;line-height:1.6;margin:0;flex:1;max-height:120px;overflow:auto}
+.calendar-note-edit{border:0;background:#f4f4fb;color:#585998;padding:5px 8px;border-radius:6px;font:inherit;font-size:10px;cursor:pointer}
+.calendar-list-empty{padding:15px;border:1px dashed #e1e1ef;border-radius:10px;color:#9296aa;font-size:12px;line-height:1.6}
+.calendar-compose{border-top:1px solid #ececf5;margin-top:16px;padding-top:2px}#page-calendar .calendar-actions{margin-top:12px}.calendar-footer{margin-top:14px;padding-top:12px}
+@media(max-width:1100px){#page-calendar .calendar-layout{grid-template-columns:1fr}.calendar-note-list{max-height:300px}}
+@media(max-width:600px){#page-calendar .calendar-card{padding:14px}#page-calendar .calendar-day{height:60px;padding:7px}#page-calendar .calendar-hero h1{font-size:23px}.calendar-day-preview{display:none}.calendar-note-badge{font-size:8px}}
+#page-calendar .calendar-layout{display:block}
+#page-calendar .calendar-card:first-child{padding:0;border-radius:12px;box-shadow:none;border-color:#e4e6ef}
+#page-calendar .calendar-toolbar{padding:18px 20px;margin:0;border-bottom:1px solid #e9ebf2}
+#page-calendar .calendar-toolbar h2{font-size:18px;letter-spacing:-.3px}
+#page-calendar .calendar-navigation{background:white;padding:0;border-radius:7px;gap:0;border-color:#e0e3ec}
+#page-calendar .calendar-navigation .btn{border-radius:0;border-right:1px solid #e0e3ec;padding:8px 12px}
+#page-calendar .calendar-navigation .btn:last-child{border-right:0}
+#page-calendar .calendar-week{gap:0;margin:0;border-bottom:1px solid #e9ebf2}
+#page-calendar .calendar-week span{padding:11px;color:#72778a;font-weight:500;text-transform:none;letter-spacing:0}
+#page-calendar .calendar-grid{gap:0}
+#page-calendar .calendar-day{height:112px;background:#fff;border:0;border-radius:0;border-right:1px solid #eceef4;border-bottom:1px solid #eceef4;padding:8px;box-shadow:none;gap:4px;transform:none}
+#page-calendar .calendar-day:nth-child(7n){border-right:0}
+#page-calendar .calendar-day:hover{background:#fafafe;border-color:#eceef4;transform:none}
+#page-calendar .calendar-day.selected{background:#f5f4ff;color:#242582;box-shadow:inset 0 0 0 1px #bdbce8}
+#page-calendar .calendar-day.today{background:#fffcf8;border-color:#eceef4}
+.calendar-day-top{margin-bottom:3px;font-size:10px}
+.today .calendar-day-top>span:first-child{border-radius:50%;background:#242582;color:white;width:21px;height:21px;display:grid;place-items:center}
+.calendar-event-chip{display:block;text-align:left;font-size:10px;font-weight:500;padding:4px 6px;border-radius:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.25;flex-shrink:0}
+.calendar-event-chip.tone-0{background:#eeebff;color:#6653b0}.calendar-event-chip.tone-1{background:#e8f3ff;color:#286aa9}.calendar-event-chip.tone-2{background:#e7f7ef;color:#29805d}.calendar-event-chip.tone-3{background:#fff1e5;color:#ad6428}.calendar-event-chip.tone-4{background:#fcebf4;color:#ac467d}
+.calendar-more{font-size:9px;color:#83889a;text-align:left}.calendar-outside{height:112px;box-sizing:border-box;padding:10px;background:#fafbfc;color:#a7abba;font-size:10px;border-right:1px solid #eceef4;border-bottom:1px solid #eceef4}
+#page-calendar .calendar-footer{margin:0;padding:12px 20px;border:0}
+#page-calendar dialog.calendar-editor{position:fixed;inset:0;margin:auto;width:min(440px,calc(100vw - 32px));max-height:85vh;overflow:auto;box-sizing:border-box;border:1px solid #e4e6ef;padding:22px;border-radius:16px;background:white;box-shadow:0 24px 80px #17175030;color:#242582}
+#page-calendar dialog.calendar-editor::backdrop{background:#18194042;backdrop-filter:blur(3px)}
+.calendar-close{border:0;background:#f2f3f8;border-radius:6px;font:inherit;padding:5px 9px;cursor:pointer;color:#70748a}
+@media(max-width:600px){#page-calendar .calendar-day,.calendar-outside{height:100px;padding:5px}.calendar-event-chip{font-size:8px;padding:3px}.calendar-day-top{font-size:9px}#page-calendar .calendar-toolbar{padding:14px}.calendar-note-badge{display:none}}
+.calendar-month-heading{display:flex;align-items:center;gap:12px}.calendar-mini-date{width:42px;border:1px solid #e6e7ef;border-radius:7px;text-align:center;overflow:hidden;flex-shrink:0}.calendar-mini-date span{display:block;background:#f5f5fa;padding:4px;font-size:9px;font-weight:600;color:#777b91}.calendar-mini-date strong{display:block;padding:6px;font-size:14px;color:#242582}
+#page-calendar .calendar-month-caption{display:block;margin:5px 0 0;font-size:10px;color:#8a8ea2}
+#page-calendar .calendar-day,.calendar-outside{height:132px;box-sizing:border-box}
+#page-calendar .calendar-event-chip{padding:3px 6px;font-size:10px;line-height:14px}
+.calendar-more{flex-shrink:0;line-height:14px;margin-top:1px;color:#73788e}
+.calendar-toolbar-controls{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.calendar-month-jump{border:1px solid #e0e3ec;border-radius:7px;padding:7px 9px;color:#555a73;font:inherit;font-size:11px;background:white;max-width:150px}
+#page-calendar dialog.calendar-editor{width:min(510px,calc(100vw - 32px));padding:0;border-radius:18px;box-shadow:0 24px 100px #17175035}
+#page-calendar .calendar-editor-top{padding:18px 22px;margin:0;background:#f9f9fd;border-bottom:1px solid #ececf5}
+#page-calendar .calendar-editor-heading{margin:0;padding:18px 22px;border-bottom:1px solid #ececf5}
+#page-calendar .calendar-list-header{margin:16px 22px 10px}#page-calendar .calendar-note-list{margin:0 22px;max-height:210px}
+#page-calendar .calendar-compose{margin:18px 0 0;padding:2px 22px 18px;background:#fdfdff}
+#page-calendar .calendar-note-input{background:#fff;min-height:135px}
+#page-calendar .calendar-status{margin-top:8px;min-height:0}.calendar-close:hover{background:#e9e9f5}
+@media(max-width:600px){#page-calendar .calendar-day,.calendar-outside{height:122px}#page-calendar .calendar-event-chip{font-size:8px;padding:2px 3px}.calendar-month-jump{max-width:125px}.calendar-month-heading{gap:8px}#page-calendar .calendar-toolbar h2{font-size:16px}}
+#page-calendar .calendar-footer{justify-content:flex-start;gap:18px;flex-wrap:wrap;padding-right:80px}
+#page-calendar .calendar-footer>span{display:inline}
+#page-calendar #calendar-selected-date{white-space:pre-line;line-height:1.65}
+.calendar-time-field{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:12px 0;font-size:11px;color:#6e738b}
+.calendar-time-field input{font:inherit;border:1px solid #e3e5f0;border-radius:7px;padding:7px 10px;background:white;color:#242582}
+.calendar-event-chip{display:flex;align-items:center;gap:5px}.calendar-chip-title{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.calendar-chip-time {
+  font-size: inherit;
+  font-weight: inherit;
+  color: inherit;
+  white-space: nowrap;
+  flex-shrink: 0;
+  opacity: 1;
+}
+.calendar-list-time{display:block;font-size:10px;color:#8a8da3;margin-bottom:4px}
+
+#page-calendar .calendar-day-top {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+#page-calendar .today .calendar-day-top > span:first-child {
+  width: 25px;
+  height: 25px;
+}
+
+#page-calendar .calendar-outside {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+@media (max-width: 600px) {
+  #page-calendar .calendar-day-top,
+  #page-calendar .calendar-outside {
+    font-size: 12px;
+  }
+}
+#page-calendar .calendar-week span {
+  font-size: 12px;
+  font-weight: 600;
+  color: #242582;
+  padding: 12px 8px;
+  background: #f7f7fc;
+}
+
+@media (max-width: 600px) {
+  #page-calendar .calendar-week span {
+    font-size: 11px;
+    padding: 10px 4px;
+  }
+}
+#page-calendar .calendar-navigation{height:34px;box-sizing:border-box}
+#page-calendar .calendar-navigation .btn{height:32px;box-sizing:border-box}
+#page-calendar #calendar-today,#page-calendar #calendar-refresh{font-family:inherit;font-size:11px;font-weight:600;line-height:16px}
+#page-calendar #calendar-refresh{height:34px;box-sizing:border-box;border:1px solid #e0e3ec;border-radius:7px;padding:8px 12px;background:white;color:var(--cal-ink)}
+#page-calendar #calendar-delete{background:#dc2626;border:1px solid #dc2626;color:white}
+#page-calendar #calendar-delete:hover{background:#b91c1c;border-color:#b91c1c}
+#page-calendar .calendar-actions .btn[hidden]{display:none!important}
+#page-calendar .calendar-actions .btn{position:relative;justify-content:center;text-align:center;gap:5px}
+#page-calendar .calendar-actions{flex-wrap:nowrap;align-items:stretch;gap:8px}
+#page-calendar .calendar-actions .btn{min-height:40px;min-width:0;padding:10px 12px;border-radius:10px;white-space:nowrap}
+#page-calendar #calendar-clear,#page-calendar #calendar-cancel{background:white;border:1px solid #e0e3ec;color:#555a73;box-shadow:none}
+#page-calendar #calendar-clear:hover,#page-calendar #calendar-cancel:hover{background:#f2f3fa;border-color:#c9cce0}
+@media(max-width:400px){#page-calendar .calendar-actions{gap:5px}#page-calendar .calendar-actions .btn{padding:10px 8px;font-size:10px}}
+.calendar-spinner{position:absolute;top:50%;left:50%;margin-top:-9px;margin-left:-9px;width:14px;height:14px;border:2px solid #ffffff66;border-top-color:white;border-radius:50%;animation:calendar-spin .7s linear infinite;pointer-events:none}
+.calendar-loading-label{opacity:.45}
+.calendar-spinner{z-index:1;width:20px;height:20px;margin-top:-13px;margin-left:-13px;border-width:3px;border-color:#ffffff55;border-top-color:#fff;border-right-color:#fff;filter:drop-shadow(0 1px 3px #0006)}
+@keyframes calendar-spin{to{transform:rotate(360deg)}}
+.calendar-toast{position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:10000;padding:12px 20px;border-radius:10px;background:#166534;color:white;box-shadow:0 6px 24px #0002;font-size:13px;font-weight:600;max-width:calc(100vw - 48px);box-sizing:border-box}
+.calendar-toast.error{background:#b91c1c}.calendar-toast[hidden]{display:none!important}
+.calendar-skeleton{height:18px;margin-top:8px;border-radius:5px;background:linear-gradient(90deg,#dcdfee 25%,#f1f2fa 50%,#dcdfee 75%);background-size:200% 100%;animation:calendar-shimmer 1.3s ease-in-out infinite}
+#page-calendar #calendar-load-status:empty{display:none}
+#page-calendar #calendar-swipe-area{touch-action:pan-y pinch-zoom}
+.calendar-skeleton.short{width:65%}
+@keyframes calendar-shimmer{to{background-position:-200% 0}}
+@media(prefers-reduced-motion:reduce){.calendar-skeleton{animation:none}}
+#page-calendar .calendar-compose[hidden]{display:none!important}.calendar-legend{flex-wrap:wrap;gap:8px 16px}.calendar-legend-item{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}.calendar-note-dot.legend-activity{background:#286aa9}.calendar-note-dot.legend-note{background:#29805d}.calendar-note-dot.legend-timed{background:#ed8425}#page-calendar #calendar-editor:has(.calendar-compose[hidden]) .calendar-note-list{max-height:min(500px,max(100px,calc(85vh - 230px)));margin-bottom:22px;padding-bottom:2px;box-sizing:border-box;scroll-padding-bottom:8px}#page-calendar .calendar-note-item{flex-shrink:0}
+/* Compact daily note dialog. */
+#page-calendar dialog.calendar-editor{width:min(490px,calc(100vw - 24px));border-radius:14px}#page-calendar .calendar-editor-top{padding:12px 16px}#page-calendar .calendar-editor-heading{padding:12px 16px;gap:10px}.calendar-date-tile{width:38px;height:38px;border-radius:10px;font-size:21px}#page-calendar #calendar-selected-date{font-size:13px;line-height:1.5}#page-calendar .calendar-list-header{margin:12px 16px 8px;font-size:11px}#page-calendar .calendar-note-list{margin-left:16px;margin-right:16px;gap:6px;max-height:180px}#page-calendar .calendar-note-item{padding:9px 10px;border-radius:9px;gap:8px}.calendar-added-time{display:block;font-size:9px;line-height:1.5;margin-top:5px;opacity:.8}.calendar-note-text{font-size:11px;line-height:1.5;max-height:150px}#page-calendar .calendar-compose{margin-top:12px;padding:0 16px 14px}#page-calendar .calendar-note-label{margin:12px 0 7px}#page-calendar #calendar-note{min-height:80px;height:80px;padding:10px;font-size:12px;line-height:1.5}#page-calendar .calendar-time-field{margin-top:10px}#page-calendar .calendar-actions{margin-top:10px;gap:6px}#page-calendar .calendar-actions .btn{padding:9px 12px;border-radius:8px;font-size:10px}#page-calendar .calendar-status:empty{display:none}#page-calendar #calendar-editor:has(.calendar-compose[hidden]) .calendar-note-list{margin-bottom:16px}
+#page-calendar .calendar-footer{font-size:11px}#page-calendar .calendar-legend{display:flex;align-items:center;gap:8px;flex-wrap:wrap}#page-calendar .calendar-legend-item{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:6px;font-size:11px;font-weight:600;line-height:1.3;white-space:nowrap;transition:background .15s}#page-calendar .calendar-legend-item.tone-1,#page-calendar .calendar-legend-item:has(.legend-activity){background:#e8f3ff;color:#286aa9;border:1px solid #cfe5fa}#page-calendar .calendar-legend-item.tone-2,#page-calendar .calendar-legend-item:has(.legend-note){background:#e7f7ef;color:#29805d;border:1px solid #c9ebda}#page-calendar .calendar-legend-item.tone-3,#page-calendar .calendar-legend-item:has(.legend-timed){background:#fff1e5;color:#ad6428;border:1px solid #f5dcc5}#page-calendar .calendar-legend-item .calendar-note-dot{width:7px;height:7px;border-radius:50%;flex-shrink:0}#page-calendar .calendar-note-dot.legend-activity{background:#286aa9}#page-calendar .calendar-note-dot.legend-note{background:#29805d}#page-calendar .calendar-note-dot.legend-timed{background:#ad6428}
+#page-calendar .calendar-quote-empty{text-align:center;padding:20px 18px 22px;border:1px solid #e5e7f3;background:linear-gradient(145deg,#f7f8ff,#fff);border-radius:12px;flex-shrink:0}.calendar-quote-mark{display:block;font-family:Georgia,serif;font-size:42px;height:32px;line-height:1;color:#9b9bd0}.calendar-quote-empty blockquote{margin:6px auto 10px;max-width:340px;font-size:14px;line-height:1.7;font-weight:500;color:#41476d}.calendar-quote-empty p{font-size:10px;color:#8187a0;margin:0 0 15px}#page-calendar .calendar-empty-add{background:#242582;color:white;border:0;font-size:11px;padding:10px 18px;border-radius:8px}#page-calendar .calendar-empty-add[hidden],#page-calendar #calendar-new[hidden]{display:none!important}
+#page-calendar .calendar-month-heading {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+#page-calendar .calendar-month-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#page-calendar .calendar-month-arrow {
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #f0f1f4;
+  color: #454a54;
+  font: inherit;
+  font-size: 27px;
+  line-height: 1;
+  cursor: pointer;
+}
+#page-calendar .calendar-month-arrow:hover {
+  background: #e4e6eb;
+}
+#page-calendar .calendar-month-arrow:disabled {
+  opacity: 0.45;
+  cursor: wait;
+}
+#page-calendar .calendar-month-heading {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+#page-calendar .calendar-month-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#page-calendar .calendar-month-arrow {
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #f0f1f4;
+  color: #454a54;
+  font: inherit;
+  font-size: 27px;
+  line-height: 1;
+  cursor: pointer;
+}
+#page-calendar .calendar-month-arrow:hover {
+  background: #e4e6eb;
+}
+#page-calendar .calendar-month-arrow:disabled {
+  opacity: 0.45;
+  cursor: wait;
+}
+#page-calendar .calendar-toolbar-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+#page-calendar #calendar-load-status {
+  padding: 0;
+  font-size: 11px;
+}
+
+#page-calendar .calendar-month-picker,
+#page-calendar .calendar-month-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#page-calendar .calendar-select-wrap {
+  position: relative;
+}
+
+#page-calendar .calendar-select-wrap::after {
+  content: "⌄";
+  position: absolute;
+  right: 2px;
+  top: 50%;
+  transform: translateY(-55%);
+  color: #74798a;
+  pointer-events: none;
+}
+
+#page-calendar .calendar-select-wrap select {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: #242582;
+  font: inherit;
+  font-size: 20px;
+  font-weight: 700;
+  padding: 4px 19px 4px 2px;
+  cursor: pointer;
+}
+
+#page-calendar .calendar-month-arrow {
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #f0f1f4;
+  color: #454a54;
+  font: inherit;
+  font-size: 27px;
+  line-height: 1;
+  cursor: pointer;
+}
+#page-calendar .calendar-week {
+  gap: 0 !important;
+  background: #f7f8fb;
+  border-top: 1px solid #e6e8ef;
+  border-bottom: 1px solid #e6e8ef;
+}
+#page-calendar .calendar-week span {
+  border-right: 1px solid #e6e8ef;
+  color: #242582;
+  font-weight: 600;
+}
+#page-calendar .calendar-week span:last-child {
+  border-right: 0;
+}
+#page-calendar .calendar-day.selected,
+#page-calendar .calendar-day.selected.today {
+  background: #f0f1ff !important;
+  color: #242582 !important;
+  border-color: #bdbce8 !important;
+  box-shadow: inset 0 0 0 1px #bdbce8 !important;
+}
+#page-calendar .calendar-day.selected .calendar-day-preview {
+  color: #64708c;
+}
+@media (max-width: 600px) {
+  #page-calendar .calendar-toolbar-actions {
+    gap: 6px;
+  }
+
+  #page-calendar .calendar-select-wrap select {
+    font-size: 16px;
+  }
+
+  #page-calendar #calendar-load-status {
+    max-width: 150px;
+  }
+}
+#page-calendar #calendar-load-status{margin:0;min-height:0;padding:0;font-size:11px;white-space:nowrap}
+#page-calendar .calendar-month-display {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.calendar-note-actions{display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex-shrink:0}
+.calendar-note-done{border:1px solid #cfe8d7;background:#f0fbf3;color:#23734a;padding:5px 8px;border-radius:6px;font:inherit;font-size:10px;cursor:pointer;white-space:nowrap}
+.calendar-note-done:disabled{opacity:.55;cursor:wait}
+.calendar-note-done-status{font-size:10px;font-weight:700;color:#23734a;background:#e8f6ed;padding:5px 8px;border-radius:6px;white-space:nowrap}
+
+/* ===== Perfectly Aligned Toolbar & Header Buttons (Pantay-pantay) ===== */
+.calendar-header-buttons {
+  display: flex !important;
+  align-items: center !important;
+  gap: 10px !important;
+  flex-wrap: wrap !important;
+}
+
+#calendar-browse-toggle,
+#calendar-header-add {
+  height: 42px !important;
+  box-sizing: border-box !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 8px !important;
+  padding: 0 18px !important;
+  border-radius: 9px !important;
+  font-family: inherit !important;
+  font-size: 13.5px !important;
+  font-weight: 700 !important;
+  line-height: 1 !important;
+  cursor: pointer !important;
+  transition: all 0.15s ease !important;
+}
+
+#calendar-browse-toggle {
+  background: #ffffff !important;
+  color: #242582 !important;
+  border: 2px solid #d5d8ea !important;
+}
+
+#calendar-browse-toggle:hover {
+  background: #f3f4ff !important;
+  border-color: #a9acd6 !important;
+}
+
+#calendar-browse-toggle[aria-expanded="true"] {
+  background: #242582 !important;
+  color: #ffffff !important;
+  border-color: #242582 !important;
+}
+
+#calendar-header-add {
+  background: var(--gold, #ff922b) !important;
+  color: #1a1b50 !important;
+  border: none !important;
+}
+
+#calendar-header-add:hover {
+  filter: brightness(0.96) !important;
+}
+
+/* Toolbar row alignment */
+#page-calendar .calendar-toolbar {
+  padding: 16px 20px 32px !important;
+  margin: 0 !important;
+  border-bottom: 1px solid #e9ebf2 !important;
+  display: flex !important;
+  align-items: flex-start !important;
+  justify-content: space-between !important;
+  gap: 16px !important;
+  flex-wrap: wrap !important;
+}
+
+#page-calendar .calendar-month-heading {
+  display: flex !important;
+  align-items: center !important;
+  gap: 10px !important;
+  position: relative !important;
+  flex-wrap: nowrap !important;
+}
+
+/* 1. Mini date tile: 46px tall */
+#page-calendar .calendar-mini-date {
+  width: 52px !important;
+  height: 46px !important;
+  box-sizing: border-box !important;
+  border: 2px solid #d9dcec !important;
+  border-radius: 9px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: center !important;
+  align-items: center !important;
+  overflow: hidden !important;
+  background: #ffffff !important;
+  flex-shrink: 0 !important;
+}
+
+#page-calendar .calendar-mini-date span {
+  font-size: 10px !important;
+  font-weight: 700 !important;
+  color: #64708c !important;
+  text-transform: uppercase !important;
+  letter-spacing: 0.5px !important;
+  line-height: 1 !important;
+  padding: 0 !important;
+}
+
+#page-calendar .calendar-mini-date strong {
+  font-size: 19px !important;
+  font-weight: 800 !important;
+  color: #242582 !important;
+  line-height: 1 !important;
+  padding: 2px 0 0 !important;
+}
+
+/* 2. Month display & selects: 46px tall */
+#page-calendar .calendar-month-display {
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: center !important;
+  position: relative !important;
+}
+
+#page-calendar .calendar-month-picker {
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  height: 46px !important;
+}
+
+#page-calendar .calendar-select-wrap {
+  position: relative !important;
+}
+
+#page-calendar .calendar-select-wrap select {
+  height: 46px !important;
+  box-sizing: border-box !important;
+  font-size: 20px !important;
+  font-weight: 800 !important;
+  color: #242582 !important;
+  padding: 0 38px 0 14px !important;
+  background: #ffffff !important;
+  border: 2px solid #d5d8ea !important;
+  border-radius: 9px !important;
+  line-height: 42px !important;
+  cursor: pointer !important;
+  transition: all 0.15s ease !important;
+}
+
+#page-calendar .calendar-select-wrap select:hover {
+  border-color: #a9acd6 !important;
+  background: #f8f8ff !important;
+}
+
+#page-calendar .calendar-select-wrap select:focus-visible {
+  outline: 3px solid #ff922b !important;
+  outline-offset: 2px !important;
+}
+
+#page-calendar .calendar-select-wrap::after {
+  content: "" !important;
+  width: 8px !important;
+  height: 8px !important;
+  right: 14px !important;
+  top: 50% !important;
+  margin-top: -6px !important;
+  border-right: 2.5px solid #242582 !important;
+  border-bottom: 2.5px solid #242582 !important;
+  transform: rotate(45deg) !important;
+  pointer-events: none !important;
+}
+
+/* Date range caption: positioned below the selects so it never pushes the row */
+#page-calendar .calendar-month-caption {
+  position: absolute !important;
+  top: calc(100% + 4px) !important;
+  left: 2px !important;
+  margin: 0 !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  color: #64708c !important;
+  white-space: nowrap !important;
+}
+
+/* 3. Month nav arrows: 46px tall */
+#page-calendar .calendar-month-nav {
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  height: 46px !important;
+}
+
+#page-calendar .calendar-month-arrow {
+  width: 46px !important;
+  height: 46px !important;
+  box-sizing: border-box !important;
+  border-radius: 50% !important;
+  border: 2px solid #d5d8ea !important;
+  background: #eceefa !important;
+  color: #242582 !important;
+  font-size: 26px !important;
+  font-weight: 700 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  line-height: 1 !important;
+  padding: 0 !important;
+  cursor: pointer !important;
+  transition: all 0.15s ease !important;
+}
+
+#page-calendar .calendar-month-arrow:hover {
+  background: #dfe2f6 !important;
+  border-color: #a9acd6 !important;
+}
+
+#page-calendar .calendar-month-arrow:focus-visible {
+  outline: 3px solid #ff922b !important;
+  outline-offset: 2px !important;
+}
+
+/* 4. Refresh button: 46px tall */
+#page-calendar .calendar-toolbar-actions {
+  display: flex !important;
+  align-items: center !important;
+  gap: 10px !important;
+  height: 46px !important;
+}
+
+#page-calendar #calendar-refresh {
+  height: 46px !important;
+  box-sizing: border-box !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  font-size: 13.5px !important;
+  font-weight: 700 !important;
+  padding: 0 18px !important;
+  border-radius: 9px !important;
+  border: 2px solid #d5d8ea !important;
+  background: #ffffff !important;
+  color: #242582 !important;
+  cursor: pointer !important;
+  transition: all 0.15s ease !important;
+}
+
+#page-calendar #calendar-refresh:hover {
+  background: #f3f4ff !important;
+  border-color: #a9acd6 !important;
+}
+
+#page-calendar #calendar-load-status {
+  font-size: 12px !important;
+  color: #64708c !important;
+  white-space: nowrap !important;
+}
+
+@media (max-width: 600px) {
+  #page-calendar .calendar-toolbar {
+    padding: 12px 14px 28px !important;
+  }
+  #page-calendar .calendar-month-heading {
+    flex-wrap: wrap !important;
+  }
+  #page-calendar .calendar-select-wrap select {
+    font-size: 17px !important;
+    padding: 0 32px 0 10px !important;
+  }
+  #page-calendar .calendar-month-arrow {
+    width: 42px !important;
+    height: 42px !important;
+  }
+  #page-calendar .calendar-mini-date {
+    width: 46px !important;
+    height: 42px !important;
+  }
+}
+
+/* ===== Notes timeline panel (slides in from the right) ===== */
+#page-calendar .calendar-layout{display:flex;align-items:flex-start;gap:0}
+#page-calendar .calendar-layout>#calendar-swipe-area{flex:1 1 auto;min-width:0}
+.calendar-header-buttons{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#calendar-browse-toggle{display:inline-flex;align-items:center;gap:8px;height:44px;padding:0 18px;font:inherit;font-size:15px;font-weight:700;background:#fff;color:#242582;border:2px solid #d5d8ea;border-radius:10px;cursor:pointer;transition:background .2s,border-color .2s}
+#calendar-browse-toggle:hover{background:#f3f4ff;border-color:#a9acd6}
+#calendar-browse-toggle[aria-expanded="true"]{background:#242582;color:#fff;border-color:#242582}
+#calendar-browse-toggle:focus-visible{outline:3px solid #ff922b;outline-offset:2px}
+
+.calendar-tl{flex:0 0 auto;width:0;margin-left:0;overflow:hidden;position:sticky;top:16px;transition:width .4s cubic-bezier(.4,0,.2,1),margin .4s cubic-bezier(.4,0,.2,1)}
+.calendar-tl.open{width:360px;margin-left:16px}
+.calendar-tl-inner{width:360px;box-sizing:border-box;display:flex;flex-direction:column;max-height:calc(100vh - 110px);border-radius:16px;color:#1f2937;background:#fff;border:1px solid #e2e8f0;box-shadow:0 8px 28px rgba(26,35,126,0.08)}
+.calendar-tl-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:18px 18px 12px;border-bottom:1px solid #f1f5f9}
+.calendar-tl-head h3{margin:0;font-size:18px;font-weight:800;letter-spacing:-.2px;color:#1a237e}
+.calendar-tl-head p{margin:3px 0 0;font-size:12.5px;color:#64748b}
+.calendar-tl-close{border:1px solid #e2e8f0;border-radius:8px;padding:5px 10px;font:inherit;font-size:16px;color:#1a237e;background:#f8fafc;cursor:pointer}
+.calendar-tl-close:hover{background:#eef2ff}
+.calendar-tl-list{overflow:auto;padding:12px 14px 18px;display:flex;flex-direction:column;gap:10px}
+.calendar-tl-list::-webkit-scrollbar{width:7px}.calendar-tl-list::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:8px}
+
+.calendar-tl-year{border-radius:12px;background:#f8fafc;border:1px solid #e2e8f0;overflow:hidden}
+.calendar-tl-year-head{display:flex;align-items:center;gap:10px;width:100%;padding:11px 14px;font:inherit;color:#1a237e;background:transparent;border:0;cursor:pointer;text-align:left}
+.calendar-tl-year-head:hover{background:#f1f5f9}
+.calendar-tl-year-head:focus-visible,.calendar-tl-month:focus-visible{outline:2px solid #f0902e;outline-offset:-2px}
+.calendar-tl-year-name{font-size:17px;font-weight:800;flex:1;letter-spacing:-.3px;color:#1a237e}
+.calendar-tl-year-total{font-size:11.5px;font-weight:700;background:#fff3e0;color:#b45309;border:1px solid #fcd34d;border-radius:999px;padding:2px 9px}
+.calendar-tl-chevron{width:8px;height:8px;border-right:2px solid #1a237e;border-bottom:2px solid #1a237e;transform:rotate(-45deg);transition:transform .3s;margin:0 4px}
+.calendar-tl-year.open .calendar-tl-chevron{transform:rotate(45deg)}
+
+.calendar-tl-year-body{display:grid;grid-template-rows:0fr;transition:grid-template-rows .4s cubic-bezier(.4,0,.2,1)}
+.calendar-tl-year.open .calendar-tl-year-body{grid-template-rows:1fr}
+.calendar-tl-year-wrap{overflow:hidden;min-height:0}
+.calendar-tl-grid{display:flex;flex-direction:column;gap:8px;padding:4px 10px 12px}
+
+.calendar-tl-month-card{background:#fff;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden}
+.calendar-tl-month{position:relative;display:flex;align-items:center;justify-content:space-between;width:100%;font:inherit;text-align:left;color:#1a237e;padding:9px 11px;border:0;background:#fff;cursor:pointer;transition:background .15s}
+.calendar-tl-month:hover{background:#f8fafc}
+.calendar-tl-month-name{font-size:13.5px;font-weight:700;color:#1a237e}
+.calendar-tl-month-pill{font-size:11px;font-weight:600;color:#64748b;background:#f1f5f9;border-radius:999px;padding:2px 8px}
+.calendar-tl-month.current{background:#eef2ff}
+.calendar-tl-month.current .calendar-tl-month-pill{background:#1a237e;color:#fff}
+.calendar-tl-note-list{border-top:1px solid #f1f5f9;padding:6px 8px;display:flex;flex-direction:column;gap:4px}
+.calendar-tl-note-item{display:flex;align-items:flex-start;gap:8px;width:100%;text-align:left;border:0;background:transparent;padding:5px 6px;border-radius:7px;font:inherit;cursor:pointer;color:#334155}
+.calendar-tl-note-item:hover{background:#f1f5f9}
+.calendar-tl-note-date{flex-shrink:0;font-size:11px;font-weight:700;color:#d97706;background:#fff7ed;border:1px solid #fed7aa;border-radius:6px;padding:1px 6px;min-width:46px;text-align:center}
+.calendar-tl-note-text{font-size:12px;line-height:1.35;color:#1e293b;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.calendar-tl-note-item.done .calendar-tl-note-text{text-decoration:line-through;color:#94a3b8}
+.calendar-tl-msg{padding:20px 14px;text-align:center;font-size:13px;line-height:1.5;color:#64748b;border:1px dashed #cbd5e1;border-radius:12px;background:#f8fafc}
+.calendar-tl-retry{margin-top:10px;font:inherit;font-weight:700;padding:7px 14px;border-radius:8px;border:0;background:#1a237e;color:#fff;cursor:pointer}
+
+@keyframes calendarTlIn{from{opacity:0;transform:translateY(14px) scale(.94)}to{opacity:1;transform:none}}
+@keyframes calendarTlBar{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+
+/* Tablet / phone: slide over the screen instead of squeezing the calendar */
+@media(max-width:1100px){
+  .calendar-tl,.calendar-tl.open{position:fixed;top:0;bottom:0;right:0;width:min(380px,92vw);margin:0;z-index:900;transition:transform .35s cubic-bezier(.4,0,.2,1)}
+  .calendar-tl{transform:translateX(110%)}
+  .calendar-tl.open{transform:none}
+  .calendar-tl-inner{width:100%;height:100%;max-height:none;border-radius:0}
+}
+@media(prefers-reduced-motion:reduce){
+  .calendar-tl,.calendar-tl-year-body,.calendar-tl-chevron{transition:none}
+  .calendar-tl-year.open .calendar-tl-month{animation:none;opacity:1}
+  .calendar-tl-bar i{animation:none}
+
+  .calendar-reminder-inputs{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+  .calendar-reminder-inputs input{width:auto;min-width:0}
+  .calendar-time-field{flex-wrap:wrap}
+}
+
+</style>
+<div class="page" id="page-calendar">
+  <div id="calendar-toast" class="calendar-toast" role="status" aria-live="polite" hidden></div>
+  <div class="page-header"><div><h1>Calendar</h1><p>Your daily notes, follow-ups, and appointments</p></div>
+    <div class="calendar-header-buttons">
+      <button type="button" class="btn" id="calendar-browse-toggle" aria-expanded="false" aria-controls="calendar-tl" onclick="calendarToggleSidePanel()"><span aria-hidden="true">🗓</span> Browse months</button>
+      <button class="btn btn-gold" id="calendar-header-add" onclick="calendarNewNote()" disabled>+ Add Note</button>
+    </div>
+</div>
+  <div class="calendar-layout">
+    <section class="calendar-card" id="calendar-swipe-area" aria-label="Monthly calendar">
+      <div class="calendar-toolbar">
+        <div class="calendar-month-heading">
+          <div class="calendar-mini-date" aria-hidden="true">
+            <span id="calendar-month-short">OCT</span>
+            <strong id="calendar-month-day">1</strong>
+          </div>
+          <div class="calendar-month-display">
+            <div class="calendar-month-picker">
+              <label class="calendar-select-wrap">
+                <select id="calendar-month-select" aria-label="Select month" onchange="calendarSelectMonthYear()"></select>
+              </label>
+              <label class="calendar-select-wrap">
+                <select id="calendar-year-select" aria-label="Select year" onchange="calendarSelectMonthYear()"></select>
+              </label>
+            </div>
+            <p class="calendar-month-caption" id="calendar-month-range"></p>
+          </div>
+          <div class="calendar-month-nav" aria-label="Month navigation">
+            <button type="button" class="calendar-month-arrow" id="calendar-prev" onclick="moveCalendarMonth(-1)" aria-label="Previous month">‹</button>
+            <button type="button" class="calendar-month-arrow" id="calendar-next" onclick="moveCalendarMonth(1)" aria-label="Next month">›</button>
+          </div>
+        </div>
+        <div class="calendar-toolbar-actions">
+          <div id="calendar-load-status" class="calendar-status" role="status" aria-live="polite"></div>
+          <button class="btn btn-outline" id="calendar-refresh" onclick="calendarRefresh()" aria-label="Refresh calendar notes">Refresh</button>
+        </div>
+      </div>
+      <div class="calendar-week">
+        <span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span>
+        <span>Thu</span><span>Fri</span><span>Sat</span>
+      </div>
+      <div class="calendar-grid" id="calendar-grid"></div>
+      <div class="calendar-footer"><div class="calendar-legend" aria-label="Calendar entry colors"><span class="calendar-legend-item tone-1"><span class="calendar-note-dot legend-activity"></span> Lead activity</span><span class="calendar-legend-item tone-2"><span class="calendar-note-dot legend-note"></span> Note</span><span class="calendar-legend-item tone-3"><span class="calendar-note-dot legend-timed"></span> Note with time</span></div><span><strong id="calendar-note-count">0</strong> entries this month</span></div>
+    </section>
+    <aside class="calendar-tl" id="calendar-tl" inert aria-label="Months with notes">
+      <div class="calendar-tl-inner">
+        <div class="calendar-tl-head">
+          <div><h3>Notes timeline</h3><p>Months that have entries</p></div>
+          <button type="button" class="calendar-tl-close" onclick="calendarToggleSidePanel(false)" aria-label="Close timeline">✕</button>
+        </div>
+        <div class="calendar-tl-list" id="calendar-tl-list"></div>
+      </div>
+    </aside>
+    <dialog class="calendar-card calendar-editor" id="calendar-editor" aria-labelledby="calendar-selected-date">
+      <div id="calendar-dialog-toast" class="calendar-toast" role="status" aria-live="polite" hidden></div>
+      <div class="calendar-editor-top"><span class="calendar-eyebrow">DAILY NOTES</span><button class="calendar-close" onclick="calendarCloseEditor()" aria-label="Close notes">✕</button></div>
+      <div class="calendar-editor-heading"><div class="calendar-date-tile" id="calendar-date-number" aria-hidden="true">—</div><div><h2 id="calendar-selected-date"></h2><p class="calendar-editor-sub">One day. Your next opportunity.</p></div></div>
+      <div class="calendar-list-header"><span id="calendar-day-count">Notes</span><button class="calendar-new" id="calendar-new" aria-controls="calendar-compose" aria-expanded="false" onclick="calendarNewNote()" disabled>+ Add note</button></div>
+      <div class="calendar-note-list" id="calendar-note-list"></div>
+      <div class="calendar-compose" id="calendar-compose" hidden>
+      <label class="calendar-note-label" id="calendar-compose-label" for="calendar-note">New note</label>
+      <textarea class="calendar-note-input" id="calendar-note" maxlength="5000" placeholder="Write a follow-up, appointment, or reminder…" disabled></textarea>
+      <div class="calendar-time-field"><span>Reminder <small>(optional)</small></span><div class="calendar-reminder-inputs"><input type="date" id="calendar-note-date" aria-label="Reminder date" disabled><input type="time" id="calendar-note-time" aria-label="Reminder time" disabled></div></div>
+      <div class="calendar-editor-hint"><span>A scheduled time sends an email reminder to your account.</span><span id="calendar-character-count">0 / 5,000</span></div>
+      <div class="calendar-actions"><button class="btn btn-primary" id="calendar-save" onclick="saveCalendarNote(false)" disabled>Save note</button><button class="btn btn-outline" id="calendar-clear" onclick="calendarClearInputs()" disabled>Clear</button><button class="btn btn-outline" id="calendar-cancel" onclick="calendarCancelEdit()" disabled hidden>Cancel</button><button class="btn btn-outline" id="calendar-delete" onclick="saveCalendarNote(true)" disabled hidden>Delete</button></div>
+      <div class="calendar-status" id="calendar-status" role="status" aria-live="polite"></div>
+      </div>
+    </dialog>
+  </div>
+</div>
+
+<script>
+var CALENDAR = { month: null, selected: '', notes: {}, busy: false, ready: false, editing: '', original: '' };
+var CALENDAR_MONTH_CACHE = {};
+var calendarToastTimer;
+function calendarToast(message, error) {
+  clearTimeout(calendarToastTimer);
+  ['calendar-toast','calendar-dialog-toast'].forEach(function(id) { document.getElementById(id).hidden = true; });
+  var toast = document.getElementById(document.getElementById('calendar-editor').open ? 'calendar-dialog-toast' : 'calendar-toast');
+  toast.textContent = message; toast.className = 'calendar-toast' + (error ? ' error' : ''); toast.hidden = false;
+  calendarToastTimer = setTimeout(function() { toast.hidden = true; },4000);
+}
+function calendarNoteSpinner(remove, active) {
+  var button = document.getElementById(remove ? 'calendar-delete' : 'calendar-save');
+  button.textContent = remove ? 'Delete' : (CALENDAR.editing ? 'Save changes' : 'Save note');
+  button.setAttribute('aria-busy', String(active));
+  if (active) {
+    var label = button.textContent;
+    button.textContent = '';
+    var spinner = document.createElement('span'); spinner.className = 'calendar-spinner'; spinner.setAttribute('aria-hidden','true');
+    button.appendChild(spinner);
+    var caption = document.createElement('span'); caption.className = 'calendar-loading-label'; caption.textContent = label; button.appendChild(caption);
+    button.setAttribute('aria-label', label);
+  }
+}
+function invalidateCalendarActivities() {
+  CALENDAR_MONTH_CACHE = {};
+  CALENDAR.ready = false;
+}
+function calendarKey(date) {
+  return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
+}
+function calendarEntryTone(note) {
+  return note && note.activity ? 'tone-1' : note && String(note.time || '').trim() ? 'tone-3' : 'tone-2';
+}
+function calendarShowCompose(show) {
+  document.getElementById('calendar-compose').hidden = !show;
+  document.querySelectorAll('.calendar-empty-add').forEach(function(button){button.hidden=show;});
+  document.getElementById('calendar-new').setAttribute('aria-expanded',String(show));
+}
+function resetCalendarState() {
+  clearTimeout(calendarToastTimer);
+  ['calendar-toast','calendar-dialog-toast'].forEach(function(id) { document.getElementById(id).hidden = true; });
+  CALENDAR_MONTH_CACHE = {};
+  calendarShowCompose(false);
+  document.getElementById('calendar-editor').close();
+  CALENDAR = { month: null, selected: '', notes: {}, busy: false, ready: false, editing: '', original: '' };
+  document.getElementById('calendar-note').value = '';
+  document.getElementById('calendar-grid').textContent = '';
+  calendarSetBusy(true);
+}
+function calendarSetBusy(busy) {
+  CALENDAR.busy = busy;
+  ['calendar-prev', 'calendar-next', 'calendar-refresh',
+  'calendar-month-select', 'calendar-year-select'].forEach(function(id) {
+    document.getElementById(id).disabled = busy;
+  });
+    ['calendar-note','calendar-note-time','calendar-save','calendar-new','calendar-header-add','calendar-clear','calendar-cancel'].forEach(function(id) { document.getElementById(id).disabled = busy || !CALENDAR.ready; });
+  document.getElementById('calendar-note-date').disabled = busy || !CALENDAR.ready || !!CALENDAR.editing;
+  document.getElementById('calendar-delete').disabled = busy || !CALENDAR.ready || !CALENDAR.editing;
+  document.querySelectorAll('.calendar-empty-add').forEach(function(el){el.disabled=busy||!CALENDAR.ready;});
+  document.querySelectorAll('.calendar-note-edit').forEach(function(el) { el.disabled = busy || !CALENDAR.ready; });
+  document.querySelectorAll('.calendar-day').forEach(function(el) { el.disabled = busy; });
+}
+function calendarCanLeave() {
+  return !calendarHasDraft() || confirm('Discard your unsaved calendar note?');
+}
+function calendarHasDraft() {
+  return CALENDAR.ready && (document.getElementById('calendar-note').value !== CALENDAR.original || document.getElementById('calendar-note-time').value !== (CALENDAR.originalTime || ''));
+}
+
+// Kinukuha ang pending date mula sa notification at nililinis agad ang variable.
+function calendarTakePendingDate() {
+  var raw = window.CRM_PENDING_CALENDAR_DATE;
+  window.CRM_PENDING_CALENDAR_DATE = '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(raw || ''))) return null;
+  var parts = String(raw).split('-');
+  return new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+}
+
+// Bubukas ang Daily Notes ng pinili lang kapag galing sa notification.
+function calendarOpenPendingDay() {
+  if (!CALENDAR.openOnLoad || !CALENDAR.ready) return;
+  CALENDAR.openOnLoad = false;
+  calendarOpenEditor();
+}
+
+function loadCalendarPage() {
+  if (
+    !CURRENT_USER ||
+    ['agent', 'admin'].indexOf(
+      String((CURRENT_USER && CURRENT_USER.role) || '').toLowerCase()
+    ) === -1
+  ) {
+    document.getElementById('calendar-status').textContent =
+      'Calendar is available to agents and admins.';
+    return;
+  }
+
+  // Galing sa notification "View Calendar": pupunta sa petsa ng reminder.
+  var pending = calendarTakePendingDate();
+
+  // Kung naka-load na at walang pending date, wala nang kailangan i-reload.
+  if (CALENDAR.ready && !pending) return;
+
+  if (pending) {
+    CALENDAR.month = new Date(pending.getFullYear(), pending.getMonth(), 1);
+    CALENDAR.selected = calendarKey(pending);
+    CALENDAR.openOnLoad = true;
+  } else {
+    var today = new Date();
+    CALENDAR.month = new Date(
+      today.getFullYear(), today.getMonth(), 1
+    );
+    CALENDAR.selected = calendarKey(today);
+  }
+  fetchCalendarMonth();
+}
+function calendarRefresh() {
+  if (CALENDAR.busy || !calendarCanLeave()) return;
+  fetchCalendarMonth(true);
+}
+function fetchCalendarMonth(force) {
+  var ticket = beginLoad('calendar');
+  var monthKey = calendarKey(CALENDAR.month).slice(0,7);
+  var cached = CALENDAR_MONTH_CACHE[monthKey];
+if (!force && CURRENT_USER.calendarToken && cached && cached.token === CURRENT_USER.calendarToken && Date.now() - cached.at < 60000) {
+    CALENDAR.notes = cached.notes; CALENDAR.ready = true;
+    calendarSetBusy(false); renderCalendar(); calendarShowNote();
+    calendarOpenPendingDay();
+    document.getElementById('calendar-load-status').textContent = '';
+    return;
+  }
+  CALENDAR.notes = {}; CALENDAR.ready = false;
+  CALENDAR.editing = ''; CALENDAR.original = '';
+  document.getElementById('calendar-note-list').textContent = '';
+  calendarSetBusy(true); renderCalendar();
+  document.getElementById('calendar-note').value = '';
+  document.getElementById('calendar-status').textContent = 'Loading notes…';
+  document.getElementById('calendar-load-status').textContent = '';
+  function failed(message) {
+    if (isStale(ticket)) return;
+    calendarSetBusy(false);
+    renderCalendar();
+    document.getElementById('calendar-status').textContent = message;
+    document.getElementById('calendar-load-status').textContent = message;
+  }
+  if (!CURRENT_USER.calendarToken) {
+    failed('Please sign out and sign in again to enable your calendar notes.');
+    return;
+  }
+  google.script.run.withSuccessHandler(function(res) {
+    if (isStale(ticket)) return;
+    if (!res || !res.ok) {
+      failed(res && res.error || 'Unable to load notes.');
+      return;
+    }
+
+    // Show personal calendar notes first so the calendar becomes usable quickly.
+    CALENDAR.notes = res.notes || {};
+    CALENDAR.ready = true;
+    calendarSetBusy(false);
+    renderCalendar();
+    calendarShowNote();
+    calendarOpenPendingDay();
+    document.getElementById('calendar-status').textContent = '';
+    document.getElementById('calendar-load-status').textContent =
+      'Loading lead activities…';
+
+    // Load lead activities separately and merge them into the month.
+    google.script.run
+      .withSuccessHandler(function(activityRes) {
+        if (isStale(ticket)) return;
+        if (!activityRes || !activityRes.ok) {
+          document.getElementById('calendar-load-status').textContent =
+            activityRes && activityRes.error
+              ? activityRes.error
+              : 'Calendar notes loaded, but lead activities could not be loaded.';
+          return;
+        }
+
+        var activityNotes = activityRes.notes || {};
+        Object.keys(activityNotes).forEach(function(date) {
+          CALENDAR.notes[date] = (CALENDAR.notes[date] || [])
+            .concat(activityNotes[date]);
+          CALENDAR.notes[date].sort(function(a, b) {
+            return (b.updatedAt || 0) - (a.updatedAt || 0);
+          });
+        });
+
+        CALENDAR_MONTH_CACHE[monthKey] = {
+          notes: CALENDAR.notes,
+          at: Date.now(),
+          token: CURRENT_USER.calendarToken
+        };
+
+        renderCalendar();
+        calendarRenderNotes();
+        document.getElementById('calendar-load-status').textContent = '';
+      })
+      .withFailureHandler(function(err) {
+        if (isStale(ticket)) return;
+        document.getElementById('calendar-load-status').textContent =
+          (err && err.message) ||
+          'Calendar notes loaded, but lead activities could not be loaded.';
+      })
+      .getAgentCalendarActivities(CURRENT_USER.calendarToken, monthKey);
+  }).withFailureHandler(function(err) {
+    failed(err.message || 'Unable to load notes.');
+  }).getAgentCalendarNotes(CURRENT_USER.calendarToken, monthKey);
+}
+var CALENDAR_MIN_YEAR = 2020;
+var CALENDAR_YEARS_AHEAD = 2; // how many years after the current year to show
+function calendarMaxYear() {
+  return new Date().getFullYear() + CALENDAR_YEARS_AHEAD;
+}
+function calendarEnsureMonthYearOptions() {
+  var months = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December'
+  ];
+
+  var monthSelect = document.getElementById('calendar-month-select');
+  var yearSelect = document.getElementById('calendar-year-select');
+
+  if (!monthSelect.options.length) {
+    months.forEach(function(name, index) {
+      var option = document.createElement('option');
+      option.value = String(index);
+      option.textContent = name;
+      monthSelect.appendChild(option);
+    });
+  }
+
+  // Years: 2020 up to current year + CALENDAR_YEARS_AHEAD (rebuilt if the year rolls over)
+  var maxYear = calendarMaxYear();
+  var expected = maxYear - CALENDAR_MIN_YEAR + 1;
+  if (yearSelect.options.length !== expected) {
+    yearSelect.textContent = '';
+    for (var year = CALENDAR_MIN_YEAR; year <= maxYear; year++) {
+      var option = document.createElement('option');
+      option.value = String(year);
+      option.textContent = String(year);
+      yearSelect.appendChild(option);
+    }
+  }
+}
+function calendarSelectMonthYear() {
+  if (!CALENDAR.month) return;
+
+  if (CALENDAR.busy || !calendarCanLeave()) {
+    renderCalendar();
+    return;
+  }
+
+  var month = Number(document.getElementById('calendar-month-select').value);
+  var year = Number(document.getElementById('calendar-year-select').value);
+
+  if (isNaN(month) || isNaN(year)) return;
+
+  CALENDAR.month = new Date(year, month, 1);
+  CALENDAR.selected = calendarKey(CALENDAR.month);
+  fetchCalendarMonth();
+}
+function renderCalendar() {
+  var month = CALENDAR.month;
+  if (!month) return;
+  document.getElementById('calendar-note-count').textContent = CALENDAR.ready ? Object.keys(CALENDAR.notes).reduce(function(total,key) { return total + CALENDAR.notes[key].length; },0) : '—';
+  document.getElementById('calendar-date-number').textContent = Number(CALENDAR.selected.slice(-2));
+  calendarEnsureMonthYearOptions();
+  document.getElementById('calendar-month-select').value =
+    String(month.getMonth());
+  document.getElementById('calendar-year-select').value =
+    String(month.getFullYear());
+  document.getElementById('calendar-month-short').textContent = month.toLocaleDateString('en-US',{month:'short'}).toUpperCase();
+  var today = new Date();
+  document.getElementById('calendar-month-day').textContent = calendarKey(today).slice(0,7) === calendarKey(month).slice(0,7) ? today.getDate() : 1;
+  var end = new Date(month.getFullYear(),month.getMonth()+1,0);
+  document.getElementById('calendar-month-range').textContent = month.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}) + ' – ' + end.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'});
+  var grid = document.getElementById('calendar-grid'); grid.textContent = '';
+  grid.setAttribute('aria-busy', String(CALENDAR.busy && !CALENDAR.ready));
+  var offset = month.getDay();
+  for (var blank = 0; blank < offset; blank++) {
+    var previous = document.createElement('span'); previous.className = 'calendar-outside'; previous.textContent = new Date(month.getFullYear(),month.getMonth(),blank-offset+1).getDate(); grid.appendChild(previous);
+  }
+  var count = new Date(month.getFullYear(), month.getMonth()+1, 0).getDate();
+  for (var day = 1; day <= count; day++) {
+    var key = calendarKey(new Date(month.getFullYear(),month.getMonth(),day));
+    var button = document.createElement('button'); button.type = 'button';
+    var top = document.createElement('span'); top.className = 'calendar-day-top';
+    var number = document.createElement('span'); number.textContent = day; top.appendChild(number);
+    var dayNotes = CALENDAR.notes[key] || [];
+    if (dayNotes.length) {
+      var dot = document.createElement('span'); dot.className = 'calendar-note-badge'; dot.textContent = dayNotes.length; top.appendChild(dot);
+    }
+    button.appendChild(top);
+    if (CALENDAR.busy && !CALENDAR.ready) {
+      for (var placeholder = 0; placeholder < 2; placeholder++) {
+        var skeleton = document.createElement('span');
+        skeleton.className = 'calendar-skeleton' + (placeholder ? ' short' : '');
+        skeleton.setAttribute('aria-hidden','true'); button.appendChild(skeleton);
+      }
+    }
+    if (dayNotes.length) {
+      dayNotes.slice(0,3).forEach(function(note) {
+        var preview = document.createElement('span');
+        preview.className = 'calendar-event-chip ' + calendarEntryTone(note);
+        var title=document.createElement('span'); title.className='calendar-chip-title'; title.textContent=note.activity ? note.type + ' · ' + note.leadName : note.text.replace(/\s+/g,' '); preview.appendChild(title);
+        preview.title = (note.activity ? note.leadName + ' · ' + note.type + '\n' : '') + note.text;
+        if(note.time) { var timeLabel=document.createElement('span'); timeLabel.className='calendar-chip-time'; timeLabel.textContent=calendarDisplayTime(note.time); preview.appendChild(timeLabel); }
+        button.appendChild(preview);
+      });
+      if (dayNotes.length>3) { var more = document.createElement('span'); more.className = 'calendar-more'; more.textContent = '+' + (dayNotes.length-3) + ' more'; button.appendChild(more); }
+    }
+    button.className = 'calendar-day' + (key === calendarKey(new Date()) ? ' today' : '') + (key === CALENDAR.selected ? ' selected' : '') + (dayNotes.length ? ' has-note' : '');
+    button.dataset.date = key; button.disabled = CALENDAR.busy;
+    button.setAttribute('aria-label', key + ', ' + dayNotes.length + ' notes');
+    button.setAttribute('aria-pressed', String(key === CALENDAR.selected));
+    button.onclick = function() { if (!calendarCanLeave()) return; CALENDAR.selected = this.dataset.date; renderCalendar(); calendarShowNote(); calendarOpenEditor(); };
+    grid.appendChild(button);
+  }
+  var trailing = (7-(offset+count)%7)%7;
+  for(var next=1;next<=trailing;next++) { var filler=document.createElement('span'); filler.className='calendar-outside'; filler.textContent=next; grid.appendChild(filler); }
+  var selectedDate = new Date(CALENDAR.selected + 'T12:00:00');
+  document.getElementById('calendar-selected-date').textContent = selectedDate.toLocaleDateString('en-US',{weekday:'long'}) + '\n' + selectedDate.toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'});
+
+  calendarSideHighlight();
+}
+function calendarShowNote() {
+  calendarShowCompose(false);
+  CALENDAR.originalTime = '';
+  document.getElementById('calendar-note-time').value = '';
+  document.getElementById('calendar-note-time').disabled = CALENDAR.busy || !CALENDAR.ready;
+  document.getElementById('calendar-note-date').value = CALENDAR.selected;
+  CALENDAR.editing = ''; CALENDAR.original = '';
+  document.getElementById('calendar-note').value = '';
+  document.getElementById('calendar-compose-label').textContent = 'New note';
+  document.getElementById('calendar-save').textContent = 'Save note';
+  document.getElementById('calendar-delete').hidden = true;
+  document.getElementById('calendar-cancel').hidden = true;
+  calendarRenderNotes();
+  calendarUpdateCharacterCount();
+  calendarSetBusy(CALENDAR.busy);
+  if (CALENDAR.ready) document.getElementById('calendar-status').textContent = '';
+}
+function calendarDailyQuote(date) {
+  var quotes=[
+    'Every great home search begins with a good conversation.',
+    'A thoughtful follow-up can open the door to a new home.',
+    'Help people picture the life they could build, not just the rooms they could buy.',
+    'Trust is the strongest foundation in real estate.',
+    'Listen first. The right property starts with understanding the person.',
+    'Small steps today can bring someone closer to their own front door.',
+    'Behind every property inquiry is a person planning their future.',
+    'Know your community. Care for your clients. Keep showing up.',
+    'A home is more than an address; it is where a new chapter begins.',
+    'The best connections grow through patience, honesty, and follow-through.',
+    'Make every viewing an opportunity to understand what matters most.',
+    'Your next conversation could be the start of someone’s homeownership journey.',
+    'Good service lasts longer than the closing day.',
+    'Build relationships with the same care you would choose a home.'
+  ];
+  var day=Math.floor(Date.parse(date+'T00:00:00Z')/86400000);
+  return quotes[((isNaN(day)?0:day)%quotes.length+quotes.length)%quotes.length];
+}
+function calendarMarkNoteDone(noteId, button) {
+  if (!CURRENT_USER || !CURRENT_USER.calendarToken || !noteId || (button && button.disabled)) return;
+  if (button) button.disabled = true;
+
+  google.script.run.withSuccessHandler(function(res) {
+    if (!res || !res.ok) {
+      if (button) button.disabled = false;
+      calendarToast((res && res.error) || 'Unable to mark this note as done.', true);
+      return;
+    }
+
+    Object.keys(CALENDAR.notes).forEach(function(date) {
+      (CALENDAR.notes[date] || []).forEach(function(note) {
+        if (!note.activity && String(note.id) === String(noteId)) {
+          note.doneAt = Number(res.doneAt) || Date.now();
+        }
+      });
+    });
+    var monthKey = CALENDAR.month ? calendarKey(CALENDAR.month).slice(0, 7) : '';
+    if (monthKey) {
+      CALENDAR_MONTH_CACHE[monthKey] = {
+        notes: CALENDAR.notes,
+        at: Date.now(),
+        token: CURRENT_USER.calendarToken
+      };
+    }
+
+    renderCalendar();
+    calendarRenderNotes();
+    calendarToast('Reminder marked as done');
+    if (typeof crmRefreshCalendarReminders_ === 'function') crmRefreshCalendarReminders_(false);
+  }).withFailureHandler(function(err) {
+    if (button) button.disabled = false;
+    calendarToast((err && err.message) || 'Unable to mark this note as done.', true);
+  }).markAgentCalendarNoteDone(CURRENT_USER.calendarToken, noteId);
+}
+
+function calendarRenderNotes() {
+  var list = document.getElementById('calendar-note-list');
+  list.textContent = '';
+  var notes = CALENDAR.notes[CALENDAR.selected] || [];
+  var hasActivities = notes.some(function(note) { return note.activity; });
+  document.getElementById('calendar-new').hidden = CALENDAR.ready && !notes.length;
+  document.getElementById('calendar-day-count').textContent = notes.length +
+    (hasActivities ? (notes.length === 1 ? ' entry' : ' entries') : (notes.length === 1 ? ' note' : ' notes'));
+
+  if (!notes.length) {
+    var empty = document.createElement('div');
+    empty.className = 'calendar-list-empty';
+    if (CALENDAR.ready) {
+      empty.className += ' calendar-quote-empty';
+      var mark = document.createElement('span');
+      mark.className = 'calendar-quote-mark';
+      mark.textContent = '“';
+      mark.setAttribute('aria-hidden', 'true');
+      var quote = document.createElement('blockquote');
+      quote.textContent = calendarDailyQuote(CALENDAR.selected);
+      var hint = document.createElement('p');
+      hint.textContent = 'A fresh day. A new opportunity.';
+      var add = document.createElement('button');
+      add.type = 'button';
+      add.className = 'btn calendar-empty-add';
+      add.textContent = '+ Add Notes';
+      add.disabled = CALENDAR.busy;
+      add.onclick = calendarNewNote;
+      [mark, quote, hint, add].forEach(function(node) { empty.appendChild(node); });
+    } else {
+      empty.textContent = 'Notes will appear here once loaded.';
+    }
+    list.appendChild(empty);
+  }
+
+  notes.forEach(function(note) {
+    var card = document.createElement('div');
+    card.className = 'calendar-note-item ' + calendarEntryTone(note) +
+      (note.id === CALENDAR.editing ? ' editing' : '');
+    var text = document.createElement('p');
+    text.className = 'calendar-note-text';
+    text.textContent = note.text;
+
+    if (note.activity) {
+      var heading = document.createElement('strong');
+      heading.style.display = 'block';
+      heading.textContent = note.leadName + ' · ' + note.type;
+      text.insertBefore(heading, text.firstChild);
+      var author = document.createElement('span');
+      author.className = 'calendar-list-time';
+      author.textContent = 'Lead activity' + (note.author ? ' · ' + note.author : '');
+      text.appendChild(author);
+    }
+
+    if (note.time) {
+      var listTime = document.createElement('span');
+      listTime.className = 'calendar-list-time';
+      listTime.textContent = (note.activity ? 'Activity time · ' : 'Scheduled · ') + calendarDisplayTime(note.time);
+      text.insertBefore(listTime, text.firstChild);
+    }
+
+    if (!note.activity && (note.createdAt || note.updatedAt)) {
+      var added = document.createElement('span');
+      added.className = 'calendar-added-time';
+      var stamp = new Date(note.createdAt || note.updatedAt);
+      added.textContent = (note.createdAt ? 'Added · ' : 'Updated · ') +
+        stamp.toLocaleString('en-US', { timeZone: 'Asia/Manila', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+      added.title = note.createdAt
+        ? 'Original note creation time (Asia/Manila)'
+        : 'Original added time unavailable for this older note; showing last update (Asia/Manila)';
+      text.appendChild(added);
+    }
+
+    card.appendChild(text);
+    if (!note.activity) {
+      var actions = document.createElement('div');
+      actions.className = 'calendar-note-actions';
+      var edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'calendar-note-edit';
+      edit.textContent = 'Edit';
+      edit.disabled = CALENDAR.busy;
+      edit.onclick = function() {
+        if (CALENDAR.busy || !calendarCanLeave()) return;
+        CALENDAR.editing = note.id;
+        CALENDAR.original = note.text;
+        CALENDAR.originalTime = note.time || '';
+        document.getElementById('calendar-note-time').value = note.time || '';
+        document.getElementById('calendar-note-date').value = CALENDAR.selected;
+        document.getElementById('calendar-note').value = note.text;
+        document.getElementById('calendar-compose-label').textContent = 'Edit note';
+        document.getElementById('calendar-save').textContent = 'Save changes';
+        document.getElementById('calendar-delete').hidden = false;
+        document.getElementById('calendar-cancel').hidden = false;
+        calendarShowCompose(true);
+        calendarRenderNotes();
+        calendarSetBusy(false);
+        calendarUpdateCharacterCount();
+        document.getElementById('calendar-note').focus();
+      };
+      actions.appendChild(edit);
+
+      if (note.time) {
+        if (note.doneAt) {
+          var done = document.createElement('span');
+          done.className = 'calendar-note-done-status';
+          done.textContent = 'Done';
+          actions.appendChild(done);
+        } else {
+          var doneButton = document.createElement('button');
+          doneButton.type = 'button';
+          doneButton.className = 'calendar-note-done';
+          doneButton.textContent = 'Mark as done';
+          doneButton.disabled = CALENDAR.busy;
+          doneButton.onclick = function() { calendarMarkNoteDone(note.id, doneButton); };
+          actions.appendChild(doneButton);
+        }
+      }
+      card.appendChild(actions);
+    }
+    list.appendChild(card);
+  });
+}
+function calendarClearInputs() {
+  if (CALENDAR.busy || !CALENDAR.ready) return;
+  document.getElementById('calendar-note').value = '';
+  document.getElementById('calendar-note-time').value = '';
+  CALENDAR.originalTime = CALENDAR.originalTime || '';
+  document.getElementById('calendar-status').textContent = '';
+  calendarUpdateCharacterCount();
+  document.getElementById('calendar-note').focus();
+}
+function calendarCancelEdit() {
+  if (CALENDAR.busy || !CALENDAR.ready || !calendarCanLeave()) return;
+  calendarShowNote();
+  document.getElementById('calendar-new').focus();
+}
+function calendarNewNote() {
+  if (CALENDAR.busy || !CALENDAR.ready || !calendarCanLeave()) return;
+  calendarShowNote(); calendarShowCompose(true); document.getElementById('calendar-cancel').hidden=false; calendarOpenEditor(); document.getElementById('calendar-note').focus();
+}
+function calendarOpenEditor() { var dialog = document.getElementById('calendar-editor'); if (!dialog.open) dialog.showModal(); }
+function calendarCloseEditor() { if (CALENDAR.busy || !calendarCanLeave()) return; calendarShowNote(); document.getElementById('calendar-editor').close(); }
+document.getElementById('calendar-editor').addEventListener('cancel',function(event) { event.preventDefault(); calendarCloseEditor(); });
+function calendarOutside(event) {
+  var dialog = document.getElementById('calendar-editor'), rect = dialog.getBoundingClientRect();
+  return event.target === dialog && (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom);
+}
+var calendarBackdropPressed = false;
+document.getElementById('calendar-editor').addEventListener('pointerdown',function(event) { calendarBackdropPressed = calendarOutside(event); });
+document.getElementById('calendar-editor').addEventListener('click',function(event) { if (calendarBackdropPressed && calendarOutside(event)) calendarCloseEditor(); calendarBackdropPressed = false; });
+
+function calendarUpdateCharacterCount() {
+  document.getElementById('calendar-character-count').textContent = document.getElementById('calendar-note').value.length.toLocaleString('en-US') + ' / 5,000';
+}
+function calendarDisplayTime(time) {
+  var parts=time.split(':'), hour=Number(parts[0]);
+  return (hour%12 || 12) + ':' + parts[1] + (hour<12 ? ' AM' : ' PM');
+}
+document.getElementById('calendar-note').addEventListener('input', calendarUpdateCharacterCount);
+function moveCalendarMonth(step) {
+  if (CALENDAR.busy || !calendarCanLeave()) return;
+  var target = new Date(CALENDAR.month.getFullYear(), CALENDAR.month.getMonth() + step, 1);
+  if (target.getFullYear() < CALENDAR_MIN_YEAR || target.getFullYear() > calendarMaxYear()) return;
+  CALENDAR.month = target;
+  CALENDAR.selected = calendarKey(CALENDAR.month); fetchCalendarMonth();
+}
+function calendarGoToday() {
+  if (CALENDAR.busy || !calendarCanLeave()) return;
+  var today = new Date(); CALENDAR.month = new Date(today.getFullYear(),today.getMonth(),1);
+  CALENDAR.selected = calendarKey(today); fetchCalendarMonth();
+}
+function saveCalendarNote(remove) {
+  if (CALENDAR.busy || !CALENDAR.ready) return;
+  if (remove && (!CALENDAR.editing || !confirm('Delete this note? Other notes on this date will stay.'))) return;
+  var noteId = CALENDAR.editing;
+  var note = remove ? '' : document.getElementById('calendar-note').value.trim();
+  var timeValue = document.getElementById('calendar-note-time').value;
+  var pickedDate = document.getElementById('calendar-note-date').value || CALENDAR.selected;
+  // Existing notes keep their date; new notes use the date picked for the reminder.
+  var date = noteId ? CALENDAR.selected : pickedDate;
+  var originalSelected = CALENDAR.selected;
+
+  if (!remove && !note) { calendarToast('Write a note before saving.', true); return; }
+  if (!remove && timeValue && !/^([01]\d|2[0-3]):[0-5]\d$/.test(timeValue)) { calendarToast('Choose a valid time.', true); return; }
+  if (!remove && !noteId && timeValue && pickedDate < calendarKey(new Date())) {
+    calendarToast('Select today or a future date for the reminder.', true); return;
+  }
+
+  var ticket = beginLoad('calendar'); calendarSetBusy(true);
+  document.getElementById('calendar-status').textContent = '';
+  calendarNoteSpinner(remove, true);
+  function failed(message) { if (isStale(ticket)) return; calendarSetBusy(false); calendarNoteSpinner(remove, false); calendarToast(message, true); }
+  google.script.run.withSuccessHandler(function(res) {
+    if (isStale(ticket)) return;
+    if (!res || !res.ok) { failed(res && res.error || 'Unable to save note.'); return; }
+
+    var sameMonth = date.slice(0, 7) === calendarKey(CALENDAR.month).slice(0, 7);
+    if (!sameMonth) {
+      // Note was saved to another month: switch to that month and reload it from the server.
+      calendarNoteSpinner(remove, false);
+      CALENDAR_MONTH_CACHE = {};
+      CALENDAR.selected = date;
+      CALENDAR.month = new Date(Number(date.slice(0, 4)), Number(date.slice(5, 7)) - 1, 1);
+      calendarSummaryStale();
+      calendarToast(remove ? 'Note Deleted' : (noteId ? 'Note Updated' : 'Note Added'));
+      fetchCalendarMonth(true);
+      return;
+    }
+
+    CALENDAR.selected = date;
+    var notes = CALENDAR.notes[date] || [];
+    notes = notes.filter(function(item) { return item.id !== (res.removedId || (res.note && res.note.id)); });
+    if (res.note) notes.unshift(res.note);
+    if (notes.length) CALENDAR.notes[date] = notes; else delete CALENDAR.notes[date];
+    CALENDAR_MONTH_CACHE[date.slice(0,7)] = {notes: CALENDAR.notes, at: Date.now(), token: CURRENT_USER.calendarToken};
+    calendarNoteSpinner(remove, false);
+    calendarSetBusy(false); renderCalendar(); calendarShowNote();
+    calendarSummaryStale();
+    calendarToast(remove ? 'Note Deleted' : (noteId ? 'Note Updated' : 'Note Added'));
+  }).withFailureHandler(function(err) { failed(err.message || 'Unable to save note.'); })
+    .saveAgentCalendarNote(CURRENT_USER.calendarToken, date, note, noteId, !!remove, remove ? '' : timeValue);
+}
+// Horizontal touch swipes navigate months; vertical gestures keep scrolling.
+var calendarSwipeStart = null;
+var calendarSuppressClickUntil = 0;
+var calendarSwipeGrid = document.getElementById('calendar-swipe-area');
+var calendarWheelDistance = 0;
+var calendarWheelLast = 0;
+var calendarWheelCooldown = 0;
+calendarSwipeGrid.addEventListener('wheel',function(event) {
+  if (CALENDAR.busy || !CALENDAR.month || document.getElementById('calendar-editor').open || event.ctrlKey) return;
+  var dx = event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX;
+  var dy = event.shiftKey ? 0 : event.deltaY;
+  if (!dx || Math.abs(dx) <= Math.abs(dy)*1.5) return;
+  if (event.cancelable) event.preventDefault();
+  var now = Date.now();
+  if (now < calendarWheelCooldown) { calendarWheelCooldown = now + 250; return; }
+  if (now - calendarWheelLast > 200 || dx * calendarWheelDistance < 0) calendarWheelDistance = 0;
+  calendarWheelLast = now;
+  calendarWheelDistance += dx * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? calendarSwipeGrid.clientWidth : 1);
+  if (Math.abs(calendarWheelDistance) < 80) return;
+  var step = calendarWheelDistance > 0 ? 1 : -1;
+  calendarWheelDistance = 0; calendarWheelCooldown = now + 500;
+  moveCalendarMonth(step);
+},{passive:false});
+var calendarMouseStart = null;
+calendarSwipeGrid.addEventListener('pointerdown',function(event) {
+  if (event.pointerType !== 'mouse' || event.button !== 0 || CALENDAR.busy || !CALENDAR.month || document.getElementById('calendar-editor').open) return;
+  calendarMouseStart = {x:event.clientX,y:event.clientY,id:event.pointerId};
+});
+window.addEventListener('pointerup',function(event) {
+  var start = calendarMouseStart; calendarMouseStart = null;
+  if (!start || event.pointerId !== start.id) return;
+  var dx = event.clientX - start.x, dy = event.clientY - start.y;
+  if (Math.abs(dx) < 60 || Math.abs(dx) <= Math.abs(dy)*1.5) return;
+  calendarSuppressClickUntil = Date.now() + 500;
+  moveCalendarMonth(dx < 0 ? 1 : -1);
+});
+window.addEventListener('pointercancel',function() { calendarMouseStart = null; });
+calendarSwipeGrid.addEventListener('touchstart',function(event) {
+  calendarSwipeStart = null;
+  if (event.touches.length !== 1 || CALENDAR.busy || !CALENDAR.month || document.getElementById('calendar-editor').open) return;
+  calendarSwipeStart = {x:event.touches[0].clientX,y:event.touches[0].clientY};
+},{passive:true});
+calendarSwipeGrid.addEventListener('touchmove',function(event) {
+  if (!calendarSwipeStart) return;
+  if (event.touches.length !== 1) { calendarSwipeStart = null; return; }
+  var dx = event.touches[0].clientX - calendarSwipeStart.x;
+  var dy = event.touches[0].clientY - calendarSwipeStart.y;
+  if (Math.abs(dy) > 15 && Math.abs(dy) >= Math.abs(dx)) { calendarSwipeStart = null; return; }
+  if (Math.abs(dx) > 15 && Math.abs(dx) > Math.abs(dy)*1.5 && event.cancelable) event.preventDefault();
+},{passive:false});
+calendarSwipeGrid.addEventListener('touchend',function(event) {
+  var start = calendarSwipeStart; calendarSwipeStart = null;
+  if (!start || event.touches.length || !event.changedTouches.length) return;
+  var dx = event.changedTouches[0].clientX - start.x;
+  var dy = event.changedTouches[0].clientY - start.y;
+  if (Math.abs(dx) < 60 || Math.abs(dx) <= Math.abs(dy)*1.5) return;
+  calendarSuppressClickUntil = Date.now() + 500;
+  moveCalendarMonth(dx < 0 ? 1 : -1);
+},{passive:true});
+calendarSwipeGrid.addEventListener('touchcancel',function() { calendarSwipeStart = null; },{passive:true});
+calendarSwipeGrid.addEventListener('click',function(event) {
+  if (Date.now() < calendarSuppressClickUntil) { event.preventDefault(); event.stopImmediatePropagation(); }
+},true);
+window.addEventListener('keydown',function(event) {
+  var page = document.getElementById('page-calendar');
+  if (!page.classList.contains('active') || CALENDAR.busy || !CALENDAR.month || document.getElementById('calendar-editor').open) return;
+  if (event.defaultPrevented || event.repeat || event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
+  var target = event.target;
+  if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || (target.closest && target.closest('[contenteditable="true"],[role="textbox"]')))) return;
+  var step = event.key === 'ArrowLeft' || event.key === '<' ? -1 : event.key === 'ArrowRight' || event.key === '>' ? 1 : 0;
+  if (!step) return;
+  event.preventDefault();
+  moveCalendarMonth(step);
+});
+window.addEventListener('beforeunload',function(event) {
+  if (calendarHasDraft()) { event.preventDefault(); event.returnValue = ''; }
+});
+
+
+var CALENDAR_SUMMARY = { data: null, at: 0, loading: false, error: '' };
+var CALENDAR_SIDE = { open: false, years: {} };
+var CALENDAR_MONTH_NAMES = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+
+function calendarToggleSidePanel(force) {
+  var open = typeof force === 'boolean' ? force : !CALENDAR_SIDE.open;
+  CALENDAR_SIDE.open = open;
+  var panel = document.getElementById('calendar-tl');
+  panel.classList.toggle('open', open);
+  panel.inert = !open;
+  document.getElementById('calendar-browse-toggle').setAttribute('aria-expanded', String(open));
+  if (open) calendarLoadSummary(false);
+}
+
+function calendarLoadSummary(force) {
+  var S = CALENDAR_SUMMARY;
+  if (!CURRENT_USER || !CURRENT_USER.calendarToken) {
+    S.error = 'Please sign out and sign in again to enable your calendar.';
+    calendarRenderSidePanel(); return;
+  }
+  if (!force && S.data && Date.now() - S.at < 300000) { calendarRenderSidePanel(); return; }
+  if (S.loading) return;
+  S.loading = true; S.error = '';
+  calendarRenderSidePanel();
+  google.script.run.withSuccessHandler(function(res) {
+    S.loading = false;
+    if (!res || !res.ok) { S.error = (res && res.error) || 'Unable to load the timeline.'; }
+    else { S.data = res.months || {}; S.at = Date.now(); S.error = ''; }
+    calendarRenderSidePanel();
+  }).withFailureHandler(function(err) {
+    S.loading = false; S.error = (err && err.message) || 'Unable to load the timeline.';
+    calendarRenderSidePanel();
+  }).getAgentCalendarMonthSummary(CURRENT_USER.calendarToken);
+}
+
+// Call after saving/deleting a note so the counts refresh.
+function calendarSummaryStale() {
+  CALENDAR_SUMMARY.at = 0;
+  if (CALENDAR_SIDE.open) calendarLoadSummary(true);
+}
+
+function calendarJumpToMonth(key) {
+  if (CALENDAR.busy || !calendarCanLeave()) return;
+  var year = Number(key.slice(0, 4)), month = Number(key.slice(5, 7)) - 1;
+  CALENDAR.month = new Date(year, month, 1);
+  CALENDAR.selected = calendarKey(CALENDAR.month);
+  if (window.matchMedia('(max-width:1100px)').matches) calendarToggleSidePanel(false);
+  fetchCalendarMonth();
+}
+
+function calendarSideHighlight() {
+  if (!CALENDAR.month) return;
+  var current = calendarKey(CALENDAR.month).slice(0, 7);
+  document.querySelectorAll('#calendar-tl-list .calendar-tl-month').forEach(function(el) {
+    el.classList.toggle('current', el.dataset.key === current);
+  });
+}
+
+function calendarRenderSidePanel() {
+  var list = document.getElementById('calendar-tl-list');
+  var S = CALENDAR_SUMMARY;
+  list.textContent = '';
+  function message(text, retry) {
+    var box = document.createElement('div'); box.className = 'calendar-tl-msg'; box.textContent = text;
+    if (retry) {
+      var b = document.createElement('button'); b.type = 'button'; b.className = 'calendar-tl-retry';
+      b.textContent = 'Try again'; b.onclick = function() { calendarLoadSummary(true); };
+      box.appendChild(document.createElement('br')); box.appendChild(b);
+    }
+    list.appendChild(box);
+  }
+  if (S.loading) { message('Loading your timeline…'); return; }
+  if (S.error) { message(S.error, true); return; }
+  if (!S.data) return;
+
+  var minYear = CALENDAR_MIN_YEAR, maxYear = calendarMaxYear();
+  var years = {}, max = 1;
+    Object.keys(S.data).forEach(function(key) {
+    var y = Number(key.slice(0, 4));
+    if (y < minYear || y > maxYear) return;
+    var total = (S.data[key].notes || 0) + (S.data[key].activities || 0);
+    if (!total) return;
+    (years[y] = years[y] || []).push({ key: key, month: Number(key.slice(5, 7)) - 1, notes: S.data[key].notes || 0, activities: S.data[key].activities || 0, items: S.data[key].items || [], total: total });
+    if (total > max) max = total;
+  });
+  var yearList = Object.keys(years).map(Number).sort(function(a, b) { return b - a; });
+  if (!yearList.length) { message('No notes or activities yet. Add a note and it will show up here.'); return; }
+
+  var viewYear = CALENDAR.month ? CALENDAR.month.getFullYear() : new Date().getFullYear();
+  var anyOpen = yearList.some(function(y) { return CALENDAR_SIDE.years[y]; });
+  if (!anyOpen) CALENDAR_SIDE.years[yearList.indexOf(viewYear) >= 0 ? viewYear : yearList[0]] = true;
+
+  yearList.forEach(function(year) {
+    var items = years[year].sort(function(a, b) { return a.month - b.month; });
+    var sum = items.reduce(function(t, m) { return t + m.total; }, 0);
+    var box = document.createElement('div');
+    box.className = 'calendar-tl-year' + (CALENDAR_SIDE.years[year] ? ' open' : '');
+
+    var head = document.createElement('button'); head.type = 'button'; head.className = 'calendar-tl-year-head';
+    head.setAttribute('aria-expanded', String(!!CALENDAR_SIDE.years[year]));
+    var name = document.createElement('span'); name.className = 'calendar-tl-year-name'; name.textContent = year;
+    var tot = document.createElement('span'); tot.className = 'calendar-tl-year-total'; tot.textContent = sum + (sum === 1 ? ' entry' : ' entries');
+    var chev = document.createElement('span'); chev.className = 'calendar-tl-chevron'; chev.setAttribute('aria-hidden', 'true');
+    head.appendChild(name); head.appendChild(tot); head.appendChild(chev);
+    head.onclick = function() {
+      var nowOpen = !box.classList.contains('open');
+      CALENDAR_SIDE.years[year] = nowOpen;
+      box.classList.toggle('open', nowOpen);
+      head.setAttribute('aria-expanded', String(nowOpen));
+    };
+    box.appendChild(head);
+
+    var body = document.createElement('div'); body.className = 'calendar-tl-year-body';
+    var wrap = document.createElement('div'); wrap.className = 'calendar-tl-year-wrap';
+    var grid = document.createElement('div'); grid.className = 'calendar-tl-grid';
+    items.forEach(function(m) {
+      var card = document.createElement('div');
+      card.className = 'calendar-tl-month-card';
+      var tile = document.createElement('button'); tile.type = 'button';
+      tile.className = 'calendar-tl-month'; tile.dataset.key = m.key;
+      tile.title = CALENDAR_MONTH_NAMES[m.month] + ' ' + year + ': ' + m.total + (m.total === 1 ? ' entry' : ' entries');
+      var n = document.createElement('span'); n.className = 'calendar-tl-month-name'; n.textContent = CALENDAR_MONTH_NAMES[m.month];
+      var pill = document.createElement('span'); pill.className = 'calendar-tl-month-pill'; pill.textContent = m.total + (m.total === 1 ? ' entry' : ' entries');
+      tile.appendChild(n); tile.appendChild(pill);
+      tile.onclick = function() { calendarJumpToMonth(m.key); };
+      card.appendChild(tile);
+
+      if (m.items && m.items.length) {
+        var noteList = document.createElement('div');
+        noteList.className = 'calendar-tl-note-list';
+        m.items.forEach(function(item) {
+          var rowBtn = document.createElement('button');
+          rowBtn.type = 'button';
+          rowBtn.className = 'calendar-tl-note-item' + (item.doneAt ? ' done' : '');
+          var dt = document.createElement('span');
+          dt.className = 'calendar-tl-note-date';
+          var dayNum = Number(String(item.date || '').slice(8, 10)) || '';
+          dt.textContent = CALENDAR_MONTH_NAMES[m.month].slice(0, 3) + ' ' + dayNum;
+          var txt = document.createElement('span');
+          txt.className = 'calendar-tl-note-text';
+          txt.textContent = (item.time ? item.time + ' · ' : '') + (item.text || '(No text)');
+          rowBtn.appendChild(dt);
+          rowBtn.appendChild(txt);
+          rowBtn.onclick = function() {
+            var targetDate = String(item.date || '');
+            if (!targetDate) return;
+            var curMonth = CALENDAR.month ? calendarKey(CALENDAR.month).slice(0, 7) : '';
+            if (curMonth !== m.key) {
+              CALENDAR.pendingDay = targetDate;
+              calendarJumpToMonth(m.key);
+            } else {
+              CALENDAR.selected = targetDate;
+              renderCalendar();
+              calendarShowNote();
+              var ed = document.getElementById('calendar-editor');
+              if (ed) ed.open = true;
+            }
+          };
+          noteList.appendChild(rowBtn);
+        });
+        card.appendChild(noteList);
+      }
+      grid.appendChild(card);
+    });
+    wrap.appendChild(grid); body.appendChild(wrap); box.appendChild(body);
+    list.appendChild(box);
+  });
+  calendarSideHighlight();
+}
+
+window.addEventListener('keydown', function(event) {
+  if (event.key === 'Escape' && CALENDAR_SIDE.open && !document.getElementById('calendar-editor').open) calendarToggleSidePanel(false);
+});
+</script>
