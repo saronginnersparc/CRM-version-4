@@ -2,9 +2,9 @@
     Index.html
     Main CRM application shell, sidebar navigation (including
     Install Inner SPARC App button), page containers, smart
-    PWA install modal (one-tap native install & Messenger
-    in-app browser Chrome redirect), and top-center "Update Now"
-    SW update banner.
+    PWA install modal (iOS/Android/Messenger detection, Go to
+    Chrome intent, & stale-flag cleanup on beforeinstallprompt),
+    and top-center "Update Now" SW update banner.
 ========================================================= -->
 <!DOCTYPE html>
 <html>
@@ -1407,17 +1407,24 @@
       if (banner) banner.classList.remove('show');
       updateSidebarInstallButton();
     }
+    function clearInstalledFlag() {
+      try { localStorage.removeItem(INSTALLED_KEY); } catch (e) {}
+    }
     function isSnoozed() {
       try { return Number(localStorage.getItem(DISMISS_KEY) || 0) > Date.now(); } catch (e) { return false; }
     }
-    function isMobileBrowser() {
-      return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
-    }
     function isIos() {
-      return /iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+      var ua = navigator.userAgent || '';
+      return /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    }
+    function isAndroid() {
+      return /Android/i.test(navigator.userAgent || '');
+    }
+    function isMobileBrowser() {
+      return isIos() || isAndroid();
     }
     function isInAppBrowser() {
-      return /FBAN|FBAV|Instagram|Line/i.test(navigator.userAgent || '');
+      return /FBAN|FBAV|Messenger|FB_IAB|Instagram|Line/i.test(navigator.userAgent || '');
     }
     function copyAppLinkFallback(msg) {
       var url = window.location.origin + '/';
@@ -1484,25 +1491,37 @@
     }
 
     function showPwaModal(hasNativePrompt, forceShow) {
-      if (isStandalone() || isMarkedInstalled()) return;
+      if (isStandalone()) return;
+      if (isMarkedInstalled() && !deferredPrompt) return;
       if (!forceShow && isSnoozed()) return;
       var banner = document.getElementById('pwa-install-banner');
       var btn = document.getElementById('pwa-install-btn');
       var steps = document.getElementById('pwa-ios-steps');
       if (!banner) return;
       if (btn) btn.style.display = '';
-      if (deferredPrompt || hasNativePrompt && deferredPrompt) {
+      if (deferredPrompt) {
         if (btn) btn.textContent = 'Install App';
         if (steps) steps.style.display = 'none';
       } else if (isInAppBrowser()) {
-        if (btn) btn.textContent = 'Open in Chrome to Install';
-        if (steps) steps.style.display = 'none';
+        if (isAndroid()) {
+          if (btn) btn.textContent = 'Go to Chrome';
+          if (steps) {
+            steps.innerHTML = 'Opened inside Messenger/in-app browser. Tap <strong>Go to Chrome</strong> for fast one-tap installation.';
+            steps.style.display = '';
+          }
+        } else {
+          if (btn) btn.textContent = 'Open in Safari';
+          if (steps) {
+            steps.innerHTML = '1. Tap <strong>&hellip;</strong> (menu) and choose <strong>Open in Safari</strong><br>2. Tap <strong>Share</strong> (<strong>&#9099;</strong>) &rarr; <strong>Add to Home Screen</strong>';
+            steps.style.display = '';
+          }
+        }
       } else if (steps) {
         if (btn) btn.textContent = 'Install App';
         if (isIos()) {
-          steps.innerHTML = '1. Tap <strong>Share</strong> (<strong>&#9099;</strong>) at the bottom<br>2. Tap <strong>Add to Home Screen</strong><br>3. Tap <strong>Add</strong>';
-        } else if (isMobileBrowser()) {
-          steps.innerHTML = '1. Tap your browser menu (<strong>&#8942;</strong>) at the top right<br>2. Tap <strong>Add to Home screen</strong> or <strong>Install app</strong>';
+          steps.innerHTML = '1. Tap the <strong>Share</strong> button (<strong>&#9099;</strong>)<br>2. Scroll down or tap <strong>More</strong>, then tap <strong>Add to Home Screen</strong><br>3. Tap <strong>Add</strong>';
+        } else if (isAndroid()) {
+          steps.innerHTML = '1. Tap Chrome menu (<strong>&#8942;</strong>) at the top right<br>2. Tap <strong>Add to Home screen</strong> or <strong>Install app</strong>';
         } else {
           steps.innerHTML = 'Click the <strong>Install</strong> icon in your browser address bar, or open the browser menu (<strong>&#8942;</strong>) &rarr; <strong>Install Inner SPARC Lead Center</strong>.';
         }
@@ -1518,7 +1537,7 @@
     };
 
     window.triggerPwaInstall = function () {
-      if (isStandalone() || isMarkedInstalled()) return;
+      if (isStandalone()) return;
       if (deferredPrompt) {
         var promptEvent = deferredPrompt;
         deferredPrompt = null;
@@ -1535,7 +1554,7 @@
         return;
       }
       if (isInAppBrowser()) {
-        if (/Android/i.test(navigator.userAgent || '')) {
+        if (isAndroid()) {
           window.location.href = 'intent://crm-version4.vercel.app/#Intent;scheme=https;package=com.android.chrome;end';
           setTimeout(function () {
             if (document.visibilityState === 'visible') {
@@ -1543,7 +1562,7 @@
             }
           }, 1200);
         } else {
-          copyAppLinkFallback('Link copied! Open <strong>Safari</strong> and paste <strong>crm-version4.vercel.app</strong> to install.');
+          copyAppLinkFallback('Link copied! Open <strong>Safari</strong>, paste <strong>crm-version4.vercel.app</strong>, then tap <strong>Share</strong> &rarr; <strong>Add to Home Screen</strong>.');
         }
         return;
       }
@@ -1560,7 +1579,8 @@
     };
 
     window.openPwaInstallFromSidebar = function () {
-      if (isStandalone() || isMarkedInstalled()) return;
+      if (isStandalone()) return;
+      if (isMarkedInstalled() && !deferredPrompt) return;
       if (deferredPrompt) {
         triggerPwaInstall();
       } else {
@@ -1574,12 +1594,13 @@
     window.addEventListener('beforeinstallprompt', function (e) {
       e.preventDefault();
       deferredPrompt = e;
-      checkInstalledRelatedApps(function (found) {
+      if (!isStandalone()) {
+        clearInstalledFlag();
         updateSidebarInstallButton();
-        if (!found && isMobileBrowser() && !isStandalone() && !isMarkedInstalled() && !isSnoozed()) {
+        if (isMobileBrowser() && !isSnoozed()) {
           showPwaModal(true, false);
         }
-      });
+      }
     });
 
     window.addEventListener('appinstalled', function () {
