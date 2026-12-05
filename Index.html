@@ -2,9 +2,10 @@
     Index.html
     Main CRM application shell, sidebar navigation (including
     Install Inner SPARC App button), page containers, smart
-    PWA install modal (iOS/Android/Messenger detection, 10-min
-    iOS Safari TTL + visibilitychange/pageshow re-check, Go to
-    Chrome intent, & stale-flag cleanup), and top-center
+    PWA install modal (iOS/Android/Messenger detection,
+    x-safari-https:// Safari redirect, zero-lock iOS Safari
+    detection with ?install=1 + Share pointer, Go to Chrome
+    intent, & Android stale-flag cleanup), and top-center
     "Update Now" SW update banner.
 ========================================================= -->
 <!DOCTYPE html>
@@ -1363,6 +1364,18 @@
     .pwa-ios-steps { margin-top: 12px; padding: 10px 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; font-size: 12.5px; color: #334155; line-height: 1.55; transition: border-color .2s, background-color .2s; }
     .pwa-ios-steps.pwa-steps-highlight { border-color: #1a237e; background: #eef2ff; animation: pwaStepsPulse .6s ease; }
     @keyframes pwaStepsPulse { 0% { transform: scale(1); } 50% { transform: scale(1.02); } 100% { transform: scale(1); } }
+    .pwa-ios-share-pointer {
+      display: none; position: fixed; left: 50%; bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+      transform: translateX(-50%); background: #1a237e; color: #ffffff;
+      padding: 8px 14px; border-radius: 999px; font-size: 12.5px; font-weight: 700;
+      box-shadow: 0 10px 24px rgba(15, 23, 42, 0.35); white-space: nowrap;
+      animation: pwaBounceDown 1.1s infinite ease-in-out;
+    }
+    .pwa-ios-share-pointer.show { display: inline-flex; align-items: center; gap: 6px; }
+    @keyframes pwaBounceDown {
+      0%, 100% { transform: translate(-50%, 0); }
+      50% { transform: translate(-50%, 5px); }
+    }
     .pwa-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
   </style>
   <aside id="pwa-install-banner" role="dialog" aria-modal="true" aria-label="Install Inner SPARC Lead Center">
@@ -1381,15 +1394,15 @@
         <button type="button" id="pwa-install-btn" class="btn btn-primary" style="padding:8px 16px;font-size:13px;" onclick="triggerPwaInstall()">Install App</button>
       </div>
     </div>
+    <div id="pwa-ios-share-pointer" class="pwa-ios-share-pointer" aria-hidden="true">Tap Share (&#9099;) below &darr;</div>
   </aside>
   <script>
   (function () {
     var DISMISS_KEY = 'isparc_pwa_dismissed_until';
     var INSTALLED_KEY = 'inner_sparc_pwa_installed';
-    var IOS_ADDED_KEY = 'isparc_ios_added_until';
-    var SNOOZE_MS = 24 * 3600 * 1000; // 24 hours when user clicks Not now
-    var IOS_ADDED_TTL_MS = 10 * 60 * 1000; // 10-min TTL on iOS Safari (no OS uninstall API)
+    var SNOOZE_MS = 24 * 3600 * 1000; // 24 hours when user clicks Not now (Android/Desktop)
     var deferredPrompt = null;
+    var iosDismissedThisLoad = false;
 
     function isStandalone() {
       return (
@@ -1402,31 +1415,28 @@
       );
     }
     function isMarkedInstalled() {
-      if (isIos()) return false; // iOS Safari has no uninstall API; never permanently suppress
+      if (isIos()) return false; // iOS: never store or trust persistent localStorage installed flag
       try { return localStorage.getItem(INSTALLED_KEY) === '1'; } catch (e) { return false; }
     }
-    function isIosAddedSnoozed() {
-      if (!isIos()) return false;
-      try { return Number(localStorage.getItem(IOS_ADDED_KEY) || 0) > Date.now(); } catch (e) { return false; }
-    }
     function markInstalled() {
-      if (isIos()) {
-        try { localStorage.setItem(IOS_ADDED_KEY, String(Date.now() + IOS_ADDED_TTL_MS)); } catch (e) {}
-      } else {
+      if (!isIos()) {
         try { localStorage.setItem(INSTALLED_KEY, '1'); } catch (e) {}
       }
       var banner = document.getElementById('pwa-install-banner');
       if (banner) banner.classList.remove('show');
+      var ptr = document.getElementById('pwa-ios-share-pointer');
+      if (ptr) ptr.classList.remove('show');
       updateSidebarInstallButton();
     }
     function clearInstalledFlag() {
-      try {
-        localStorage.removeItem(INSTALLED_KEY);
-        localStorage.removeItem(IOS_ADDED_KEY);
-      } catch (e) {}
+      try { localStorage.removeItem(INSTALLED_KEY); } catch (e) {}
     }
     function isSnoozed() {
+      if (isIos()) return iosDismissedThisLoad; // Never lock out iOS across reloads
       try { return Number(localStorage.getItem(DISMISS_KEY) || 0) > Date.now(); } catch (e) { return false; }
+    }
+    function hasInstallQuery() {
+      return /[?&]install=1(?:&|$)/.test(window.location.search || '');
     }
     function isIos() {
       var ua = navigator.userAgent || '';
@@ -1508,10 +1518,12 @@
     function showPwaModal(hasNativePrompt, forceShow) {
       if (isStandalone()) return;
       if (!isIos() && isMarkedInstalled() && !deferredPrompt) return;
-      if (!forceShow && (isSnoozed() || isIosAddedSnoozed())) return;
+      if (!forceShow && !hasInstallQuery() && isSnoozed()) return;
       var banner = document.getElementById('pwa-install-banner');
       var btn = document.getElementById('pwa-install-btn');
       var steps = document.getElementById('pwa-ios-steps');
+      var ptr = document.getElementById('pwa-ios-share-pointer');
+      if (ptr) ptr.classList.remove('show');
       if (!banner) return;
       if (btn) btn.style.display = '';
       if (deferredPrompt) {
@@ -1527,7 +1539,7 @@
         } else {
           if (btn) btn.textContent = 'Open in Safari';
           if (steps) {
-            steps.innerHTML = '1. Tap <strong>&hellip;</strong> (menu) and choose <strong>Open in Safari</strong><br>2. Tap <strong>Share</strong> (<strong>&#9099;</strong>) &rarr; <strong>Add to Home Screen</strong>';
+            steps.innerHTML = '<strong>Add to Home Screen</strong> is only available in Safari (not in-app browsers). Tap <strong>Open in Safari</strong> below.';
             steps.style.display = '';
           }
         }
@@ -1535,13 +1547,9 @@
         if (btn) btn.textContent = 'Install App';
         if (isIos()) {
           steps.innerHTML =
-            '1. Tap the <strong>Share</strong> button (<strong>&#9099;</strong>)<br>' +
+            '1. Tap Safari&rsquo;s <strong>Share</strong> button (<strong>&#9099;</strong>) at the bottom<br>' +
             '2. Scroll down or tap <strong>More</strong>, then tap <strong>Add to Home Screen</strong><br>' +
-            '3. Tap <strong>Add</strong>' +
-            '<div style="margin-top:8px;padding-top:8px;border-top:1px dashed #cbd5e1;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
-              '<span style="color:#64748b;font-size:11.5px;">Icon removed?</span>' +
-              '<button type="button" onclick="resetIosPwaPrompt()" style="border:0;background:none;color:#1a237e;font-weight:700;font-size:11.5px;cursor:pointer;padding:0;text-decoration:underline;">Show Add to Home Screen steps</button>' +
-            '</div>';
+            '3. Tap <strong>Add</strong> <span style="color:#64748b;font-size:11.5px;">(only available in Safari)</span>';
         } else if (isAndroid()) {
           steps.innerHTML = '1. Tap Chrome menu (<strong>&#8942;</strong>) at the top right<br>2. Tap <strong>Add to Home screen</strong> or <strong>Install app</strong>';
         } else {
@@ -1552,28 +1560,13 @@
       banner.classList.add('show');
     }
 
-    window.resetIosPwaPrompt = function () {
-      try {
-        localStorage.removeItem(DISMISS_KEY);
-        localStorage.removeItem(IOS_ADDED_KEY);
-        localStorage.removeItem(INSTALLED_KEY);
-      } catch (e) {}
-      updateSidebarInstallButton();
-      showPwaModal(false, true);
-      var steps = document.getElementById('pwa-ios-steps');
-      if (steps) {
-        steps.style.display = '';
-        steps.classList.remove('pwa-steps-highlight');
-        void steps.offsetWidth;
-        steps.classList.add('pwa-steps-highlight');
-      }
-    };
-
     window.dismissPwaInstallBanner = function () {
       var el = document.getElementById('pwa-install-banner');
       if (el) el.classList.remove('show');
+      var ptr = document.getElementById('pwa-ios-share-pointer');
+      if (ptr) ptr.classList.remove('show');
       if (isIos()) {
-        try { localStorage.setItem(IOS_ADDED_KEY, String(Date.now() + IOS_ADDED_TTL_MS)); } catch (e) {}
+        iosDismissedThisLoad = true;
       } else {
         try { localStorage.setItem(DISMISS_KEY, String(Date.now() + SNOOZE_MS)); } catch (e) {}
       }
@@ -1605,12 +1598,14 @@
             }
           }, 1200);
         } else {
-          copyAppLinkFallback('Link copied! Open <strong>Safari</strong>, paste <strong>crm-version4.vercel.app</strong>, then tap <strong>Share</strong> &rarr; <strong>Add to Home Screen</strong>.');
+          window.location.href = 'x-safari-https://' + window.location.host + '/?install=1';
+          setTimeout(function () {
+            if (document.visibilityState === 'visible') {
+              copyAppLinkFallback('Tap <strong>&bull;&bull;&bull;</strong> (top right) &rarr; <strong>Open in External Browser / Safari</strong>. (Link also copied!)');
+            }
+          }, 700);
         }
         return;
-      }
-      if (isIos()) {
-        try { localStorage.setItem(IOS_ADDED_KEY, String(Date.now() + IOS_ADDED_TTL_MS)); } catch (e) {}
       }
       var steps = document.getElementById('pwa-ios-steps');
       if (steps) {
@@ -1619,14 +1614,16 @@
         void steps.offsetWidth;
         steps.classList.add('pwa-steps-highlight');
       }
-      if (isIos() && navigator.share) {
-        navigator.share({ title: 'Inner SPARC Lead Center', url: window.location.origin }).catch(function () {});
+      if (isIos()) {
+        var ptr = document.getElementById('pwa-ios-share-pointer');
+        if (ptr) ptr.classList.add('show');
       }
     };
 
     window.openPwaInstallFromSidebar = function () {
       if (isStandalone()) return;
       if (!isIos() && isMarkedInstalled() && !deferredPrompt) return;
+      iosDismissedThisLoad = false;
       if (deferredPrompt) {
         triggerPwaInstall();
       } else {
@@ -1637,10 +1634,10 @@
     function recheckPwaOnReturn() {
       updateSidebarInstallButton();
       if (isStandalone() || !isMobileBrowser()) return;
-      if (isIos() && !isSnoozed() && !isIosAddedSnoozed()) {
+      if (isIos() && (!isSnoozed() || hasInstallQuery())) {
         var banner = document.getElementById('pwa-install-banner');
         if (banner && !banner.classList.contains('show')) {
-          showPwaModal(false, false);
+          showPwaModal(false, hasInstallQuery());
         }
       }
     }
@@ -1672,6 +1669,10 @@
 
     window.addEventListener('load', function () {
       updateSidebarInstallButton();
+      if (isIos() && !isStandalone() && hasInstallQuery()) {
+        showPwaModal(false, true);
+        return;
+      }
       checkInstalledRelatedApps(function (found) {
         updateSidebarInstallButton();
         if (found || isStandalone() || isMarkedInstalled() || isSnoozed() || !isMobileBrowser()) return;
