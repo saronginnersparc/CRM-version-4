@@ -10,11 +10,11 @@ Production web CRM hosted on Vercel (`crm-version4.vercel.app`), backed by **Sup
    - Rendered by [api/app.js](api/app.js), which resolves `<?!= include('...') ?>` partials from root and `modules/<feature>/` and injects the `google.script.run` -> `/api/rpc` bridge.
    - Installable as a **PWA** (`public/manifest.json`, `public/sw.js`, `public/icon-192.png`, `public/icon-512.png`, `public/apple-touch-icon.png`) with safe-zone padded icons, a sidebar **`Install Inner SPARC App`** button, accurate iOS (`iPhone`/`iPad`/`MacIntel` touch) vs Android vs Messenger/FB in-app browser detection (Android `Go to Chrome` intent; iOS `x-safari-https://` direct Safari launch with `/?install=1` + 700ms fallback), **`Show Guide`** button + debounced `checkIosInstallTrigger()` on iOS Safari (zero `localStorage` lockout, highlights bottom Share `⎋` pointer), automatic Android stale-flag cleanup when `beforeinstallprompt` fires outside standalone mode, network-first `/api/` bypass, and a top-center high-contrast **"New CRM update available" (`Update Now` / `Later`)** service worker update banner.
 2. **Backend RPC Layer (`api/rpc.js`):**
-   - Serverless Node.js RPC dispatcher handling Leads (with in-flight `createRequestId` lock + 30s fingerprint duplicate-lead guard in `addLeadForSession`), Agent/Admin PIN login + email PIN reset (`loginWithPin`, `requestPinResetCode`, `confirmPinReset`, `submitPinResetRequest` checking Supabase + Copy/Bridge Sheet `1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc`), Unassigned pagination, Messenger Inbox, Conversation Tags, Facebook Page Posts, Email Campaigns, Aftersales, Calendar Notes, GA4 Analytics, User Accounts, All Agents directory, and Incremental Backup Sync.
+   - Serverless Node.js RPC dispatcher handling Leads (with in-flight `createRequestId` lock + 30s fingerprint duplicate-lead guard in `addLeadForSession`), Agent/Admin PIN login + email PIN reset (`loginWithPin`, `requestPinResetCode`, `confirmPinReset`, `submitPinResetRequest` checking Supabase + Copy/Bridge Sheet `1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc`), Unassigned pagination, Messenger Inbox, Conversation Tags, Facebook Page Posts, Email Campaigns, Aftersales, Calendar Notes, GA4 Analytics, User Accounts, All Agents directory, and **15-minute incremental Backup Sync** (`runIncrementalCopySync` + `/api/cron-sync`).
    - Uses short-lived in-memory caching (`10s–120s`) invalidated on writes, plus non-blocking background mirroring to the Backup Spreadsheet.
 3. **Database & Backup Storage:**
    - **Supabase (`vrghumdniniprisqrvan`):** Live CRM operational tables (`GMerged_Leads`, `Aftersales_Tracker`, `Lead_Activities`, `Admin_Accounts`, `Agent_Accounts`, `FB_Page_Access`, `Facebook_Post_Log`, etc.).
-   - **Copy / Backup Spreadsheet (`1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc`):** Writable archive & backup mirror accessed via `_copy_crm_bridge`. Older records archived out of Supabase remain searchable via Archive Search.
+   - **Copy / Backup Spreadsheet (`1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc`):** Writable archive & backup mirror accessed via `_copy_crm_bridge`. Every 15 minutes (`api/cron-sync.js` triggered by `modules/sync-automation/CopyBridgeAutoSync.js`), recently changed rows from `Admin_Accounts`, `Agent_Accounts`, `GMerged_Leads`, `Aftersales_Tracker`, and `Lead_Activities` are incrementally upserted with concurrency locks (`INCREMENTAL_CRON_SYNC_LOCK` + `LockService.getScriptLock()`). Older records archived out of Supabase remain searchable via Archive Search.
 
 ---
 
@@ -47,7 +47,8 @@ Also **do not add new Supabase tables** without explicit approval.
 | Folder / File | Role |
 |---|---|
 | `api/app.js` | Vercel SSR shell endpoint resolving `Index.html` and `modules/**/*.html` includes |
-| `api/rpc.js` | Main serverless RPC API for Supabase (with duplicate-lead creation guard), Meta Graph API, GA4, and bridge calls |
+| `api/rpc.js` | Main serverless RPC API for Supabase (with duplicate-lead creation guard & `runIncrementalCopySync`), Meta Graph API, GA4, and bridge calls |
+| `api/cron-sync.js` | 15-minute incremental sync HTTP endpoint (`Supabase -> Copy/Bridge Spreadsheet 1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc`) |
 | `public/` | PWA assets (`manifest.json`, `sw.js`, `icon-192.png`, `icon-512.png`, `apple-touch-icon.png`) |
 | `Index.html`, `Styles.html`, `Javascript.html` | Root CRM shell, global styles, sidebar (`Install Inner SPARC App` button), iOS/Android/Messenger PWA install modal (`Show Guide` + `checkIosInstallTrigger`, `x-safari-https://` redirect, `Go to Chrome`, & Android stale-flag cleanup), top-center `"Update Now"` SW banner, and shared client helpers |
 | `vercel.json`, `package.json` | Vercel routing, function `maxDuration`, `includeFiles`, and Node config |
@@ -59,7 +60,12 @@ Also **do not add new Supabase tables** without explicit approval.
 | `modules/email/` | Email Campaigns UI (`EmailCampaigner.html`) and Apps Script refs (`ClientMail.js`, `EmailCampaign.js`, `NurtureEmails.js`) |
 | `modules/analytics-storage/` | GA4 Analytics (`GoogleAnalytics*.html`), Database & Storage (`DatabaseStorage*.html`), `Reports.html`, `Privacy.html`, `DataDeletion.html` |
 | `modules/profile-support/` | User Profile (`Profile.html`), Sparky AI bot (`SupportBot.html`), and Technical Reports (`TechReports*.html`) |
-| `modules/sync-automation/` | Apps Script reference files (`Code.js`, `GMergedSync.js`, `NurtureAutomation.js`, `Utils.js`, `appsscript.json`) |
+| `modules/sync-automation/` | Apps Script reference files (`Code.js`, `GMergedSync.js`, `NurtureAutomation.js`, `Utils.js`, `appsscript.json`) and `CopyBridgeAutoSync.js` (15-min `everyMinutes(15)` trigger with `LockService` for Copy/Bridge only) |
+
+### 15-Minute Incremental Auto-Sync Setup (Copy/Bridge Only)
+1. Open the Apps Script project attached to **`1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc`** (never Main Lead Center or Buyer's Portal).
+2. Add [modules/sync-automation/CopyBridgeAutoSync.js](modules/sync-automation/CopyBridgeAutoSync.js), optionally set `CRON_SECRET` in Script Properties (matching Vercel env), and run `setup15MinCopySyncTrigger()` once to enable the `everyMinutes(15)` schedule.
+3. *(Optional on Vercel Pro)* You can also add `{ "path": "/api/cron-sync", "schedule": "*/15 * * * *" }` to `vercel.json` `crons`.
 
 ---
 

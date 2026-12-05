@@ -98,10 +98,23 @@ function invalidateMemo(prefix) {
 
 // ---------- Backup Spreadsheet mirror (Supabase -> Backup Google Spreadsheet via Copy CRM bridge) ----------
 // Writes to these tables are queued by sbFetch, then flushed AFTER the RPC response is sent so the UI stays fast.
-const MIRROR_TABLES = { GMerged_Leads: 'id', Aftersales_Tracker: 'id', Lead_Activities: '_sheet_row' };
-const MIRROR_SYNC_ORDER = [['GMerged_Leads', 'id'], ['Aftersales_Tracker', 'id'], ['Lead_Activities', '_sheet_row']];
+const MIRROR_TABLES = {
+  GMerged_Leads: 'id',
+  Aftersales_Tracker: 'id',
+  Lead_Activities: '_sheet_row',
+  Admin_Accounts: 'id',
+  Agent_Accounts: 'id'
+};
+const MIRROR_SYNC_ORDER = [
+  ['Admin_Accounts', 'id'],
+  ['Agent_Accounts', 'id'],
+  ['GMerged_Leads', 'id'],
+  ['Aftersales_Tracker', 'id'],
+  ['Lead_Activities', '_sheet_row']
+];
 const MIRROR_SYNC_CHUNK = 250;
 const MIRROR_PENDING = { pks: new Map(), filters: new Map() };
+let INCREMENTAL_CRON_SYNC_LOCK = null;
 
 const COPY_BRIDGE_SPREADSHEET_ID = '1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc';
 const COPY_BRIDGE_DEFAULT_GID = '1925965208';
@@ -298,6 +311,77 @@ async function syncToBackupSpreadsheet(token, tableIndex, offset, fullSync) {
     if (msg.startsWith('SESSION_EXPIRED:')) throw e;
     return { ok: false, error: msg };
   }
+}
+
+async function runIncrementalCopySync(options) {
+  if (INCREMENTAL_CRON_SYNC_LOCK) {
+    return { ok: true, skipped: true, reason: 'Incremental sync already in progress.' };
+  }
+  const startedAt = Date.now();
+  const runStartedIso = new Date(startedAt).toISOString();
+  INCREMENTAL_CRON_SYNC_LOCK = (async () => {
+    try {
+      const checkpoint = await getBackupSyncCheckpoint_();
+      const lookbackMs = Math.max(5, Number((options && options.lookbackMinutes) || 20)) * 60 * 1000;
+      let sinceIso = new Date(startedAt - lookbackMs).toISOString();
+      if (checkpoint.lastBackupSyncAt) {
+        const parsedMs = Date.parse(checkpoint.lastBackupSyncAt);
+        if (isFinite(parsedMs)) {
+          sinceIso = new Date(parsedMs - 5 * 60 * 1000).toISOString();
+        }
+      }
+
+      const filter = `&or=(db_updated_at.gte.${encodeURIComponent(sinceIso)},db_created_at.gte.${encodeURIComponent(sinceIso)})`;
+      const tables = [];
+      const perTableCounts = {};
+
+      for (const [table, pk] of MIRROR_SYNC_ORDER) {
+        try {
+          const rows = await sbFetch(`${encodeURIComponent(table)}?select=*${filter}&order=${encodeURIComponent(pk)}.asc&limit=${MIRROR_SYNC_CHUNK}`);
+          const list = Array.isArray(rows) ? rows : [];
+          perTableCounts[table] = list.length;
+          if (list.length > 0) {
+            tables.push({ name: table, pk, rows: list });
+          }
+        } catch (err) {
+          perTableCounts[table] = 0;
+        }
+      }
+
+      let synced = 0;
+      let updated = 0;
+      let skipped = 0;
+      if (tables.length > 0) {
+        const res = await callBuyerPortalWebApp('mirrorUpsertRows', {
+          backupSpreadsheetId: backupSheetId(),
+          tables
+        });
+        if (!res || !res.ok) {
+          return { ok: false, error: (res && res.error) || 'Incremental Copy/Bridge sync failed.', sinceIso, perTableCounts };
+        }
+        (res.results || []).forEach(c => {
+          synced += Number(c.synced) || 0;
+          updated += Number(c.updated) || 0;
+          skipped += Number(c.skipped) || 0;
+        });
+      }
+
+      await saveBackupSyncCheckpoint_(runStartedIso, checkpoint._sheet_row);
+      return {
+        ok: true,
+        mode: 'incremental',
+        sinceIso,
+        synced,
+        updated,
+        skipped,
+        perTableCounts,
+        durationMs: Date.now() - startedAt
+      };
+    } finally {
+      INCREMENTAL_CRON_SYNC_LOCK = null;
+    }
+  })();
+  return INCREMENTAL_CRON_SYNC_LOCK;
 }
 
 // Big tables are read in full by many RPCs (Leads, Dashboard, Unassigned, Aftersales eligibility).
@@ -5818,6 +5902,7 @@ const HANDLERS = {
   previewDatabaseArchive,
   transferToSpreadsheetDatabase,
   syncToBackupSpreadsheet,
+  runIncrementalCopySync,
   searchArchivedRecords,
   getBulkPageAccessMatrix,
   saveBulkPageAccessMatrix,
@@ -5859,3 +5944,4 @@ module.exports = async function handler(req, res) {
     res.status(200).json({ __rpcError: msg });
   }
 };
+module.exports.runIncrementalCopySync = runIncrementalCopySync;
