@@ -2,11 +2,10 @@
     Index.html
     Main CRM application shell, sidebar navigation (including
     Install Inner SPARC App button), page containers, smart
-    PWA install modal (iOS/Android/Messenger detection,
-    x-safari-https:// Safari redirect, zero-lock iOS Safari
-    detection with ?install=1 + Share pointer, Go to Chrome
-    intent, & Android stale-flag cleanup), and top-center
-    "Update Now" SW update banner.
+    PWA install modal (iOS "Show Guide" + trigger checker,
+    x-safari-https:// Safari redirect, zero-lock iOS detection,
+    Go to Chrome intent, & Android stale-flag cleanup), and
+    top-center "Update Now" SW update banner.
 ========================================================= -->
 <!DOCTYPE html>
 <html>
@@ -1403,6 +1402,8 @@
     var SNOOZE_MS = 24 * 3600 * 1000; // 24 hours when user clicks Not now (Android/Desktop)
     var deferredPrompt = null;
     var iosDismissedThisLoad = false;
+    var iosTriggerRunning = false;
+    var lastIosTriggerAt = 0;
 
     function isStandalone() {
       return (
@@ -1544,15 +1545,17 @@
           }
         }
       } else if (steps) {
-        if (btn) btn.textContent = 'Install App';
         if (isIos()) {
+          if (btn) btn.textContent = 'Show Guide';
           steps.innerHTML =
             '1. Tap Safari&rsquo;s <strong>Share</strong> button (<strong>&#9099;</strong>) at the bottom<br>' +
             '2. Scroll down or tap <strong>More</strong>, then tap <strong>Add to Home Screen</strong><br>' +
             '3. Tap <strong>Add</strong> <span style="color:#64748b;font-size:11.5px;">(only available in Safari)</span>';
         } else if (isAndroid()) {
+          if (btn) btn.textContent = 'Install App';
           steps.innerHTML = '1. Tap Chrome menu (<strong>&#8942;</strong>) at the top right<br>2. Tap <strong>Add to Home screen</strong> or <strong>Install app</strong>';
         } else {
+          if (btn) btn.textContent = 'Install App';
           steps.innerHTML = 'Click the <strong>Install</strong> icon in your browser address bar, or open the browser menu (<strong>&#8942;</strong>) &rarr; <strong>Install Inner SPARC Lead Center</strong>.';
         }
         steps.style.display = '';
@@ -1620,10 +1623,39 @@
       }
     };
 
+    function checkIosInstallTrigger(forceShow) {
+      if (!isIos()) return false;
+      if (isStandalone()) {
+        updateSidebarInstallButton();
+        return false;
+      }
+      var now = Date.now();
+      if (!forceShow && (iosTriggerRunning || (now - lastIosTriggerAt) < 400)) return false;
+      iosTriggerRunning = true;
+      lastIosTriggerAt = now;
+      try {
+        updateSidebarInstallButton();
+        if (forceShow || hasInstallQuery() || !isSnoozed()) {
+          var banner = document.getElementById('pwa-install-banner');
+          if (forceShow || (banner && !banner.classList.contains('show'))) {
+            showPwaModal(false, !!(forceShow || hasInstallQuery()));
+          }
+          return true;
+        }
+        return false;
+      } finally {
+        iosTriggerRunning = false;
+      }
+    }
+
     window.openPwaInstallFromSidebar = function () {
       if (isStandalone()) return;
       if (!isIos() && isMarkedInstalled() && !deferredPrompt) return;
       iosDismissedThisLoad = false;
+      if (isIos()) {
+        checkIosInstallTrigger(true);
+        return;
+      }
       if (deferredPrompt) {
         triggerPwaInstall();
       } else {
@@ -1634,11 +1666,8 @@
     function recheckPwaOnReturn() {
       updateSidebarInstallButton();
       if (isStandalone() || !isMobileBrowser()) return;
-      if (isIos() && (!isSnoozed() || hasInstallQuery())) {
-        var banner = document.getElementById('pwa-install-banner');
-        if (banner && !banner.classList.contains('show')) {
-          showPwaModal(false, hasInstallQuery());
-        }
+      if (isIos()) {
+        checkIosInstallTrigger(false);
       }
     }
 
@@ -1670,7 +1699,7 @@
     window.addEventListener('load', function () {
       updateSidebarInstallButton();
       if (isIos() && !isStandalone() && hasInstallQuery()) {
-        showPwaModal(false, true);
+        checkIosInstallTrigger(true);
         return;
       }
       checkInstalledRelatedApps(function (found) {

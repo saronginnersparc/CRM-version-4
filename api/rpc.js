@@ -1,5 +1,6 @@
 // Plain Node.js Vercel Serverless API for Inner SPARC CRM v4
 // Connects directly to Supabase REST API using Vercel Environment Variables.
+// Includes in-flight & short-window duplicate-lead guards for addLeadForSession.
 const crypto = require('crypto');
 
 const SUPABASE_URL = String(process.env.SUPABASE_URL || '').replace(/\/$/, '');
@@ -992,6 +993,18 @@ async function getAgentDisplayNameByEmail(email) {
   return found ? String(found.name || '').trim() : '';
 }
 
+const INFLIGHT_LEAD_CREATES = new Map();
+const RECENT_LEAD_CREATES = new Map();
+const LEAD_DEDUP_WINDOW_MS = 30000;
+
+function getLeadDedupFingerprint(sessionEmail, payload) {
+  const name = String((payload && payload.name) || '').trim().toLowerCase();
+  const contact = String((payload && payload.contact) || '').trim().toLowerCase();
+  const email = String((payload && payload.email) || '').trim().toLowerCase();
+  if (!name) return '';
+  return `${String(sessionEmail || '').trim().toLowerCase()}|${name}|${contact}|${email}`;
+}
+
 async function addLeadForSession(token, data) {
   const session = verifySession(token);
   const isAdmin = session.role === 'admin';
@@ -1004,34 +1017,55 @@ async function addLeadForSession(token, data) {
   }
 
   const reqId = String(payload.createRequestId || '').trim();
-  if (reqId) {
-    const dup = await sbSelectAll('GMerged_Leads', `select=*&createRequestId=eq.${encodeURIComponent(reqId)}`);
-    if (dup.length > 0) {
-      const normalizedDup = normalizeLeadFromDb(dup[0]);
-      return { ok: true, id: normalizedDup.id, data: normalizedDup, lead: normalizedDup, deduplicated: true };
-    }
+  if (reqId && INFLIGHT_LEAD_CREATES.has(reqId)) {
+    return INFLIGHT_LEAD_CREATES.get(reqId);
   }
 
-  const nowIso = new Date().toISOString();
-  const today = nowIso.split('T')[0];
-  const id = String(payload.id || ('LEAD-' + Date.now()));
-  const row = Object.assign({}, payload, {
-    id,
-    stage: String(payload.stage || 'Inquiry Stage').trim() || 'Inquiry Stage',
-    temperature: String(payload.temperature || 'Cold').trim() || 'Cold',
-    createdAt: String(payload.createdAt || today),
-    stageEnteredAt: String(payload.stageEnteredAt || nowIso),
-    originalAgent: String(payload.originalAgent || payload.agent || '')
-  });
+  const fp = getLeadDedupFingerprint(session.email, payload);
+  const recentEntry = fp ? RECENT_LEAD_CREATES.get(fp) : null;
+  if (recentEntry && (Date.now() - recentEntry.ts) < LEAD_DEDUP_WINDOW_MS) {
+    return Object.assign({}, recentEntry.result, { deduplicated: true });
+  }
 
-  const dbRow = toDbLeadRow(row);
-  await sbFetch('GMerged_Leads', { method: 'POST', body: [dbRow] });
-  await addLeadActivity(session.email, id, 'Note', `Lead created (${row.stage})`).catch(() => {});
-  const aftersalesSync = await ensureAftersalesForClosedLead(row, session.email).catch(e => ({ ok: false, error: e.message }));
+  const runCreate = (async () => {
+    if (reqId) {
+      const dup = await sbSelectAll('GMerged_Leads', `select=*&createRequestId=eq.${encodeURIComponent(reqId)}`);
+      if (dup.length > 0) {
+        const normalizedDup = normalizeLeadFromDb(dup[0]);
+        return { ok: true, id: normalizedDup.id, data: normalizedDup, lead: normalizedDup, deduplicated: true };
+      }
+    }
 
-  const normalizedRow = normalizeLeadFromDb(row);
-  maybeAutoArchiveWhenNearQuota('lead-write').catch(() => {});
-  return { ok: true, id, data: normalizedRow, lead: normalizedRow, aftersalesSync };
+    const nowIso = new Date().toISOString();
+    const today = nowIso.split('T')[0];
+    const id = String(payload.id || ('LEAD-' + Date.now()));
+    const row = Object.assign({}, payload, {
+      id,
+      stage: String(payload.stage || 'Inquiry Stage').trim() || 'Inquiry Stage',
+      temperature: String(payload.temperature || 'Cold').trim() || 'Cold',
+      createdAt: String(payload.createdAt || today),
+      stageEnteredAt: String(payload.stageEnteredAt || nowIso),
+      originalAgent: String(payload.originalAgent || payload.agent || '')
+    });
+
+    const dbRow = toDbLeadRow(row);
+    await sbFetch('GMerged_Leads', { method: 'POST', body: [dbRow] });
+    await addLeadActivity(session.email, id, 'Note', `Lead created (${row.stage})`).catch(() => {});
+    const aftersalesSync = await ensureAftersalesForClosedLead(row, session.email).catch(e => ({ ok: false, error: e.message }));
+
+    const normalizedRow = normalizeLeadFromDb(row);
+    maybeAutoArchiveWhenNearQuota('lead-write').catch(() => {});
+    const result = { ok: true, id, data: normalizedRow, lead: normalizedRow, aftersalesSync };
+    if (fp) RECENT_LEAD_CREATES.set(fp, { ts: Date.now(), result });
+    return result;
+  })();
+
+  if (reqId) INFLIGHT_LEAD_CREATES.set(reqId, runCreate);
+  try {
+    return await runCreate;
+  } finally {
+    if (reqId) INFLIGHT_LEAD_CREATES.delete(reqId);
+  }
 }
 
 async function updateLead(userEmail, id, data) {
