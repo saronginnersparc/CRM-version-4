@@ -10,11 +10,23 @@ Production web CRM hosted on Vercel (`crm-version4.vercel.app`), backed by **Sup
    - Rendered by [api/app.js](api/app.js), which resolves `<?!= include('...') ?>` partials from root and `modules/<feature>/` and injects the `google.script.run` -> `/api/rpc` bridge.
    - Installable as a **PWA** (`public/manifest.json`, `public/sw.js`, `public/icon-192.png`, `public/icon-512.png`, `public/apple-touch-icon.png`) with safe-zone padded icons, a sidebar **`Install Inner SPARC App`** button, accurate iOS (`iPhone`/`iPad`/`MacIntel` touch) vs Android vs Messenger/FB in-app browser detection (Android `Go to Chrome` intent; iOS `x-safari-https://` direct Safari launch with `/?install=1` + 700ms fallback), **`Show Guide`** button + debounced `checkIosInstallTrigger()` on iOS Safari (zero `localStorage` lockout, highlights bottom Share `⎋` pointer), automatic Android stale-flag cleanup when `beforeinstallprompt` fires outside standalone mode, network-first `/api/` bypass, and a top-center high-contrast **"New CRM update available" (`Update Now` / `Later`)** service worker update banner.
 2. **Backend RPC Layer (`api/rpc.js`):**
-   - Serverless Node.js RPC dispatcher handling Leads (with in-flight `createRequestId` lock + 30s fingerprint duplicate-lead guard in `addLeadForSession`), Unassigned pagination, Messenger Inbox, Conversation Tags, Facebook Page Posts, Email Campaigns, Aftersales, Calendar Notes, GA4 Analytics, User Accounts, All Agents directory, and Incremental Backup Sync.
+   - Serverless Node.js RPC dispatcher handling Leads (with in-flight `createRequestId` lock + 30s fingerprint duplicate-lead guard in `addLeadForSession`), Agent/Admin PIN login + email PIN reset (`loginWithPin`, `requestPinResetCode`, `confirmPinReset`, `submitPinResetRequest` checking Supabase + Copy/Bridge Sheet `1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc`), Unassigned pagination, Messenger Inbox, Conversation Tags, Facebook Page Posts, Email Campaigns, Aftersales, Calendar Notes, GA4 Analytics, User Accounts, All Agents directory, and Incremental Backup Sync.
    - Uses short-lived in-memory caching (`10s–120s`) invalidated on writes, plus non-blocking background mirroring to the Backup Spreadsheet.
 3. **Database & Backup Storage:**
    - **Supabase (`vrghumdniniprisqrvan`):** Live CRM operational tables (`GMerged_Leads`, `Aftersales_Tracker`, `Lead_Activities`, `Admin_Accounts`, `Agent_Accounts`, `FB_Page_Access`, `Facebook_Post_Log`, etc.).
    - **Copy / Backup Spreadsheet (`1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc`):** Writable archive & backup mirror accessed via `_copy_crm_bridge`. Older records archived out of Supabase remain searchable via Archive Search.
+
+---
+
+## Database & Spreadsheet Connections
+
+| Connection / Resource | ID / Tab GID | Access | Used For |
+|---|---|---|---|
+| **Supabase Project** | `vrghumdniniprisqrvan` | Read / Write (no new tables) | Live CRM tables: `GMerged_Leads`, `Aftersales_Tracker`, `Lead_Activities`, `Admin_Accounts`, `Agent_Accounts`, `Agents`, `Agent_Calendar_Notes`, `FB_Page_Access`, `Facebook_Post_Log`, `Landing_Page_Leads`, `Lead_Transfer_Requests` |
+| **Copy / Bridge Spreadsheet** | `1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc` (default tab `gid=1925965208`; `Agent_Accounts` / `Admin_Accounts` tabs) | Read / Write (via `_copy_crm_bridge`) | Backup mirror & archive (`GMerged_Leads`, `Aftersales_Tracker`, `Lead_Activities`), plus fallback account/PIN lookup & sync for `loginWithPin` / PIN reset |
+| **Main CRM Spreadsheet** | `1C3sigfsBohetQv8RjgZAuwNutvqK6TQHYieIEy7imjU` | **STRICTLY READ-ONLY / UNTOUCHED** | Legacy Main Lead Center reference only (never write or `clasp push`) |
+| **All Agents Spreadsheet** | `1iW7QBTdePbT05Id-Dk7scd5vDKe0pO29x7702E7Vtjk` (`All Agents`, `gid=0`) | **STRICTLY READ-ONLY** | Read-only directory feed for `getAllAgents` (`gviz` query) |
+| **Buyer's Portal Spreadsheet** | `1IAVKGT3ZG2mi5dHTyneWPD6iAMerZjJKdGb21qn8Zho` | **STRICTLY READ-ONLY / UNTOUCHED** | Buyer Portal bridge reference (`BUYER_PORTAL_SPREADSHEET_ID`) |
 
 ---
 

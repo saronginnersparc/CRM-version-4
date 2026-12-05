@@ -1,5 +1,7 @@
 // Plain Node.js Vercel Serverless API for Inner SPARC CRM v4
-// Connects directly to Supabase REST API using Vercel Environment Variables.
+// Connects directly to Supabase (vrghumdniniprisqrvan) REST API using Vercel Environment Variables.
+// Copy/Bridge Spreadsheet: 1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc (default tab gid=1925965208; Agent_Accounts/Admin_Accounts tabs).
+// Strictly READ-ONLY on Main Lead Center (1C3sigfsBohetQv8RjgZAuwNutvqK6TQHYieIEy7imjU) & All Agents (1iW7QBTdePbT05Id-Dk7scd5vDKe0pO29x7702E7Vtjk).
 // Includes in-flight & short-window duplicate-lead guards for addLeadForSession.
 const crypto = require('crypto');
 
@@ -101,11 +103,14 @@ const MIRROR_SYNC_ORDER = [['GMerged_Leads', 'id'], ['Aftersales_Tracker', 'id']
 const MIRROR_SYNC_CHUNK = 250;
 const MIRROR_PENDING = { pks: new Map(), filters: new Map() };
 
+const COPY_BRIDGE_SPREADSHEET_ID = '1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc';
+const COPY_BRIDGE_DEFAULT_GID = '1925965208';
+
 function backupSheetId() {
   return String(
     process.env.BACKUP_SPREADSHEET_ID ||
     process.env.AY_SOURCE_SPREADSHEET_ID ||
-    '1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc'
+    COPY_BRIDGE_SPREADSHEET_ID
   ).trim();
 }
 
@@ -365,36 +370,251 @@ function verifySession(token) {
   return data;
 }
 
+function normalizePinStr(v) {
+  const s = String(v == null ? '' : v).trim();
+  if (!s) return '';
+  return /^\d{1,4}$/.test(s) ? s.padStart(4, '0') : s;
+}
+
+function matchAccountIdentifier(row, idLower) {
+  if (!row || !idLower) return false;
+  return (
+    String(row.email || '').trim().toLowerCase() === idLower ||
+    String(row.username || '').trim().toLowerCase() === idLower ||
+    String(row.name || '').trim().toLowerCase() === idLower
+  );
+}
+
+async function readCopyBridgeAccounts(sheetName) {
+  return memoRead(`sheetAcct:${sheetName}`, 30000, async () => {
+    try {
+      const sheetId = backupSheetId();
+      const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=out:json&headers=1&sheet=${encodeURIComponent(sheetName)}`;
+      const res = await fetch(url);
+      if (!res.ok) return [];
+      const text = await res.text();
+      const start = text.indexOf('{');
+      const end = text.lastIndexOf('}');
+      if (start < 0 || end < 0) return [];
+      const json = JSON.parse(text.slice(start, end + 1));
+      if (json.status !== 'ok' || !json.table) return [];
+      const cols = (json.table.cols || []).map(c => String(c.label || c.id || '').trim().toLowerCase());
+      const idx = name => cols.indexOf(name);
+      const cellStr = (r, i) => {
+        if (i < 0) return '';
+        const c = r.c && r.c[i];
+        if (!c || c.v === undefined || c.v === null) return '';
+        return String(c.f !== undefined && c.f !== null ? c.f : c.v).trim();
+      };
+      return (json.table.rows || []).map(r => ({
+        id: cellStr(r, idx('id')),
+        name: cellStr(r, idx('name')),
+        username: cellStr(r, idx('username')),
+        email: cellStr(r, idx('email')),
+        phone: cellStr(r, idx('phone')),
+        pin: cellStr(r, idx('pin')),
+        role: cellStr(r, idx('role')),
+        status: cellStr(r, idx('status')) || 'active',
+        createdAt: cellStr(r, idx('createdat'))
+      })).filter(a => a.email || a.username || a.name);
+    } catch (e) {
+      return [];
+    }
+  });
+}
+
+async function findAccountAcrossSources(identifier) {
+  const idLower = String(identifier || '').trim().toLowerCase();
+  if (!idLower) return null;
+
+  // 1. Check Supabase (vrghumdniniprisqrvan)
+  for (const [table, role] of [['Admin_Accounts', 'Admin'], ['Agent_Accounts', 'Agent']]) {
+    const rows = await sbSelectAll(table, 'select=*');
+    const match = rows.find(r => matchAccountIdentifier(r, idLower));
+    if (match) return { source: 'supabase', table, role, match };
+  }
+
+  // 2. Fallback to Copy/Bridge Spreadsheet (1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc)
+  for (const [table, role] of [['Admin_Accounts', 'Admin'], ['Agent_Accounts', 'Agent']]) {
+    const rows = await readCopyBridgeAccounts(table);
+    const match = rows.find(r => matchAccountIdentifier(r, idLower));
+    if (match) return { source: 'sheet', table, role, match };
+  }
+  return null;
+}
+
+const PIN_RESET_CODES = new Map();
+
 async function loginWithPin(identifier, pin) {
   if (!identifier || !pin) return { ok: false, error: 'Please enter your email/name and PIN.' };
   const idLower = String(identifier).trim().toLowerCase();
-  const pinStr = String(pin).trim();
+  const pinStr = normalizePinStr(pin);
 
-  for (const [table, role] of [['Admin_Accounts', 'Admin'], ['Agent_Accounts', 'Agent']]) {
-    const rows = await sbSelectAll(table, 'select=*');
-    const match = rows.find(r =>
-      String(r.email || '').trim().toLowerCase() === idLower ||
-      String(r.username || '').trim().toLowerCase() === idLower
-    );
+  // Check Supabase first, then Copy/Bridge Spreadsheet if missing or PIN out of sync
+  let inactiveError = null;
+  let wrongPinFound = false;
+
+  const sources = [
+    ['supabase', 'Admin_Accounts', 'Admin'],
+    ['supabase', 'Agent_Accounts', 'Agent'],
+    ['sheet', 'Admin_Accounts', 'Admin'],
+    ['sheet', 'Agent_Accounts', 'Agent']
+  ];
+
+  for (const [source, table, role] of sources) {
+    const rows = source === 'supabase'
+      ? await sbSelectAll(table, 'select=*')
+      : await readCopyBridgeAccounts(table);
+    const match = rows.find(r => matchAccountIdentifier(r, idLower));
     if (!match) continue;
+
     const status = String(match.status || 'active').trim().toLowerCase();
     if (status !== 'active') {
-      return { ok: false, error: 'This account is inactive. Contact an admin.' };
+      inactiveError = 'This account is inactive. Contact an admin.';
+      continue;
     }
-    if (String(match.pin || '').trim() !== pinStr) {
-      return { ok: false, error: 'Incorrect PIN.' };
+    if (normalizePinStr(match.pin) !== pinStr) {
+      wrongPinFound = true;
+      continue;
     }
+
     const email = String(match.email || '').trim();
+    const name = String(match.name || '').trim();
+    const phone = String(match.phone || '').trim();
+
+    // If authenticated via Copy/Bridge sheet, sync into Supabase in the background
+    if (source === 'sheet') {
+      const syncRow = {
+        _sheet_row: Date.now(),
+        id: match.id || ((role === 'Admin' ? 'AD' : 'AG') + Date.now()),
+        name,
+        email,
+        username: String(match.username || '').trim(),
+        phone,
+        pin: pinStr,
+        role,
+        status: 'active',
+        createdAt: match.createdAt || new Date().toISOString().split('T')[0]
+      };
+      sbFetch(table, { method: 'POST', body: [syncRow] }).then(() => invalidateMemo('acct:')).catch(() => {});
+    }
+
     return {
       ok: true,
-      email,
-      name: String(match.name || '').trim(),
-      phone: String(match.phone || '').trim(),
+      email: email || name,
+      name,
+      phone,
       role,
-      calendarToken: signSession(email, role)
+      calendarToken: signSession(email || name, role)
     };
   }
+
+  if (inactiveError && !wrongPinFound) return { ok: false, error: inactiveError };
+  if (wrongPinFound) return { ok: false, error: 'Incorrect PIN.' };
   return { ok: false, error: 'Invalid email or PIN.' };
+}
+
+async function requestPinResetCode(identifier) {
+  try {
+    const found = await findAccountAcrossSources(identifier);
+    if (!found) return { ok: false, error: 'No matching account found.' };
+    const { table, role, match } = found;
+    if (String(match.status || 'active').trim().toLowerCase() !== 'active') {
+      return { ok: false, error: 'This account is inactive. Contact an admin.' };
+    }
+    const email = String(match.email || '').trim();
+    if (!email || !email.includes('@')) {
+      return { ok: false, error: 'This account has no email on file. Use "Request admin reset" below.' };
+    }
+
+    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const key = String(identifier).trim().toLowerCase();
+    PIN_RESET_CODES.set(key, {
+      code,
+      exp: Date.now() + 15 * 60 * 1000,
+      table,
+      role,
+      id: match.id,
+      email,
+      match
+    });
+
+    const subject = 'Inner SPARC CRM — Your PIN Reset Code';
+    const html = `<p>Hi ${String(match.name || email).replace(/</g, '&lt;')},</p><p>Your 6-digit PIN reset code is: <strong style="font-size:20px;letter-spacing:3px;">${code}</strong></p><p>This code expires in 15 minutes.</p>`;
+    const plain = `Your Inner SPARC CRM 6-digit PIN reset code is: ${code} (expires in 15 minutes).`;
+    const res = await callBuyerPortalWebApp('sendBridgeEmailBatch', {
+      replyTo: email,
+      messages: [{ to: email, subject, html, plain }]
+    });
+    if (!res || !res.ok) {
+      return { ok: false, error: (res && res.error) || 'Could not send reset email. Try "Request admin reset" below.' };
+    }
+    const masked = email.replace(/(^[^@]{1,2})[^@]*(@.*$)/, '$1***$2');
+    return { ok: true, message: `6-digit code sent to ${masked}. Check your inbox.` };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function confirmPinReset(identifier, code, newPin) {
+  try {
+    const key = String(identifier || '').trim().toLowerCase();
+    const entry = PIN_RESET_CODES.get(key);
+    if (!entry || entry.exp < Date.now()) {
+      return { ok: false, error: 'Reset code expired or not found. Request a new code.' };
+    }
+    if (String(code || '').trim() !== entry.code) {
+      return { ok: false, error: 'Invalid 6-digit code.' };
+    }
+    const pinStr = String(newPin || '').trim();
+    if (!/^\d{4}$/.test(pinStr)) {
+      return { ok: false, error: 'PIN must be 4 digits.' };
+    }
+
+    const existing = entry.id
+      ? await sbSelectAll(entry.table, `select=id&id=eq.${encodeURIComponent(entry.id)}`)
+      : [];
+    if (existing.length > 0) {
+      await sbFetch(`${entry.table}?id=eq.${encodeURIComponent(entry.id)}`, {
+        method: 'PATCH',
+        body: { pin: pinStr }
+      });
+    } else {
+      await sbFetch(entry.table, {
+        method: 'POST',
+        body: [{
+          _sheet_row: Date.now(),
+          id: entry.id || ((entry.role === 'Admin' ? 'AD' : 'AG') + Date.now()),
+          name: String(entry.match.name || '').trim(),
+          email: entry.email,
+          username: String(entry.match.username || '').trim(),
+          phone: String(entry.match.phone || '').trim(),
+          pin: pinStr,
+          role: entry.role,
+          status: 'active',
+          createdAt: entry.match.createdAt || new Date().toISOString().split('T')[0]
+        }]
+      });
+    }
+    PIN_RESET_CODES.delete(key);
+    invalidateMemo('acct:');
+    invalidateMemo('sheetAcct:');
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+async function submitPinResetRequest(payload) {
+  try {
+    const u = String((payload && payload.usernameOrEmail) || '').trim();
+    const phone = String((payload && payload.phone) || '').trim();
+    if (!u || !phone) return { ok: false, error: 'Account identifier and phone are required.' };
+    await addLeadActivity(u, 'PIN_RESET', 'PIN Reset Request', `User: ${u} | Phone: ${phone}`).catch(() => {});
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
 }
 
 async function getAgents() {
@@ -5524,6 +5744,9 @@ const HANDLERS = {
   requestDownpaymentMonthRevisionForCRM,
   updateDownpaymentTermForCRM,
   loginWithPin,
+  requestPinResetCode,
+  confirmPinReset,
+  submitPinResetRequest,
   getAgents,
   getLookups,
   getFastDashboardForSession,
