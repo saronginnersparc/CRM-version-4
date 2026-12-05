@@ -414,11 +414,13 @@ async function runIncrementalCopySync(options) {
 
       await saveBackupSyncCheckpoint_(runStartedIso, checkpoint._sheet_row);
       const mode = forceFullRecent ? 'full-snapshot' : 'incremental';
+      const fetchedTotal = Object.values(perTableCounts).reduce((sum, n) => sum + (Number(n) || 0), 0);
       const summary = {
         ok: true,
         mode,
         sinceIso,
         lastSyncedAt: runStartedIso,
+        fetchedTotal,
         synced,
         updated,
         skipped,
@@ -428,12 +430,14 @@ async function runIncrementalCopySync(options) {
       await logSystemExecution(
         'SYS_CRON_SYNC',
         'SUCCESS',
-        `[${mode}] Synced ${synced} new, ${updated} updated (${skipped} skipped) across ${tables.length} table(s) in ${summary.durationMs}ms`,
-        { mode, synced, updated, skipped, perTableCounts, lastSyncedAt: runStartedIso }
+        `[${mode}] Checked ${fetchedTotal} rows across ${tables.length} table(s): ${synced} new, ${updated} updated, ${skipped} unchanged (${summary.durationMs}ms)`,
+        { mode, fetchedTotal, synced, updated, skipped, perTableCounts, lastSyncedAt: runStartedIso }
       ).catch(() => {});
+      await flushBackupMirror().catch(() => {});
       return summary;
     } catch (err) {
       await logSystemExecution('SYS_CRON_SYNC', 'ERROR', String((err && err.message) || err), {}).catch(() => {});
+      await flushBackupMirror().catch(() => {});
       throw err;
     } finally {
       INCREMENTAL_CRON_SYNC_LOCK = null;
@@ -6118,10 +6122,12 @@ async function updateSupportReportStatus(adminEmail, id, status, adminNotes) {
   }
 }
 
-async function readMirrorSheetTab(sheetName, ttlMs) {
+async function readMirrorSheetTab(sheetName, ttlMs, bypassCache) {
+  if (bypassCache) invalidateMemo(`mirrorTab:${sheetName}`);
   return memoRead(`mirrorTab:${sheetName}`, ttlMs || 30000, async () => {
     const sheetId = backupSheetId();
-    const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=out:json&headers=1&sheet=${encodeURIComponent(sheetName)}`;
+    const cacheBust = bypassCache ? `&_t=${Date.now()}` : '';
+    const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=out:json&headers=1&sheet=${encodeURIComponent(sheetName)}${cacheBust}`;
     const res = await fetch(url);
     if (!res.ok) throw new Error(`Mirror sheet ${sheetName} read failed (${res.status})`);
     const text = await res.text();
@@ -6183,8 +6189,8 @@ async function getItSystemAndRaffleReport(paramsOrToken, periodOpt, forceRefresh
 
     // ZERO Supabase egress: read exclusively from Primary Mirror Spreadsheet (1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc)
     const [rawActivities, rawAgents] = await Promise.all([
-      readMirrorSheetTab('Lead_Activities', 30000),
-      readMirrorSheetTab('Agent_Accounts', 60000).catch(() => [])
+      readMirrorSheetTab('Lead_Activities', 30000, forceRefresh),
+      readMirrorSheetTab('Agent_Accounts', 60000, forceRefresh).catch(() => [])
     ]);
 
     const emailToAgentName = new Map();
@@ -6219,7 +6225,7 @@ async function getItSystemAndRaffleReport(paramsOrToken, periodOpt, forceRefresh
       const agentCol = String(r.agent || '').trim();
       const ts = Date.parse(createdAt) || 0;
 
-      if (leadId === 'SYS_CRON_SYNC' || leadId === 'SYS_MSG_AUTOCAPTURE' || type.toLowerCase() === 'system') {
+      if (leadId === 'SYS_CRON_SYNC' || leadId === 'SYS_MSG_AUTOCAPTURE' || type.toLowerCase() === 'system' || author.toUpperCase() === 'SYSTEM' || agentCol.toUpperCase() === 'SYSTEM') {
         let parsed = null;
         try { parsed = JSON.parse(desc); } catch (ignore) {}
         const jobEntry = {
@@ -6239,7 +6245,7 @@ async function getItSystemAndRaffleReport(paramsOrToken, periodOpt, forceRefresh
         return;
       }
 
-      if (leadId === 'PIN_RESET' || author.toUpperCase() === 'SYSTEM' || agentCol.toUpperCase() === 'SYSTEM') return;
+      if (leadId === 'PIN_RESET') return;
       if (cutoffMs > 0 && ts > 0 && ts < cutoffMs) return;
 
       const rawActor = agentCol || author;
@@ -6321,6 +6327,7 @@ async function runItManualAutoCapture(token) {
     return { ok: false, error: 'Restricted to IT and Admin accounts.' };
   }
   const res = await autoCaptureMessengerContactsBatch({ force: true });
+  await flushBackupMirror().catch(() => {});
   invalidateMemo('mirrorTab:');
   return res;
 }

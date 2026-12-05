@@ -1153,7 +1153,8 @@
     google.script.run.withSuccessHandler(function (r) {
       if (btn) { btn.disabled = false; btn.textContent = 'Run Sync Now'; }
       if (!r || !r.ok) { showToast((r && r.error) || 'Sync failed.', true); return; }
-      showToast('Sync complete (' + (r.synced || 0) + ' new, ' + (r.updated || 0) + ' updated).');
+      var checked = Number(r.fetchedTotal || 0);
+      showToast('Sync complete (' + checked + ' checked, ' + (r.synced || 0) + ' new, ' + (r.updated || 0) + ' updated).');
       loadItMonitorAndRaffle(true);
     }).withFailureHandler(function (err) {
       if (btn) { btn.disabled = false; btn.textContent = 'Run Sync Now'; }
