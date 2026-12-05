@@ -8,7 +8,7 @@ Production web CRM hosted on Vercel (`crm-version4.vercel.app`), backed by **Sup
 
 1. **Frontend & App Shell (`Index.html`, `Styles.html`, `Javascript.html`, `public/`):**
    - Rendered by [api/app.js](api/app.js), which resolves `<?!= include('...') ?>` partials from root and `modules/<feature>/` and injects the `google.script.run` -> `/api/rpc` bridge.
-   - Installable as a **PWA** (`public/manifest.json`, `public/sw.js`, `public/icon-192.png`, `public/icon-512.png`, `public/apple-touch-icon.png`) with safe-zone padded icons, a sidebar **`Install Inner SPARC App`** button, smart Android/iOS install modal, standalone/installed-app detection (`display-mode`, `navigator.getInstalledRelatedApps()`, `appinstalled`, `localStorage` `inner_sparc_pwa_installed`), and network-first `/api/` bypass.
+   - Installable as a **PWA** (`public/manifest.json`, `public/sw.js`, `public/icon-192.png`, `public/icon-512.png`, `public/apple-touch-icon.png`) with safe-zone padded icons, a sidebar **`Install Inner SPARC App`** button, smart Android/iOS install modal, standalone/installed-app detection (`display-mode`, `navigator.getInstalledRelatedApps()`, `appinstalled`, `localStorage` `inner_sparc_pwa_installed`), network-first `/api/` bypass, and a non-intrusive **"New CRM update available" (`Update Now` / `Later`)** service worker update toast so deployments never auto-reload while agents are typing.
 2. **Backend RPC Layer (`api/rpc.js`):**
    - Serverless Node.js RPC dispatcher handling Leads, Unassigned pagination, Messenger Inbox, Conversation Tags, Facebook Page Posts, Email Campaigns, Aftersales, Calendar Notes, GA4 Analytics, User Accounts, All Agents directory, and Incremental Backup Sync.
    - Uses short-lived in-memory caching (`10s–120s`) invalidated on writes, plus non-blocking background mirroring to the Backup Spreadsheet.
@@ -37,7 +37,7 @@ Also **do not add new Supabase tables** without explicit approval.
 | `api/app.js` | Vercel SSR shell endpoint resolving `Index.html` and `modules/**/*.html` includes |
 | `api/rpc.js` | Main serverless RPC API for Supabase, Meta Graph API, GA4, and bridge calls |
 | `public/` | PWA assets (`manifest.json`, `sw.js`, `icon-192.png`, `icon-512.png`, `apple-touch-icon.png`) |
-| `Index.html`, `Styles.html`, `Javascript.html` | Root CRM shell, global styles, sidebar (`Install Inner SPARC App` button), smart PWA install modal & installed-app detection, and shared client helpers |
+| `Index.html`, `Styles.html`, `Javascript.html` | Root CRM shell, global styles, sidebar (`Install Inner SPARC App` button), smart PWA install modal & installed-app detection, non-intrusive `"Update Now"` SW toast, and shared client helpers |
 | `vercel.json`, `package.json` | Vercel routing, function `maxDuration`, `includeFiles`, and Node config |
 | `supabase_schema_parity.sql`, `supabase_cleanup_inactive.sql` | Idempotent Supabase schema parity & cleanup SQL scripts |
 | `modules/leads/` | Leads table/board UI (`Leads.html`, `Leads.js.html`) and Apps Script sync refs (`LandingPageSync.js`, `SupabaseLeads.js`) |

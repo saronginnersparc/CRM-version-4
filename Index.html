@@ -1,8 +1,8 @@
 <!-- =========================================================
     Index.html
     Main CRM application shell, sidebar navigation (including
-    Install Inner SPARC App button), page containers, and smart
-    PWA install modal with standalone/installed-app detection.
+    Install Inner SPARC App button), page containers, smart
+    PWA install modal, and non-intrusive "Update Now" SW toast.
 ========================================================= -->
 <!DOCTYPE html>
 <html>
@@ -22,11 +22,68 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
   <script>
-  if ('serviceWorker' in navigator) {
-    window.addEventListener('load', function () {
-      navigator.serviceWorker.register('/sw.js').catch(function () {});
+  (function () {
+    if (!('serviceWorker' in navigator)) return;
+    var waitingWorker = null;
+    var userConfirmedUpdate = false;
+    var reloading = false;
+    var dismissedUpdate = false;
+
+    window.__showSwUpdateBanner = function (worker) {
+      if (!worker || dismissedUpdate) return;
+      waitingWorker = worker;
+      var toast = document.getElementById('sw-update-toast');
+      if (toast) toast.classList.add('show');
+    };
+
+    window.applySwUpdateNow = function () {
+      if (!waitingWorker) return;
+      userConfirmedUpdate = true;
+      var btn = document.getElementById('sw-update-now-btn');
+      if (btn) { btn.disabled = true; btn.textContent = 'Updating...'; }
+      waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+    };
+
+    window.dismissSwUpdateToast = function () {
+      dismissedUpdate = true;
+      var toast = document.getElementById('sw-update-toast');
+      if (toast) toast.classList.remove('show');
+    };
+
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (!userConfirmedUpdate || reloading) return;
+      reloading = true;
+      window.location.reload();
     });
-  }
+
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('/sw.js').then(function (reg) {
+        if (reg.waiting && navigator.serviceWorker.controller) {
+          window.__showSwUpdateBanner(reg.waiting);
+        }
+        reg.addEventListener('updatefound', function () {
+          var newWorker = reg.installing;
+          if (!newWorker) return;
+          newWorker.addEventListener('statechange', function () {
+            if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+              dismissedUpdate = false;
+              window.__showSwUpdateBanner(newWorker);
+            }
+          });
+        });
+
+        // Periodically check for updates in the background without auto-reloading
+        document.addEventListener('visibilitychange', function () {
+          if (document.visibilityState === 'visible') {
+            reg.update().catch(function () {});
+          }
+        });
+        setInterval(function () {
+          reg.update().catch(function () {});
+        }, 5 * 60 * 1000);
+      }).catch(function () {});
+    });
+  })();
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -1495,6 +1552,32 @@
     });
   })();
   </script>
+
+  <!-- Non-Intrusive Service Worker Update Toast -->
+  <style>
+    #sw-update-toast {
+      position: fixed; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+      z-index: 9998; display: none; align-items: center; gap: 10px;
+      background: #1a237e; color: #ffffff;
+      border: 1px solid rgba(255,255,255,0.18); border-radius: 12px;
+      box-shadow: 0 12px 30px rgba(15, 23, 42, 0.28);
+      padding: 10px 14px; font-family: inherit; font-size: 13px;
+      max-width: calc(100vw - 32px);
+    }
+    #sw-update-toast.show { display: flex; animation: pwaFadeIn .2s ease-out; }
+    .sw-toast-msg { font-weight: 600; white-space: nowrap; }
+    .sw-toast-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .sw-btn-later { border: 1px solid rgba(255,255,255,0.35); background: transparent; color: #e2e8f0; border-radius: 8px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
+    .sw-btn-now { border: 0; background: #ffffff; color: #1a237e; border-radius: 8px; padding: 5px 12px; font-size: 12px; font-weight: 700; cursor: pointer; }
+    .sw-btn-now:disabled { opacity: 0.75; cursor: default; }
+  </style>
+  <div id="sw-update-toast" role="status" aria-live="polite">
+    <span class="sw-toast-msg">New CRM update available</span>
+    <div class="sw-toast-actions">
+      <button type="button" class="sw-btn-later" onclick="dismissSwUpdateToast()">Later</button>
+      <button type="button" id="sw-update-now-btn" class="sw-btn-now" onclick="applySwUpdateNow()">Update Now</button>
+    </div>
+  </div>
 
 </body>
 </html>
