@@ -1481,6 +1481,33 @@
             </table>
           </div>
         </div>
+
+        <div class="card" id="gfb-requests-card" style="margin-top:16px;">
+          <div class="card-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <div>
+              <h3 style="margin:0;">Page Access Requests</h3>
+              <div style="font-size:12px;color:var(--text-soft);">Agent requests to connect and assign Facebook Pages</div>
+            </div>
+            <button type="button" class="btn btn-outline btn-sm" onclick="loadItFbPageAccessRequests_()">&#8635; Refresh Requests</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Agent</th>
+                  <th>Facebook Page Name</th>
+                  <th>Current Manager</th>
+                  <th>Requested At</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="gfb-requests-body">
+                <tr><td colspan="6" style="text-align:center;padding:16px;color:var(--text-soft);">Loading requests…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
 
       <!-- ---------------- IT AGENT ACTIVITY & RAFFLE RANK ---------------- -->

@@ -2957,8 +2957,9 @@
 
   function openItFbPagesPage() {
     if (!isItRole()) return;
-    toggleGlobalFbSingleForm_(false);
+    if (typeof toggleGlobalFbSingleForm_ === 'function') toggleGlobalFbSingleForm_(false);
     loadGlobalFbPages_(false);
+    loadItFbPageAccessRequests_();
     google.script.run.withSuccessHandler(function (res) {
       if (res && res.ok && res.state) {
         renderGfbBackfillProgress_(res.state);
@@ -2967,6 +2968,54 @@
         }
       }
     }).getMessengerBackfillStatus(CURRENT_USER && CURRENT_USER.calendarToken);
+  }
+
+  function loadItFbPageAccessRequests_() {
+    if (!isItRole()) return;
+    var tbody = document.getElementById('gfb-requests-body');
+    google.script.run.withSuccessHandler(function (res) {
+      if (!tbody) return;
+      if (!res || !res.ok) {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:14px;color:#b91c1c;">' + escapeHtml((res && res.error) || 'Failed to load requests.') + '</td></tr>';
+        return;
+      }
+      var list = Array.isArray(res.requests) ? res.requests : [];
+      if (!list.length) {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:14px;color:var(--text-soft);">No Page access requests yet.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = list.map(function (r) {
+        var safeId = escapeHtml(r.id).replace(/'/g, '');
+        var dt = r.createdAt ? new Date(r.createdAt).toLocaleString() : '—';
+        var tone = r.status === 'Connected' || r.status === 'Access Granted' ? 'green'
+          : (r.status === 'In Review' ? 'yellow'
+          : (r.status === 'Rejected' ? 'red' : 'gray'));
+        return '<tr>' +
+          '<td><strong>' + escapeHtml(r.agentName || '') + '</strong><br><small style="color:var(--text-soft);">' + escapeHtml(r.agentEmail || '') + '</small></td>' +
+          '<td><strong>' + escapeHtml(r.pageName || '') + '</strong></td>' +
+          '<td>' + escapeHtml(r.currentManager || '—') + '</td>' +
+          '<td><small>' + escapeHtml(dt) + '</small></td>' +
+          '<td>' + gfbBadge_(r.status || 'Pending', tone) + '</td>' +
+          '<td style="white-space:nowrap;">' +
+            '<button type="button" class="btn btn-outline btn-sm" onclick="updateItFbPageRequestStatus_(\'' + safeId + '\',\'In Review\')">In Review</button> ' +
+            '<button type="button" class="btn btn-outline btn-sm" onclick="updateItFbPageRequestStatus_(\'' + safeId + '\',\'Access Granted\')">Access Granted</button> ' +
+            '<button type="button" class="btn btn-outline btn-sm" onclick="updateItFbPageRequestStatus_(\'' + safeId + '\',\'Connected\')">Connected</button> ' +
+            '<button type="button" class="btn btn-outline btn-sm" onclick="updateItFbPageRequestStatus_(\'' + safeId + '\',\'Rejected\')">Reject</button>' +
+          '</td>' +
+        '</tr>';
+      }).join('');
+    }).withFailureHandler(function (err) {
+      if (tbody) tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:14px;color:#b91c1c;">' + escapeHtml((err && err.message) || 'Failed to load requests.') + '</td></tr>';
+    }).getFacebookPageAccessRequests(CURRENT_USER && CURRENT_USER.calendarToken);
+  }
+
+  function updateItFbPageRequestStatus_(requestId, status) {
+    if (!isItRole()) return;
+    google.script.run.withSuccessHandler(function (res) {
+      if (!res || !res.ok) { showToast((res && res.error) || 'Update failed.', true); return; }
+      showToast('Request marked: ' + status);
+      loadItFbPageAccessRequests_();
+    }).withFailureHandler(onError).updateFacebookPageAccessRequestStatus(CURRENT_USER && CURRENT_USER.calendarToken, requestId, status);
   }
 
   function closeGfbAddMenu_() {

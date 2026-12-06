@@ -8965,7 +8965,104 @@ async function getLandingPageSyncStatus(token) {
   return { ok: true, summary, lastSync: state.updatedAt || '', sources: srcStates, registry };
 }
 
+const FB_PAGE_REQUEST_STATUSES = new Set(['Pending', 'In Review', 'Access Granted', 'Connected', 'Rejected']);
+
+async function submitFacebookPageAccessRequest(token, data = {}) {
+  try {
+    const session = verifySession(token);
+    const email = String(session.email || '').trim().toLowerCase();
+    const pageName = String((data && data.pageName) || '').trim().slice(0, 160);
+    const currentManager = String((data && data.currentManager) || '').trim().slice(0, 160);
+    if (!pageName) return { ok: false, error: 'Facebook Page Name is required.' };
+    if (!currentManager) return { ok: false, error: 'Please enter who currently has access to the Page.' };
+
+    const agentName = (await resolveActorDisplayName(email, '')) || email;
+    const nowIso = new Date().toISOString();
+    const payload = {
+      __type: 'fb-page-access-request',
+      archivedAt: '__config__',
+      id: 'FBAR-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+      agentEmail: email,
+      agentName,
+      pageName,
+      currentManager,
+      status: 'Pending',
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    await sbFetch('Facebook_Post_Log', {
+      method: 'POST',
+      body: [{ _sheet_row: Date.now(), submission: JSON.stringify(payload) }]
+    });
+    return { ok: true, request: payload };
+  } catch (e) {
+    if (String((e && e.message) || '').startsWith('SESSION_EXPIRED:')) throw e;
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+async function getFacebookPageAccessRequests(token) {
+  const user = verifyItRoleForFbPages_(token);
+  if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
+  const rows = await sbSelectAll(
+    'Facebook_Post_Log',
+    'select=submission,_sheet_row&submission=like.*%22__type%22%3A%22fb-page-access-request%22*&order=_sheet_row.desc'
+  ).catch(() => []);
+  const requests = [];
+  for (const r of rows) {
+    try {
+      const p = JSON.parse(r.submission || '{}');
+      if (p && p.__type === 'fb-page-access-request' && p.id) {
+        requests.push({
+          id: String(p.id),
+          agentEmail: String(p.agentEmail || ''),
+          agentName: String(p.agentName || p.agentEmail || ''),
+          pageName: String(p.pageName || ''),
+          currentManager: String(p.currentManager || ''),
+          status: String(p.status || 'Pending'),
+          createdAt: String(p.createdAt || ''),
+          updatedAt: String(p.updatedAt || ''),
+          _sheet_row: r._sheet_row
+        });
+      }
+    } catch {}
+  }
+  return { ok: true, requests };
+}
+
+async function updateFacebookPageAccessRequestStatus(token, requestId, nextStatus) {
+  const user = verifyItRoleForFbPages_(token);
+  if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
+  const id = String(requestId || '').trim();
+  const status = String(nextStatus || '').trim();
+  if (!id) return { ok: false, error: 'Request ID is required.' };
+  if (!FB_PAGE_REQUEST_STATUSES.has(status)) return { ok: false, error: 'Invalid request status.' };
+
+  const rows = await sbSelectAll(
+    'Facebook_Post_Log',
+    'select=submission,_sheet_row&submission=like.*%22__type%22%3A%22fb-page-access-request%22*&order=_sheet_row.desc'
+  ).catch(() => []);
+  for (const r of rows) {
+    try {
+      const p = JSON.parse(r.submission || '{}');
+      if (p && p.__type === 'fb-page-access-request' && String(p.id) === id) {
+        p.status = status;
+        p.updatedAt = new Date().toISOString();
+        await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(r._sheet_row))}`, {
+          method: 'PATCH',
+          body: { submission: JSON.stringify(p), db_updated_at: p.updatedAt }
+        });
+        return { ok: true, request: p };
+      }
+    } catch {}
+  }
+  return { ok: false, error: 'Page access request not found.' };
+}
+
 const HANDLERS = {
+  submitFacebookPageAccessRequest,
+  getFacebookPageAccessRequests,
+  updateFacebookPageAccessRequestStatus,
   getAgentCalendarReminderNotifications,
   getLeadDetailsForSession,
   runLandingPageSync,
