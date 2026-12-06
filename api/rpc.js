@@ -1472,9 +1472,16 @@ const GA_TRACKED_EVENTS = [
   'lead_claimed', 'lead_transferred', 'email_automation_triggered'
 ];
 
+const GA_CACHE_TTL_MS = 10 * 60 * 1000;
+let GA4_TOKEN_CACHE = { token: '', exp: 0, keyHash: '' };
+
 async function getGoogleServiceAccountAccessToken_(saJson) {
   const sa = typeof saJson === 'string' ? JSON.parse(saJson) : saJson;
   if (!sa || !sa.client_email || !sa.private_key) throw new Error('Invalid GA4 service account JSON.');
+  const keyHash = crypto.createHash('sha256').update(sa.client_email + '|' + sa.private_key).digest('hex');
+  if (GA4_TOKEN_CACHE.token && GA4_TOKEN_CACHE.keyHash === keyHash && Date.now() < GA4_TOKEN_CACHE.exp - 60000) {
+    return GA4_TOKEN_CACHE.token;
+  }
   const now = Math.floor(Date.now() / 1000);
   const b64url = obj => Buffer.from(JSON.stringify(obj)).toString('base64url');
   const header = b64url({ alg: 'RS256', typ: 'JWT' });
@@ -1490,16 +1497,31 @@ async function getGoogleServiceAccountAccessToken_(saJson) {
   const sig = signer.sign(sa.private_key, 'base64url');
   const jwt = `${header}.${claim}.${sig}`;
 
-  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${encodeURIComponent(jwt)}`
-  });
-  const tokenJson = await tokenRes.json();
-  if (!tokenRes.ok || !tokenJson.access_token) {
-    throw new Error(tokenJson.error_description || tokenJson.error || 'Failed to get Google OAuth token.');
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+  try {
+    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${encodeURIComponent(jwt)}`,
+      signal: ctrl.signal
+    });
+    const tokenJson = await tokenRes.json();
+    if (!tokenRes.ok || !tokenJson.access_token) {
+      throw new Error(tokenJson.error_description || tokenJson.error || 'Failed to get Google OAuth token.');
+    }
+    GA4_TOKEN_CACHE = {
+      token: tokenJson.access_token,
+      exp: Date.now() + (Number(tokenJson.expires_in || 3600) * 1000),
+      keyHash
+    };
+    return tokenJson.access_token;
+  } catch (err) {
+    if (err && err.name === 'AbortError') throw new Error('Google OAuth token request timed out after 8s.');
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
-  return tokenJson.access_token;
 }
 
 async function fetchGa4DirectBatch_(pid, days, accessToken) {
@@ -1557,26 +1579,16 @@ async function getAnalyticsReport(adminEmail, days, forceRefresh) {
     const cacheKey = `ga4:${d}`;
     if (forceRefresh === true) invalidateMemo(cacheKey);
 
-    return await memoRead(cacheKey, 120000, async () => {
+    return await memoRead(cacheKey, GA_CACHE_TTL_MS, async () => {
       const pid = String(process.env.GA4_PROPERTY_ID || '').trim();
       const saRaw = String(process.env.GA4_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '').trim();
-      if (pid && saRaw) {
-        const accessToken = await getGoogleServiceAccountAccessToken_(saRaw);
-        return await fetchGa4DirectBatch_(pid, d, accessToken);
+      if (!pid || !saRaw) {
+        throw new Error('GA4 analytics is not configured on Vercel (set GA4_PROPERTY_ID and GA4_SERVICE_ACCOUNT_JSON).');
       }
-
-      // Fallback via bridge with 10s timeout guard
-      const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('GA4 analytics request timed out after 10s. Please retry.')), 10000)
-      );
-      const bridgeRes = await Promise.race([
-        callBuyerPortalWebApp('getAnalyticsReport', { adminEmail: String(adminEmail || ''), days: d }),
-        timeoutPromise
-      ]);
-      if (!bridgeRes || !bridgeRes.ok) {
-        throw new Error((bridgeRes && bridgeRes.error) || 'GA4 analytics is not configured on Vercel (set GA4_PROPERTY_ID and GA4_SERVICE_ACCOUNT_JSON).');
-      }
-      return bridgeRes;
+      const accessToken = await getGoogleServiceAccountAccessToken_(saRaw);
+      const report = await fetchGa4DirectBatch_(pid, d, accessToken);
+      if (report && report.data) report.data.fetchedAt = new Date().toISOString();
+      return report;
     });
   } catch (e) {
     return { ok: false, error: String((e && e.message) || e) };
@@ -3968,7 +3980,7 @@ const DB_ARCHIVABLE_TABLES = [
 
 async function requireActiveAdmin(email) {
   const emailLower = String(email || '').trim().toLowerCase();
-  const admins = await sbSelectAll('Admin_Accounts', 'select=email,status');
+  const admins = await getCachedAdminAccounts();
   const ok = admins.some(a =>
     String(a.email || '').trim().toLowerCase() === emailLower &&
     String(a.status || 'active').trim().toLowerCase() === 'active'

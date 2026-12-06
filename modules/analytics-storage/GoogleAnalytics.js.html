@@ -110,47 +110,70 @@ function gaSetStatus_(msg, isError) {
   var st = document.getElementById('ga-status'), ct = document.getElementById('ga-content');
   if (!st || !ct) return;
   st.style.display = msg ? '' : 'none';
-  st.innerHTML = msg ? '<div class="empty-state"' + (isError ? ' style="color:var(--danger);"' : '') + '>' + gaEsc_(msg) + '</div>' : '';
+  if (!msg) {
+    st.innerHTML = '';
+  } else if (isError) {
+    var lastNote = GA_LAST_SUCCESS_AT_
+      ? '<div style="font-size:12px;color:var(--muted);margin-top:6px;">Last successful load: ' + gaEsc_(new Date(GA_LAST_SUCCESS_AT_).toLocaleString()) + '</div>'
+      : '';
+    st.innerHTML = '<div class="empty-state" style="color:var(--danger);"><div>' + gaEsc_(msg) + '</div>' +
+      lastNote + '<button type="button" class="btn btn-outline" style="margin-top:10px;" onclick="loadAnalyticsPage(true)">Retry</button></div>';
+  } else {
+    st.innerHTML = '<div class="empty-state">' + gaEsc_(msg) + '</div>';
+  }
   ct.style.display = msg ? 'none' : '';
 }
 
 var GA_REPORT_CACHE_ = {};
-var GA_REPORT_TTL_MS_ = 120000;
+var GA_REPORT_TTL_MS_ = 600000;
+var GA_LAST_SUCCESS_AT_ = '';
+
+function gaUpdateTimestamp_(iso) {
+  var el = document.getElementById('ga-last-updated');
+  if (iso) GA_LAST_SUCCESS_AT_ = iso;
+  if (el) el.textContent = GA_LAST_SUCCESS_AT_ ? '· Last updated ' + new Date(GA_LAST_SUCCESS_AT_).toLocaleTimeString() : '';
+}
 
 function loadAnalyticsPage(forceRefresh) {
-  if (typeof isAdmin !== 'function' || !isAdmin()) { gaSetStatus_('Analytics is available to Admins only.', true); return; }
-  var rangeEl = document.getElementById('ga-range');
-  var days = rangeEl ? Number(rangeEl.value) || 28 : 28;
-  var cached = GA_REPORT_CACHE_[days];
-  if (!forceRefresh && cached && (Date.now() - cached.at) < GA_REPORT_TTL_MS_) {
-    gaSetStatus_('');
-    renderAnalyticsPage_(cached.data);
-    return;
+  try {
+    if (typeof isAdmin !== 'function' || !isAdmin()) { gaSetStatus_('Analytics is available to Admins only.', true); return; }
+    var rangeEl = document.getElementById('ga-range');
+    var days = rangeEl ? Number(rangeEl.value) || 28 : 28;
+    var cached = GA_REPORT_CACHE_[days];
+    if (!forceRefresh && cached && (Date.now() - cached.at) < GA_REPORT_TTL_MS_) {
+      gaSetStatus_('');
+      gaUpdateTimestamp_(cached.data && cached.data.fetchedAt);
+      renderAnalyticsPage_(cached.data);
+      return;
+    }
+
+    var ticket = beginLoad('analytics');
+    var settled = false;
+    gaSetStatus_('Loading analytics…');
+    var timer = setTimeout(function () {
+      if (settled || isStale(ticket)) return;
+      settled = true;
+      gaSetStatus_('Unable to load Google Analytics (request timed out).', true);
+    }, 12000);
+
+    google.script.run.withSuccessHandler(function (res) {
+      if (settled || isStale(ticket)) return;
+      settled = true;
+      clearTimeout(timer);
+      if (!res || !res.ok) { gaSetStatus_((res && res.error) || 'Unable to load Google Analytics.', true); return; }
+      GA_REPORT_CACHE_[days] = { at: Date.now(), data: res.data };
+      gaUpdateTimestamp_((res.data && res.data.fetchedAt) || new Date().toISOString());
+      gaSetStatus_('');
+      renderAnalyticsPage_(res.data);
+    }).withFailureHandler(function (err) {
+      if (settled || isStale(ticket)) return;
+      settled = true;
+      clearTimeout(timer);
+      gaSetStatus_((err && err.message) || 'Unable to load Google Analytics.', true);
+    }).getAnalyticsReport(CURRENT_USER && CURRENT_USER.email, days, forceRefresh === true);
+  } catch (e) {
+    gaSetStatus_((e && e.message) || 'Unable to load Google Analytics.', true);
   }
-
-  var ticket = beginLoad('analytics');
-  var settled = false;
-  gaSetStatus_('Loading analytics…');
-  var timer = setTimeout(function () {
-    if (settled || isStale(ticket)) return;
-    settled = true;
-    gaSetStatus_('GA4 request timed out. Click Refresh to try again.', true);
-  }, 12000);
-
-  google.script.run.withSuccessHandler(function (res) {
-    if (settled || isStale(ticket)) return;
-    settled = true;
-    clearTimeout(timer);
-    if (!res || !res.ok) { gaSetStatus_((res && res.error) || 'Unable to load analytics.', true); return; }
-    GA_REPORT_CACHE_[days] = { at: Date.now(), data: res.data };
-    gaSetStatus_('');
-    renderAnalyticsPage_(res.data);
-  }).withFailureHandler(function (err) {
-    if (settled || isStale(ticket)) return;
-    settled = true;
-    clearTimeout(timer);
-    gaSetStatus_((err && err.message) || 'Unable to load analytics.', true);
-  }).getAnalyticsReport(CURRENT_USER.email, days, forceRefresh === true);
 }
 
 function renderAnalyticsPage_(d) {

@@ -819,3 +819,149 @@ test('Add Lead Notes reuses Edit Lead rich-text editor without restoring classif
   }
   assert.deepEqual(execCalls.map(c => c.cmd), ['bold', 'italic', 'underline', 'insertUnorderedList', 'insertOrderedList', 'removeFormat']);
 });
+
+test('getAnalyticsReport supports 7/28/90 ranges, 10m cache, Refresh bypass, auth/timeout/missing-config failures, and empty reports without touching COPY_BRIDGE_WEBAPP_URL', async () => {
+  const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+  const env = {
+    SUPABASE_URL: 'https://source.invalid',
+    SUPABASE_SERVICE_ROLE_KEY: 'fixture-key',
+    COPY_BRIDGE_WEBAPP_URL: 'https://copy-bridge.invalid/exec',
+    GA4_PROPERTY_ID: '123456789',
+    GA4_SERVICE_ACCOUNT_JSON: JSON.stringify({ client_email: 'ga4@test.iam.gserviceaccount.com', private_key: privateKey })
+  };
+  const oldEnv = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
+  const rpcPath = require.resolve('../api/rpc');
+  const prevRpc = require.cache[rpcPath], prevFetch = global.fetch;
+  let mode = 'ok', gaCalls = 0, oauthCalls = 0, sbAdminCalls = 0, copyBridgeCalls = 0;
+  try {
+    Object.assign(process.env, env);
+    global.fetch = async url => {
+      if (url === env.COPY_BRIDGE_WEBAPP_URL) { copyBridgeCalls++; return Response.json({ ok: false }); }
+      if (url.startsWith(env.SUPABASE_URL + '/rest/v1/Admin_Accounts')) {
+        sbAdminCalls++;
+        return Response.json([{ email: 'admin@test.local', status: 'active' }]);
+      }
+      if (url === 'https://oauth2.googleapis.com/token') {
+        oauthCalls++;
+        if (mode === 'auth-fail') return Response.json({ error: 'invalid_grant', error_description: 'Bad key' }, { status: 401 });
+        return Response.json({ access_token: 'ga-tok', expires_in: 3600 });
+      }
+      if (url.includes(':batchRunReports')) {
+        gaCalls++;
+        if (mode === 'timeout') { const e = new Error('aborted'); e.name = 'AbortError'; throw e; }
+        if (mode === 'empty') return Response.json({ reports: [] });
+        return Response.json({
+          reports: [
+            { rows: [{ metricValues: [{ value: '5' }, { value: '12' }, { value: '30' }, { value: '45' }] }] },
+            { rows: [{ dimensionValues: [{ value: 'crm_opened' }], metricValues: [{ value: '12' }, { value: '5' }] }] },
+            { rows: [{ dimensionValues: [{ value: '20261206' }], metricValues: [{ value: '12' }] }] },
+            { rows: [{ dimensionValues: [{ value: 'Admin' }], metricValues: [{ value: '40' }] }] }
+          ]
+        });
+      }
+      return Response.json([]);
+    };
+    delete require.cache[rpcPath];
+    const rpc = require(rpcPath);
+    const invoke = (method, ...args) => new Promise(resolve => {
+      rpc({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+
+    for (const d of [7, 28, 90]) {
+      const r = await invoke('getAnalyticsReport', 'admin@test.local', d, false);
+      assert.equal(r.ok, true);
+      assert.equal(r.data.days, d);
+      assert.equal(r.data.totals.activeUsers, 5);
+    }
+    assert.equal(gaCalls, 3);
+    assert.equal(oauthCalls, 1); // token cached across ranges
+    assert.equal(sbAdminCalls, 1); // Admin_Accounts memoized
+
+    // Cached second request for 28 days makes 0 additional GA4/Supabase calls
+    const cached = await invoke('getAnalyticsReport', 'admin@test.local', 28, false);
+    assert.equal(cached.ok, true);
+    assert.equal(gaCalls, 3);
+
+    // Refresh bypasses cache
+    await invoke('getAnalyticsReport', 'admin@test.local', 28, true);
+    assert.equal(gaCalls, 4);
+
+    // Empty report
+    mode = 'empty';
+    const empty = await invoke('getAnalyticsReport', 'admin@test.local', 7, true);
+    assert.equal(empty.ok, true);
+    assert.equal(empty.data.totals.activeUsers, 0);
+
+    // Timeout
+    mode = 'timeout';
+    const timedOut = await invoke('getAnalyticsReport', 'admin@test.local', 7, true);
+    assert.equal(timedOut.ok, false);
+
+    // Missing config fails fast without hitting COPY_BRIDGE_WEBAPP_URL
+    delete process.env.GA4_PROPERTY_ID;
+    const missing = await invoke('getAnalyticsReport', 'admin@test.local', 7, true);
+    assert.equal(missing.ok, false);
+    assert.match(missing.error, /GA4_PROPERTY_ID/);
+    assert.equal(copyBridgeCalls, 0);
+
+    // Auth failure (fresh module to clear token cache)
+    process.env.GA4_PROPERTY_ID = '123456789';
+    mode = 'auth-fail';
+    delete require.cache[rpcPath];
+    const rpc2 = require(rpcPath);
+    const authFail = await new Promise(resolve => {
+      rpc2({ method: 'POST', body: { method: 'getAnalyticsReport', args: ['admin@test.local', 7, true] } },
+        { status() { return this; }, json: r => resolve(r.result) });
+    });
+    assert.equal(authFail.ok, false);
+    assert.match(authFail.error, /Bad key/);
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});
+
+test('GoogleAnalytics UI renders Retry button on error/timeout and caches repeated opens for 10m', () => {
+  const gaJs = fs.readFileSync(path.join(__dirname, '../modules/analytics-storage/GoogleAnalytics.js.html'), 'utf8');
+  const start = gaJs.indexOf('function gaEsc_(');
+  const end = gaJs.indexOf('function renderAnalyticsPage_(', start);
+  const els = {
+    'ga-status': { style: {}, innerHTML: '' },
+    'ga-content': { style: {} },
+    'ga-range': { value: '28' },
+    'ga-last-updated': { textContent: '' }
+  };
+  let rpcCalls = 0, lastCb = null, timeoutFn = null;
+  const ctx = vm.createContext({
+    Date,
+    isAdmin: () => true,
+    CURRENT_USER: { email: 'admin@test.local' },
+    beginLoad: () => 1,
+    isStale: () => false,
+    renderAnalyticsPage_: () => {},
+    setTimeout: fn => { timeoutFn = fn; return 1; },
+    clearTimeout: () => {},
+    document: { getElementById: id => els[id] || null },
+    google: { script: { run: {
+      withSuccessHandler(fn) { this._ok = fn; return this; },
+      withFailureHandler(fn) { this._err = fn; return this; },
+      getAnalyticsReport() { rpcCalls++; lastCb = { ok: this._ok, err: this._err }; }
+    } } }
+  });
+  vm.runInContext(gaJs.slice(start, end), ctx);
+
+  ctx.loadAnalyticsPage(false);
+  assert.equal(rpcCalls, 1);
+  timeoutFn();
+  assert.match(els['ga-status'].innerHTML, /Retry/);
+  assert.doesNotMatch(els['ga-status'].innerHTML, /Loading analytics/);
+
+  ctx.loadAnalyticsPage(true);
+  lastCb.ok({ ok: true, data: { days: 28, fetchedAt: '2026-12-06T04:00:00.000Z', totals: {} } });
+  assert.match(els['ga-last-updated'].textContent, /Last updated/);
+
+  // Repeated page open hits 10m client cache without extra RPC
+  ctx.loadAnalyticsPage(false);
+  assert.equal(rpcCalls, 2);
+});
