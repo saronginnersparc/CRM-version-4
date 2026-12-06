@@ -30,13 +30,28 @@
     var waitingWorker = null;
     var userConfirmedUpdate = false;
     var reloading = false;
-    var dismissedUpdate = false;
+
+    function syncSwUpdateBannerVisibility() {
+      var toast = document.getElementById('sw-update-toast');
+      if (!toast) return;
+      if (waitingWorker) {
+        toast.classList.add('show');
+      } else {
+        toast.classList.remove('show');
+      }
+    }
 
     window.__showSwUpdateBanner = function (worker) {
-      if (!worker || dismissedUpdate) return;
+      if (!worker) return;
       waitingWorker = worker;
-      var toast = document.getElementById('sw-update-toast');
-      if (toast) toast.classList.add('show');
+      syncSwUpdateBannerVisibility();
+    };
+
+    window.__hideSwUpdateBanner = function () {
+      waitingWorker = null;
+      var btn = document.getElementById('sw-update-now-btn');
+      if (btn) { btn.disabled = false; btn.textContent = 'Update Now'; }
+      syncSwUpdateBannerVisibility();
     };
 
     window.applySwUpdateNow = function () {
@@ -47,13 +62,10 @@
       waitingWorker.postMessage({ type: 'SKIP_WAITING' });
     };
 
-    window.dismissSwUpdateToast = function () {
-      dismissedUpdate = true;
-      var toast = document.getElementById('sw-update-toast');
-      if (toast) toast.classList.remove('show');
-    };
+    document.addEventListener('DOMContentLoaded', syncSwUpdateBannerVisibility);
 
     navigator.serviceWorker.addEventListener('controllerchange', function () {
+      window.__hideSwUpdateBanner();
       if (!userConfirmedUpdate || reloading) return;
       reloading = true;
       window.location.reload();
@@ -61,16 +73,24 @@
 
     window.addEventListener('load', function () {
       navigator.serviceWorker.register('/sw.js').then(function (reg) {
-        if (reg.waiting && navigator.serviceWorker.controller) {
-          window.__showSwUpdateBanner(reg.waiting);
+        function syncFromRegistration() {
+          if (reg.waiting && navigator.serviceWorker.controller) {
+            window.__showSwUpdateBanner(reg.waiting);
+          } else if (!reg.waiting && waitingWorker) {
+            window.__hideSwUpdateBanner();
+          }
         }
+
+        syncFromRegistration();
+
         reg.addEventListener('updatefound', function () {
           var newWorker = reg.installing;
           if (!newWorker) return;
           newWorker.addEventListener('statechange', function () {
             if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
-              dismissedUpdate = false;
               window.__showSwUpdateBanner(newWorker);
+            } else if (newWorker === waitingWorker && (newWorker.state === 'activated' || newWorker.state === 'redundant')) {
+              if (!reg.waiting) window.__hideSwUpdateBanner();
             }
           });
         });
@@ -78,11 +98,11 @@
         // Periodically check for updates in the background without auto-reloading
         document.addEventListener('visibilitychange', function () {
           if (document.visibilityState === 'visible') {
-            reg.update().catch(function () {});
+            reg.update().then(syncFromRegistration).catch(function () {});
           }
         });
         setInterval(function () {
-          reg.update().catch(function () {});
+          reg.update().then(syncFromRegistration).catch(function () {});
         }, 5 * 60 * 1000);
       }).catch(function () {});
     });
@@ -1915,24 +1935,49 @@
   })();
   </script>
 
-  <!-- Non-Intrusive Service Worker Update Toast (Top-Center High Contrast) -->
+  <!-- Persistent Service Worker Update Banner (Responsive Floating High Contrast) -->
   <style>
     #sw-update-toast {
-      position: fixed; top: calc(14px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%);
-      z-index: 10000; display: none; align-items: center; gap: 10px;
-      background: #0f172a; color: #f8fafc;
-      border: 2px solid #f59e0b; border-radius: 14px;
+      position: fixed;
+      top: calc(14px + env(safe-area-inset-top, 0px));
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 10000;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      box-sizing: border-box;
+      background: #0f172a;
+      color: #f8fafc;
+      border: 2px solid #f59e0b;
+      border-radius: 14px;
       box-shadow: 0 14px 36px rgba(15, 23, 42, 0.36);
-      padding: 10px 14px; font-family: inherit; font-size: 13px;
+      padding: 10px 14px;
+      font-family: inherit;
+      font-size: 13px;
       max-width: calc(100vw - 24px);
     }
-    #sw-update-toast.show { display: flex; animation: swToastDrop .22s ease-out; }
+    #sw-update-toast.show {
+      display: flex;
+      animation: swToastDrop .22s ease-out;
+    }
     @keyframes swToastDrop {
       from { opacity: 0; transform: translate(-50%, -10px); }
       to { opacity: 1; transform: translate(-50%, 0); }
     }
+    .sw-toast-header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
     .sw-pulse-dot {
-      width: 9px; height: 9px; border-radius: 50%; background: #f59e0b; flex-shrink: 0;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #f59e0b;
+      flex-shrink: 0;
       box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.7);
       animation: swPulseDot 1.6s infinite;
     }
@@ -1941,19 +1986,63 @@
       70% { box-shadow: 0 0 0 7px rgba(245, 158, 11, 0); }
       100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); }
     }
-    .sw-toast-msg { font-weight: 700; white-space: nowrap; color: #fef3c7; }
-    .sw-toast-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-    .sw-btn-later { border: 1px solid rgba(248, 250, 252, 0.3); background: transparent; color: #e2e8f0; border-radius: 8px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
-    .sw-btn-later:hover { background: rgba(255, 255, 255, 0.08); }
-    .sw-btn-now { border: 0; background: #f59e0b; color: #0f172a; border-radius: 8px; padding: 6px 13px; font-size: 12px; font-weight: 800; cursor: pointer; box-shadow: 0 2px 8px rgba(245, 158, 11, 0.35); }
+    .sw-toast-msg {
+      font-weight: 700;
+      white-space: nowrap;
+      color: #fef3c7;
+    }
+    .sw-toast-actions {
+      display: flex;
+      align-items: center;
+      flex-shrink: 0;
+    }
+    .sw-btn-now {
+      border: 0;
+      background: #f59e0b;
+      color: #0f172a;
+      border-radius: 8px;
+      padding: 8px 14px;
+      min-height: 36px;
+      font-size: 13px;
+      font-weight: 800;
+      cursor: pointer;
+      box-shadow: 0 2px 8px rgba(245, 158, 11, 0.35);
+      white-space: nowrap;
+    }
     .sw-btn-now:hover { background: #fbbf24; }
     .sw-btn-now:disabled { opacity: 0.75; cursor: default; }
+    @media (max-width: 760px) {
+      #sw-update-toast {
+        top: calc(var(--crm-header-height, 68px) + env(safe-area-inset-top, 0px) + 10px);
+        flex-direction: column;
+        align-items: stretch;
+        gap: 12px;
+        width: calc(100vw - 24px);
+        max-width: 440px;
+        padding: 14px 16px;
+      }
+      .sw-toast-msg {
+        white-space: normal;
+        font-size: 14px;
+        line-height: 1.35;
+      }
+      .sw-toast-actions {
+        width: 100%;
+      }
+      .sw-btn-now {
+        width: 100%;
+        min-height: 44px;
+        padding: 11px 16px;
+        font-size: 14px;
+      }
+    }
   </style>
   <div id="sw-update-toast" role="status" aria-live="polite">
-    <span class="sw-pulse-dot" aria-hidden="true"></span>
-    <span class="sw-toast-msg">New CRM update available</span>
+    <div class="sw-toast-header">
+      <span class="sw-pulse-dot" aria-hidden="true"></span>
+      <span class="sw-toast-msg">New CRM update available</span>
+    </div>
     <div class="sw-toast-actions">
-      <button type="button" class="sw-btn-later" onclick="dismissSwUpdateToast()">Later</button>
       <button type="button" id="sw-update-now-btn" class="sw-btn-now" onclick="applySwUpdateNow()">Update Now</button>
     </div>
   </div>
