@@ -529,7 +529,6 @@
         var mEl = document.getElementById(mid);
         if (mEl && mEl.classList.contains('active')) closeModal(mid);
       });
-      }
     });
   /* ===================== AUTH ===================== */
   function showLoginError(msg) {
@@ -3042,10 +3041,48 @@
   }
 
   var GFB_BACKFILL_ACTIVE_ = false;
+  var GFB_BACKFILL_LAST_STATE_ = null;
+  var GFB_BACKFILL_HEARTBEAT_TIMER_ = null;
+  var GFB_BACKFILL_RETRIES_ = 0;
 
-  function renderGfbBackfillProgress_(st) {
+  function gfbFormatAgeSeconds_(iso) {
+    var ts = iso ? Date.parse(iso) : 0;
+    if (!ts || isNaN(ts)) return '';
+    var sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    return sec === 1 ? '1 second ago' : (sec + ' seconds ago');
+  }
+
+  function startGfbHeartbeatTimer_() {
+    if (GFB_BACKFILL_HEARTBEAT_TIMER_) return;
+    GFB_BACKFILL_HEARTBEAT_TIMER_ = setInterval(function () {
+      if (!GFB_BACKFILL_ACTIVE_ || !GFB_BACKFILL_LAST_STATE_) return;
+      renderGfbBackfillProgress_(GFB_BACKFILL_LAST_STATE_);
+    }, 1000);
+  }
+
+  function stopGfbHeartbeatTimer_() {
+    if (GFB_BACKFILL_HEARTBEAT_TIMER_) {
+      clearInterval(GFB_BACKFILL_HEARTBEAT_TIMER_);
+      GFB_BACKFILL_HEARTBEAT_TIMER_ = null;
+    }
+  }
+
+  function isGfbRecoverableErr_(err) {
+    var msg = String((err && err.message) || err || '').toLowerCase();
+    return msg.indexOf('504') >= 0 ||
+      msg.indexOf('timeout') >= 0 ||
+      msg.indexOf('timed out') >= 0 ||
+      msg.indexOf('non-json') >= 0 ||
+      msg.indexOf('failed to fetch') >= 0 ||
+      msg.indexOf('network') >= 0 ||
+      msg.indexOf('502') >= 0 ||
+      msg.indexOf('503') >= 0;
+  }
+
+  function renderGfbBackfillProgress_(st, extra) {
     var card = document.getElementById('gfb-backfill-progress-card');
     if (!card || !st) return;
+    GFB_BACKFILL_LAST_STATE_ = st;
     card.hidden = false;
     card.classList.remove('is-complete', 'is-error');
     var totalElig = Math.max(1, Number(st.eligiblePages || 0));
@@ -3053,10 +3090,20 @@
     var pct = st.done ? 100 : Math.round((proc / totalElig) * 100);
     if (st.done) card.classList.add('is-complete');
 
+    var ageTxt = gfbFormatAgeSeconds_(st.lastProgressAt);
+    var subText = '';
+    if (extra && extra.recoveringMessage) {
+      subText = extra.recoveringMessage + (ageTxt ? ' · Last progress: ' + ageTxt : '');
+    } else if (st.done) {
+      subText = 'Pages scanned: ' + proc + ' · Pages skipped: ' + Number(st.skippedPages || 0);
+    } else {
+      subText = 'Scanning Page ' + Math.min(totalElig, proc + 1) + ' of ' + totalElig +
+        (st.currentPageName ? ' — ' + st.currentPageName : '') +
+        (ageTxt ? ' · Last progress: ' + ageTxt : '');
+    }
+
     setText('gfb-bf-title', st.done ? '✓ Messenger Backfill Completed' : 'Running Messenger Backfill');
-    setText('gfb-bf-sub', st.done
-      ? ('Pages scanned: ' + proc + ' · Pages skipped: ' + Number(st.skippedPages || 0))
-      : ('Scanning Page ' + Math.min(totalElig, proc + 1) + ' of ' + totalElig + (st.currentPageName ? ' — ' + st.currentPageName : '')));
+    setText('gfb-bf-sub', subText);
     setText('gfb-bf-pct', pct + '%');
     var fill = document.getElementById('gfb-bf-fill');
     if (fill && fill.style) fill.style.width = pct + '%';
@@ -3093,30 +3140,68 @@
   function stepItMessengerBackfill_(restart) {
     if (GFB_BACKFILL_ACTIVE_) return;
     GFB_BACKFILL_ACTIVE_ = true;
+    GFB_BACKFILL_RETRIES_ = 0;
+    startGfbHeartbeatTimer_();
     var btn = document.getElementById('gfb-backfill-btn');
     if (btn) { btn.disabled = true; btn.textContent = 'Running Backfill…'; }
+
+    function finishRun(btnLabel) {
+      GFB_BACKFILL_ACTIVE_ = false;
+      stopGfbHeartbeatTimer_();
+      if (btn) { btn.disabled = false; btn.textContent = btnLabel || 'Run Messenger Backfill'; }
+    }
+
+    function recoverFromCheckpoint(err) {
+      if (!isGfbRecoverableErr_(err) || GFB_BACKFILL_RETRIES_ >= 5) {
+        finishRun('Run Messenger Backfill');
+        var card = document.getElementById('gfb-backfill-progress-card');
+        if (card) card.classList.add('is-error');
+        onError(err);
+        return;
+      }
+      GFB_BACKFILL_RETRIES_++;
+      if (GFB_BACKFILL_LAST_STATE_) {
+        renderGfbBackfillProgress_(GFB_BACKFILL_LAST_STATE_, {
+          recoveringMessage: 'Messenger scan was interrupted. Resuming from the last saved checkpoint…'
+        });
+      }
+      google.script.run.withSuccessHandler(function (statusRes) {
+        if (statusRes && statusRes.ok && statusRes.state) {
+          renderGfbBackfillProgress_(statusRes.state, {
+            recoveringMessage: statusRes.state.done
+              ? ''
+              : 'Messenger scan was interrupted. Resuming from the last saved checkpoint…'
+          });
+          if (statusRes.state.done) {
+            finishRun('Run Messenger Backfill');
+            loadGlobalFbPages_(false);
+            return;
+          }
+        }
+        setTimeout(function () { nextStep(false); }, 1800);
+      }).withFailureHandler(function () {
+        setTimeout(function () { nextStep(false); }, 2500);
+      }).getMessengerBackfillStatus(CURRENT_USER && CURRENT_USER.calendarToken);
+    }
 
     function nextStep(isFirst) {
       google.script.run.withSuccessHandler(function (res) {
         if (!res || !res.ok || !res.state) {
-          GFB_BACKFILL_ACTIVE_ = false;
-          if (btn) { btn.disabled = false; btn.textContent = 'Run Messenger Backfill'; }
+          finishRun('Run Messenger Backfill');
           showToast((res && res.error) || 'Messenger backfill failed.', true);
           return;
         }
+        GFB_BACKFILL_RETRIES_ = 0;
         renderGfbBackfillProgress_(res.state);
         if (!res.state.done) {
           nextStep(false);
           return;
         }
-        GFB_BACKFILL_ACTIVE_ = false;
-        if (btn) { btn.disabled = false; btn.textContent = 'Run Messenger Backfill'; }
+        finishRun('Run Messenger Backfill');
         loadGlobalFbPages_(false);
         showToast('Backfill complete: ' + Number(res.state.leadsCreated || 0) + ' new, ' + Number(res.state.leadsUpdated || 0) + ' enriched.');
       }).withFailureHandler(function (err) {
-        GFB_BACKFILL_ACTIVE_ = false;
-        if (btn) { btn.disabled = false; btn.textContent = 'Run Messenger Backfill'; }
-        onError(err);
+        recoverFromCheckpoint(err);
       }).runMessengerBackfillStep(CURRENT_USER && CURRENT_USER.calendarToken, { restart: !!isFirst });
     }
     nextStep(!!restart);

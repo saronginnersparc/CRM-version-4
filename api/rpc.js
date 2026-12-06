@@ -5925,14 +5925,14 @@ const MESSENGER_AUTOCAPTURE_LAST = new Map();
 const MESSENGER_AUTOCAPTURE_INFLIGHT = new Map();
 const MESSENGER_AUTOCAPTURE_COOLDOWN_MS = 2 * 60 * 1000;
 
-async function autoCapturePageConversations_(page, preloadedConversations, existingLeadRowsOpt, force) {
-  if (!page || !page.id || !page.accessToken) return { pageId: String((page && page.id) || ''), checked: 0, captured: 0, error: 'Missing Page accessToken' };
+async function autoCapturePageConversations_(page, preloadedConversations, existingLeadRowsOpt, force, opts = {}) {
+  if (!page || !page.id || !page.accessToken) return { pageId: String((page && page.id) || ''), checked: 0, captured: 0, hasMoreForPage: false, nextCursor: '', error: 'Missing Page accessToken' };
   const pid = String(page.id);
   const now = Date.now();
   if (!force && (now - (MESSENGER_AUTOCAPTURE_LAST.get(pid) || 0)) < MESSENGER_AUTOCAPTURE_COOLDOWN_MS) {
-    return { pageId: pid, checked: 0, captured: 0, skippedCooldown: true };
+    return { pageId: pid, checked: 0, captured: 0, skippedCooldown: true, hasMoreForPage: false, nextCursor: '' };
   }
-  if (MESSENGER_AUTOCAPTURE_INFLIGHT.has(pid)) {
+  if (!opts.afterCursor && MESSENGER_AUTOCAPTURE_INFLIGHT.has(pid)) {
     return MESSENGER_AUTOCAPTURE_INFLIGHT.get(pid);
   }
 
@@ -5940,24 +5940,33 @@ async function autoCapturePageConversations_(page, preloadedConversations, exist
     MESSENGER_AUTOCAPTURE_LAST.set(pid, Date.now());
     let checked = 0;
     let captured = 0;
+    let hasMoreForPage = false;
+    let nextConvCursor = '';
+    const maxConvPages = Number(opts.maxConvPages) > 0 ? Number(opts.maxConvPages) : 10;
+    const deadlineMs = Number(opts.deadlineMs) > 0 ? Number(opts.deadlineMs) : 0;
     try {
       let conversations = Array.isArray(preloadedConversations) ? preloadedConversations : null;
       if (!conversations) {
         conversations = [];
         const fields = 'id,participants{id,name,email},updated_time,messages.limit(30){from,created_time,message,quick_reply,attachments}';
-        let afterCursor = '';
-        for (let pageHop = 0; pageHop < 10; pageHop++) {
+        let afterCursor = String(opts.afterCursor || '').trim();
+        for (let pageHop = 0; pageHop < maxConvPages; pageHop++) {
           const cursorParam = afterCursor ? `&after=${encodeURIComponent(afterCursor)}` : '';
           const body = await inboxGraph(page, `${pid}/conversations?platform=messenger&limit=25&fields=${encodeURIComponent(fields)}${cursorParam}`);
           const chunk = (body && body.data) || [];
           if (chunk.length) conversations.push(...chunk);
           const nextCursor = body && body.paging && body.paging.cursors && body.paging.cursors.after;
           if (!nextCursor || !body.paging.next || chunk.length === 0) break;
+          if (pageHop + 1 >= maxConvPages || (deadlineMs && Date.now() >= deadlineMs)) {
+            hasMoreForPage = true;
+            nextConvCursor = String(nextCursor);
+            break;
+          }
           afterCursor = nextCursor;
         }
       }
       if (!conversations.length) {
-        return { pageId: pid, checked: 0, messagesScanned: 0, captured: 0, leadsCreated: 0, leadsUpdated: 0, namesCaptured: 0, emailsCaptured: 0, phonesCaptured: 0, duplicatesPrevented: 0 };
+        return { pageId: pid, checked: 0, messagesScanned: 0, captured: 0, leadsCreated: 0, leadsUpdated: 0, namesCaptured: 0, emailsCaptured: 0, phonesCaptured: 0, duplicatesPrevented: 0, hasMoreForPage: false, nextCursor: '' };
       }
 
       const prefix = `messenger-import:messenger-${pid}-`;
@@ -5994,6 +6003,7 @@ async function autoCapturePageConversations_(page, preloadedConversations, exist
         const msgs = ((c.messages && c.messages.data) || []).slice();
         let msgPaging = c.messages && c.messages.paging;
         for (let mHop = 0; mHop < 4 && msgPaging && msgPaging.next && msgPaging.cursors && msgPaging.cursors.after; mHop++) {
+          if (deadlineMs && Date.now() >= deadlineMs) break;
           const preview = extractContactFromMessages(msgs, pid, {
             customerName: customer.name,
             customerId: customer.id,
@@ -6031,9 +6041,9 @@ async function autoCapturePageConversations_(page, preloadedConversations, exist
         }
       }
       if (captured > 0) invalidateMemo('leads:');
-      return { pageId: pid, checked, messagesScanned, captured, leadsCreated, leadsUpdated, namesCaptured, emailsCaptured, phonesCaptured, duplicatesPrevented };
+      return { pageId: pid, checked, messagesScanned, captured, leadsCreated, leadsUpdated, namesCaptured, emailsCaptured, phonesCaptured, duplicatesPrevented, hasMoreForPage, nextCursor: nextConvCursor };
     } catch (err) {
-      return { pageId: pid, checked, messagesScanned: 0, captured, leadsCreated: 0, leadsUpdated: 0, namesCaptured: 0, emailsCaptured: 0, phonesCaptured: 0, duplicatesPrevented: 0, error: err.message };
+      return { pageId: pid, checked, messagesScanned: 0, captured, leadsCreated: 0, leadsUpdated: 0, namesCaptured: 0, emailsCaptured: 0, phonesCaptured: 0, duplicatesPrevented: 0, hasMoreForPage: false, nextCursor: '', error: err.message };
     }
   })();
 
@@ -6136,6 +6146,9 @@ async function getMessengerBackfillStatus(token) {
 async function runMessengerBackfillStep(token, opts = {}) {
   const user = verifyItRoleForFbPages_(token);
   if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
+  const stepStartedAt = Date.now();
+  const STEP_BUDGET_MS = Number(opts.stepBudgetMs) > 0 ? Number(opts.stepBudgetMs) : 22000;
+  const MAX_CHUNKS = Number(opts.maxChunks) > 0 ? Number(opts.maxChunks) : 50;
   const allPages = await loadAllFacebookPages();
   const byId = new Map(allPages.map(p => [p.id, p]));
   let loaded = await loadMessengerBackfillState_();
@@ -6145,19 +6158,26 @@ async function runMessengerBackfillStep(token, opts = {}) {
     const results = [];
     const validPageIds = [];
     let skippedPages = 0;
+    const activePages = [];
     for (const p of allPages) {
       if (String(p.status || 'active').toLowerCase() === 'inactive') {
         skippedPages++;
         results.push({ id: p.id, name: p.name, status: 'Skipped (Inactive)', checked: 0, messagesScanned: 0, captured: 0, leadsCreated: 0, leadsUpdated: 0, reason: 'Page is inactive' });
-        continue;
+      } else {
+        activePages.push(p);
       }
-      const rd = await verifyFacebookPageReadiness_(p, { autoSubscribe: false });
-      if (rd.tokenStatus !== 'Connected') {
-        skippedPages++;
-        results.push({ id: p.id, name: p.name, status: 'Skipped (' + rd.tokenStatus + ')', checked: 0, messagesScanned: 0, captured: 0, leadsCreated: 0, leadsUpdated: 0, reason: rd.failureReason || rd.tokenStatus });
-        continue;
+    }
+    for (let i = 0; i < activePages.length; i += 6) {
+      const slice = activePages.slice(i, i + 6);
+      const checks = await Promise.all(slice.map(p => verifyFacebookPageReadiness_(p, { autoSubscribe: false }).then(rd => ({ p, rd }))));
+      for (const { p, rd } of checks) {
+        if (rd.tokenStatus !== 'Connected') {
+          skippedPages++;
+          results.push({ id: p.id, name: p.name, status: 'Skipped (' + rd.tokenStatus + ')', checked: 0, messagesScanned: 0, captured: 0, leadsCreated: 0, leadsUpdated: 0, reason: rd.failureReason || rd.tokenStatus });
+        } else {
+          validPageIds.push(p.id);
+        }
       }
-      validPageIds.push(p.id);
     }
     st = {
       runId: crypto.randomUUID(),
@@ -6169,7 +6189,9 @@ async function runMessengerBackfillStep(token, opts = {}) {
       eligiblePages: validPageIds.length,
       validPageIds,
       currentIndex: 0,
+      currentPageId: validPageIds.length ? validPageIds[0] : '',
       currentPageName: validPageIds.length ? ((byId.get(validPageIds[0]) || {}).name || validPageIds[0]) : '',
+      currentPageCursor: '',
       pagesProcessed: 0,
       skippedPages,
       conversationsScanned: 0,
@@ -6185,63 +6207,115 @@ async function runMessengerBackfillStep(token, opts = {}) {
       results
     };
     loaded.row = await saveMessengerBackfillState_(loaded.row, st);
-    if (st.done) return { ok: true, state: st };
+    if (st.done) return { ok: true, hasMore: false, state: st };
   }
 
-  // Process up to 2 valid Pages per step so progress updates smoothly & never times out
-  const batchIds = st.validPageIds.slice(st.currentIndex, st.currentIndex + 2);
-  for (const pid of batchIds) {
+  // Bounded chunked execution: checkpoint after every chunk and stop before Vercel timeout
+  let chunksThisStep = 0;
+  while (!st.done && st.currentIndex < st.validPageIds.length && chunksThisStep < MAX_CHUNKS && (Date.now() - stepStartedAt) < STEP_BUDGET_MS) {
+    chunksThisStep++;
+    const pid = st.validPageIds[st.currentIndex];
     const pg = byId.get(pid);
     if (!pg) {
+      st.currentPageCursor = '';
       st.currentIndex++;
+      if (st.currentIndex >= st.validPageIds.length) {
+        st.done = true;
+        st.status = 'SUCCESS';
+        st.completedAt = new Date().toISOString();
+        st.currentPageName = '';
+        st.currentPageId = '';
+      }
+      loaded.row = await saveMessengerBackfillState_(loaded.row, st);
       continue;
     }
+
+    const isFirstChunkOfPage = !st.currentPageCursor;
+    st.currentPageId = pid;
     st.currentPageName = pg.name || pid;
-    const r = await autoCapturePageConversations_(pg, null, null, true);
-    st.pagesProcessed++;
-    st.currentIndex++;
-    st.conversationsScanned += Number(r.checked) || 0;
-    st.messagesScanned += Number(r.messagesScanned) || 0;
-    st.leadsCreated += Number(r.leadsCreated) || 0;
-    st.leadsUpdated += Number(r.leadsUpdated) || 0;
+    const r = await autoCapturePageConversations_(pg, null, null, true, {
+      afterCursor: st.currentPageCursor || '',
+      maxConvPages: 1,
+      deadlineMs: stepStartedAt + STEP_BUDGET_MS
+    });
+
+    const addChecked = Number(r.checked) || 0;
+    const addMsgs = Number(r.messagesScanned) || 0;
+    const addCaptured = Number(r.captured) || 0;
+    const addCreated = Number(r.leadsCreated) || 0;
+    const addUpdated = Number(r.leadsUpdated) || 0;
+
+    st.conversationsScanned += addChecked;
+    st.messagesScanned += addMsgs;
+    st.leadsCreated += addCreated;
+    st.leadsUpdated += addUpdated;
     st.namesCaptured += Number(r.namesCaptured) || 0;
     st.emailsCaptured += Number(r.emailsCaptured) || 0;
     st.phonesCaptured += Number(r.phonesCaptured) || 0;
     st.duplicatesPrevented += Number(r.duplicatesPrevented) || 0;
     if (r.error) st.errors++;
+
     const nowIso = new Date().toISOString();
     st.lastProgressAt = nowIso;
+
+    const prevPageStat = (!isFirstChunkOfPage && st.perPageStats[pid]) ? st.perPageStats[pid] : null;
     st.perPageStats[pid] = {
       lastCaptureAt: nowIso,
-      conversationsScanned: Number(r.checked) || 0,
-      leadsCreated: Number(r.leadsCreated) || 0,
-      contactsEnriched: Number(r.leadsUpdated) || 0
+      conversationsScanned: (prevPageStat ? Number(prevPageStat.conversationsScanned || 0) : 0) + addChecked,
+      leadsCreated: (prevPageStat ? Number(prevPageStat.leadsCreated || 0) : 0) + addCreated,
+      contactsEnriched: (prevPageStat ? Number(prevPageStat.contactsEnriched || 0) : 0) + addUpdated
     };
-    st.results.push({
-      id: pid,
-      name: pg.name || pid,
-      status: r.error ? 'Failed' : 'Completed',
-      checked: Number(r.checked) || 0,
-      messagesScanned: Number(r.messagesScanned) || 0,
-      captured: Number(r.captured) || 0,
-      leadsCreated: Number(r.leadsCreated) || 0,
-      leadsUpdated: Number(r.leadsUpdated) || 0,
-      reason: r.error || ''
-    });
+
+    let resEntry = st.results.find(x => x && String(x.id) === String(pid));
+    if (!resEntry) {
+      resEntry = {
+        id: pid,
+        name: pg.name || pid,
+        status: 'Running',
+        checked: 0,
+        messagesScanned: 0,
+        captured: 0,
+        leadsCreated: 0,
+        leadsUpdated: 0,
+        reason: ''
+      };
+      st.results.push(resEntry);
+    }
+    resEntry.checked += addChecked;
+    resEntry.messagesScanned += addMsgs;
+    resEntry.captured += addCaptured;
+    resEntry.leadsCreated += addCreated;
+    resEntry.leadsUpdated += addUpdated;
+    if (r.error) resEntry.reason = r.error;
+
+    if (r.hasMoreForPage && r.nextCursor && !r.error) {
+      st.currentPageCursor = r.nextCursor;
+      resEntry.status = 'In Progress';
+    } else {
+      st.currentPageCursor = '';
+      resEntry.status = r.error ? 'Failed' : 'Completed';
+      st.pagesProcessed++;
+      st.currentIndex++;
+      if (st.currentIndex >= st.validPageIds.length) {
+        st.done = true;
+        st.status = 'SUCCESS';
+        st.completedAt = nowIso;
+        st.currentPageName = '';
+        st.currentPageId = '';
+      } else {
+        const nextPid = st.validPageIds[st.currentIndex];
+        const nextPg = byId.get(nextPid);
+        st.currentPageId = nextPid;
+        st.currentPageName = (nextPg && nextPg.name) || nextPid || '';
+      }
+    }
+
+    // Checkpoint immediately after every bounded chunk
+    loaded.row = await saveMessengerBackfillState_(loaded.row, st);
   }
 
-  if (st.currentIndex >= st.validPageIds.length) {
-    st.done = true;
-    st.status = 'SUCCESS';
-    st.completedAt = new Date().toISOString();
-    st.currentPageName = '';
-  } else {
-    const nextPg = byId.get(st.validPageIds[st.currentIndex]);
-    st.currentPageName = (nextPg && nextPg.name) || st.validPageIds[st.currentIndex] || '';
-  }
-  await saveMessengerBackfillState_(loaded.row, st);
   invalidateMemo('leads:');
-  return { ok: true, state: st };
+  return { ok: true, hasMore: !st.done, state: st };
 }
 
 async function runMessengerBackfill(token) {
