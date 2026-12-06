@@ -1305,21 +1305,6 @@
           </div>
         </div>
 
-        <div class="card" style="margin-bottom:16px;border-left:4px solid #64748b;">
-          <div class="card-header" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-            <div>
-              <h3 style="margin:0;font-size:15px;">Messenger Capture (Separate from Database Mirror)</h3>
-              <small style="color:#64748b;">Facebook Page inbox lead capture runs independently of Supabase &rarr; Google Sheets sync.</small>
-            </div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span id="it-job-cap-status">Not Run Yet</span>
-              <button type="button" id="it-btn-capture" class="btn btn-outline" onclick="triggerItManualCapture()">Run Messenger Capture</button>
-              <button type="button" class="btn btn-outline" onclick="loadPage('it-fb-pages')">Facebook Pages &rarr;</button>
-            </div>
-          </div>
-          <div id="it-job-cap-meta" style="padding:10px 16px 14px;font-size:12.5px;color:#475569;line-height:1.5;">Waiting for data…</div>
-        </div>
-
         <div class="card" style="margin-bottom:16px;">
           <div class="card-header">
             <h3 style="margin:0;">Recent System Activity</h3>
@@ -1356,7 +1341,25 @@
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
             <button type="button" class="btn btn-outline" id="gfb-verify-all-btn" onclick="loadGlobalFbPages_(true)">&#8635; Verify All Pages</button>
+            <button type="button" class="btn btn-outline" id="gfb-backfill-btn" onclick="runItMessengerBackfill()">Run Messenger Backfill</button>
             <button type="button" class="btn btn-primary" onclick="toggleGlobalFbSingleForm_(true)">+ Add Facebook Page</button>
+          </div>
+        </div>
+
+        <div id="gfb-stats-bar" style="display:flex;flex-wrap:wrap;gap:12px;margin-bottom:14px;padding:12px 16px;background:#f8fafc;border:1px solid var(--border);border-radius:10px;font-size:13px;font-weight:600;color:var(--text);">
+          <span>Loading Page readiness summary…</span>
+        </div>
+
+        <div id="gfb-backfill-report" class="card" hidden style="margin-bottom:16px;background:#f8fafc;border:1px solid var(--border);">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+            <strong id="gfb-backfill-summary" style="font-size:14px;">Messenger Backfill Results</strong>
+            <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('gfb-backfill-report').hidden=true">Hide</button>
+          </div>
+          <div class="table-wrap" style="max-height:260px;overflow:auto;">
+            <table>
+              <thead><tr><th>#</th><th>Page</th><th>Status</th><th>Checked</th><th>Captured</th><th>Reason</th></tr></thead>
+              <tbody id="gfb-backfill-body"></tbody>
+            </table>
           </div>
         </div>
 
@@ -1406,6 +1409,7 @@
             <table>
               <thead>
                 <tr>
+                  <th>#</th>
                   <th>Page Name</th>
                   <th>Page ID</th>
                   <th>Token Status</th>
@@ -1416,7 +1420,7 @@
                 </tr>
               </thead>
               <tbody id="gfb-dir-body">
-                <tr><td colspan="7" style="text-align:center;padding:20px;color:var(--text-soft);">Loading Facebook Pages…</td></tr>
+                <tr><td colspan="8" style="text-align:center;padding:20px;color:var(--text-soft);">Loading Facebook Pages…</td></tr>
               </tbody>
             </table>
           </div>

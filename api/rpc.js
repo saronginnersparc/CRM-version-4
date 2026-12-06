@@ -4052,11 +4052,12 @@ async function getPostAssignmentAgents(token) {
   }
 }
 
-async function verifyFacebookPageReadiness_(page) {
+async function verifyFacebookPageReadiness_(page, opts = {}) {
   const id = String((page && page.id) || '').trim();
   const version = String((page && page.version) || process.env.FACEBOOK_API_VERSION || 'v26.0').trim() || 'v26.0';
   const accessToken = String((page && page.accessToken) || '').trim();
   const isActive = String((page && page.status) || 'active').trim().toLowerCase() !== 'inactive';
+  const autoSubscribe = opts.autoSubscribe !== false;
 
   if (!accessToken) {
     return {
@@ -4064,15 +4065,17 @@ async function verifyFacebookPageReadiness_(page) {
       permissionsOk: false,
       webhookStatus: 'Not Checked',
       readiness: isActive ? 'Token Invalid' : 'Inactive',
-      readyForAutoCapture: false
+      readyForAutoCapture: false,
+      failureReason: 'Missing Page access token'
     };
   }
 
-  const graphGet = async (path) => {
+  const graphCall = async (path, method = 'GET') => {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 5000);
     try {
       const res = await fetch(`https://graph.facebook.com/${version}/${path}`, {
+        method,
         headers: { Authorization: `Bearer ${accessToken}` },
         signal: ctrl.signal
       });
@@ -4085,30 +4088,57 @@ async function verifyFacebookPageReadiness_(page) {
     }
   };
 
-  const pageCheck = await graphGet(`${encodeURIComponent(id)}?fields=id,name`);
+  const pageCheck = await graphCall(`${encodeURIComponent(id)}?fields=id,name`);
   if (!pageCheck.ok || String(pageCheck.body && pageCheck.body.id) !== id) {
-    const code = pageCheck.body && pageCheck.body.error && pageCheck.body.error.code;
+    const errObj = (pageCheck.body && pageCheck.body.error) || {};
+    const code = errObj.code;
     const isPerm = code === 10 || code === 200;
+    const safeReason = isPerm
+      ? `Missing permissions (Graph code ${code})`
+      : `Token invalid (Graph code ${code || pageCheck.status || 'network'})`;
     return {
       tokenStatus: isPerm ? 'Connected' : 'Token Invalid',
       permissionsOk: !isPerm,
       webhookStatus: 'Not Checked',
       readiness: isPerm ? 'Permissions Missing' : 'Token Invalid',
-      readyForAutoCapture: false
+      readyForAutoCapture: false,
+      failureReason: safeReason
     };
   }
 
-  const subCheck = await graphGet(`${encodeURIComponent(id)}/subscribed_apps`);
+  let subCheck = await graphCall(`${encodeURIComponent(id)}/subscribed_apps`);
   let permissionsOk = true;
   let webhookStatus = 'Webhook Not Subscribed';
+  let failureReason = '';
+
+  const hasMessagesSub = (body) => Array.isArray(body && body.data) && body.data.some(app =>
+    !Array.isArray(app.subscribed_fields) || app.subscribed_fields.length === 0 || app.subscribed_fields.includes('messages')
+  );
+
   if (!subCheck.ok) {
     const code = subCheck.body && subCheck.body.error && subCheck.body.error.code;
-    if (code === 10 || code === 200) permissionsOk = false;
-  } else if (Array.isArray(subCheck.body && subCheck.body.data) && subCheck.body.data.length > 0) {
-    const hasMessages = subCheck.body.data.some(app =>
-      !Array.isArray(app.subscribed_fields) || app.subscribed_fields.length === 0 || app.subscribed_fields.includes('messages')
-    );
-    if (hasMessages) webhookStatus = 'Subscribed';
+    if (code === 10 || code === 200) {
+      permissionsOk = false;
+      failureReason = `Missing pages_manage_metadata / pages_messaging (Graph code ${code})`;
+    } else {
+      failureReason = `Webhook check failed (Graph code ${code || subCheck.status})`;
+    }
+  } else if (hasMessagesSub(subCheck.body)) {
+    webhookStatus = 'Subscribed';
+  } else if (autoSubscribe && isActive) {
+    const postSub = await graphCall(`${encodeURIComponent(id)}/subscribed_apps?subscribed_fields=messages`, 'POST');
+    if (postSub.ok && postSub.body && postSub.body.success) {
+      webhookStatus = 'Subscribed';
+    } else {
+      const pErr = (postSub.body && postSub.body.error) || {};
+      const pCode = pErr.code;
+      if (pCode === 10 || pCode === 200) permissionsOk = false;
+      failureReason = pCode
+        ? `Subscribe failed (Graph code ${pCode}): ${String(pErr.message || '').slice(0, 80)}`
+        : 'App not subscribed to Page';
+    }
+  } else {
+    failureReason = 'App not subscribed to Page';
   }
 
   const readyForAutoCapture = isActive && permissionsOk && webhookStatus === 'Subscribed';
@@ -4123,6 +4153,7 @@ async function verifyFacebookPageReadiness_(page) {
     webhookStatus,
     readiness,
     readyForAutoCapture,
+    failureReason: readyForAutoCapture ? '' : failureReason,
     resolvedName: String((pageCheck.body && pageCheck.body.name) || '')
   };
 }
@@ -4445,6 +4476,7 @@ async function getFacebookPagesDirectory(token, verifyLive) {
         webhookStatus: readiness.webhookStatus,
         readiness: readiness.readiness,
         readyForAutoCapture: !!readiness.readyForAutoCapture,
+        failureReason: readiness.failureReason || '',
         assignedAgentsCount: Array.isArray(p.agentEmails) ? p.agentEmails.length : 0,
         assignedAgents: Array.isArray(p.agentEmails) ? p.agentEmails.slice() : [],
         verifiedAt: p.verifiedAt || '',
@@ -5837,9 +5869,18 @@ async function autoCapturePageConversations_(page, preloadedConversations, exist
     try {
       let conversations = Array.isArray(preloadedConversations) ? preloadedConversations : null;
       if (!conversations) {
+        conversations = [];
         const fields = 'id,participants,updated_time,messages.limit(30){from,created_time,message}';
-        const body = await inboxGraph(page, `${pid}/conversations?platform=messenger&limit=20&fields=${encodeURIComponent(fields)}`);
-        conversations = (body && body.data) || [];
+        let afterCursor = '';
+        for (let pageHop = 0; pageHop < 10; pageHop++) {
+          const cursorParam = afterCursor ? `&after=${encodeURIComponent(afterCursor)}` : '';
+          const body = await inboxGraph(page, `${pid}/conversations?platform=messenger&limit=25&fields=${encodeURIComponent(fields)}${cursorParam}`);
+          const chunk = (body && body.data) || [];
+          if (chunk.length) conversations.push(...chunk);
+          const nextCursor = body && body.paging && body.paging.cursors && body.paging.cursors.after;
+          if (!nextCursor || !body.paging.next || chunk.length === 0) break;
+          afterCursor = nextCursor;
+        }
       }
       if (!conversations.length) return { pageId: pid, checked: 0, captured: 0 };
 
@@ -5900,20 +5941,36 @@ async function autoCaptureMessengerContactsBatch(options) {
     const pages = await inboxGetConfiguredPages();
     const withToken = pages.filter(p => p && p.accessToken && String(p.status || 'active').toLowerCase() !== 'inactive');
     if (!withToken.length) {
-      const msg = 'No Facebook Pages with an accessToken found in FB_Page_Access.';
+      const msg = 'No active Facebook Pages with an accessToken found.';
       await logSystemExecution('SYS_MSG_AUTOCAPTURE', 'ERROR', msg, { pagesTotal: pages.length }).catch(() => {});
-      return { ok: false, error: msg, pagesChecked: 0, leadsCaptured: 0 };
+      return { ok: false, error: msg, pagesChecked: 0, leadsCaptured: 0, results: [] };
     }
-    const maxPages = Math.max(1, Math.min(20, Number(opts.maxPages) || 10));
+    const maxPages = opts.maxPages ? Math.max(1, Number(opts.maxPages)) : withToken.length;
     const slice = withToken.slice(0, maxPages);
     let pagesChecked = 0;
     let leadsCaptured = 0;
     const errors = [];
-    for (let i = 0; i < slice.length; i++) {
-      const r = await autoCapturePageConversations_(slice[i], null, null, !!opts.force);
-      if (!r.skippedCooldown) pagesChecked++;
-      leadsCaptured += Number(r.captured) || 0;
-      if (r.error) errors.push(`${slice[i].name || slice[i].id}: ${r.error}`);
+    const results = [];
+    const CONCURRENCY = 5;
+    for (let i = 0; i < slice.length; i += CONCURRENCY) {
+      const batch = slice.slice(i, i + CONCURRENCY);
+      const batchOut = await Promise.all(batch.map(async (pg) => {
+        const r = await autoCapturePageConversations_(pg, null, null, !!opts.force);
+        return { pg, r };
+      }));
+      batchOut.forEach(({ pg, r }) => {
+        if (!r.skippedCooldown) pagesChecked++;
+        leadsCaptured += Number(r.captured) || 0;
+        if (r.error) errors.push(`${pg.name || pg.id}: ${r.error}`);
+        results.push({
+          id: pg.id,
+          name: pg.name || pg.id,
+          status: r.error ? 'Failed' : 'Processed',
+          checked: Number(r.checked) || 0,
+          captured: Number(r.captured) || 0,
+          reason: r.error || ''
+        });
+      });
     }
     const status = errors.length && leadsCaptured === 0 ? 'ERROR' : 'SUCCESS';
     const summaryMsg = `Scanned ${pagesChecked} Page(s), captured ${leadsCaptured} contact(s)` + (errors.length ? ` | Errors: ${errors.slice(0, 2).join('; ')}` : '');
@@ -5923,11 +5980,62 @@ async function autoCaptureMessengerContactsBatch(options) {
       summaryMsg,
       { pagesChecked, leadsCaptured, errorCount: errors.length }
     ).catch(() => {});
-    return { ok: status === 'SUCCESS', pagesChecked, leadsCaptured, errors };
+    return { ok: status === 'SUCCESS', totalPages: pages.length, pagesChecked, leadsCaptured, errors, results };
   } catch (e) {
     await logSystemExecution('SYS_MSG_AUTOCAPTURE', 'ERROR', e.message, {}).catch(() => {});
     return { ok: false, error: e.message };
   }
+}
+
+async function runMessengerBackfill(token) {
+  const user = verifyItRoleForFbPages_(token);
+  if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
+  const allPages = await loadAllFacebookPages();
+  const results = [];
+  const validPages = [];
+  for (const p of allPages) {
+    if (String(p.status || 'active').toLowerCase() === 'inactive') {
+      results.push({ id: p.id, name: p.name, status: 'Skipped (Inactive)', checked: 0, captured: 0, reason: 'Page is inactive' });
+      continue;
+    }
+    const rd = await verifyFacebookPageReadiness_(p, { autoSubscribe: false });
+    if (rd.tokenStatus !== 'Connected') {
+      results.push({ id: p.id, name: p.name, status: 'Skipped (' + rd.tokenStatus + ')', checked: 0, captured: 0, reason: rd.failureReason || rd.tokenStatus });
+      continue;
+    }
+    validPages.push(p);
+  }
+  let leadsCaptured = 0;
+  let pagesChecked = 0;
+  const CONCURRENCY = 5;
+  for (let i = 0; i < validPages.length; i += CONCURRENCY) {
+    const batch = validPages.slice(i, i + CONCURRENCY);
+    const batchOut = await Promise.all(batch.map(async (pg) => {
+      const r = await autoCapturePageConversations_(pg, null, null, true);
+      return { pg, r };
+    }));
+    batchOut.forEach(({ pg, r }) => {
+      pagesChecked++;
+      leadsCaptured += Number(r.captured) || 0;
+      results.push({
+        id: pg.id,
+        name: pg.name,
+        status: r.error ? 'Failed' : 'Completed',
+        checked: Number(r.checked) || 0,
+        captured: Number(r.captured) || 0,
+        reason: r.error || ''
+      });
+    });
+  }
+  invalidateMemo('leads:');
+  return {
+    ok: true,
+    totalPages: allPages.length,
+    pagesChecked,
+    skippedPages: allPages.length - validPages.length,
+    leadsCaptured,
+    results
+  };
 }
 
 async function getMessengerConversations(token, id, cursor) {
@@ -8385,6 +8493,7 @@ const HANDLERS = {
   bulkImportFacebookPages,
   getFacebookPagesDirectory,
   verifySingleFacebookPage,
+  runMessengerBackfill,
   publishFacebookPost,
   deleteFacebookPost,
   archiveFacebookPostHistory,

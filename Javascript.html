@@ -1448,24 +1448,25 @@
     var completedSet = {};
     if (Array.isArray(run.completedTables)) {
       run.completedTables.forEach(function (n) { completedSet[n] = true; });
+    } else if (!isDone && run.runId) {
+      tables.forEach(function (t) {
+        if (tableReports[t.name] && tableReports[t.name].status === 'SUCCESS') completedSet[t.name] = true;
+      });
     }
     var completedCount = 0;
     tables.forEach(function (t) {
-      if (isDone || completedSet[t.name] || (tableReports[t.name] && tableReports[t.name].status === 'SUCCESS' && !isDone && !run.completedTables)) {
-        completedCount++;
-      }
+      if (isDone || completedSet[t.name]) completedCount++;
     });
     if (isDone) completedCount = tables.length;
 
     var totalCount = tables.length || 1;
-    var pct = isDone ? 100 : Math.min(99, Math.round((completedCount / totalCount) * 100));
-    var currentTable = run.currentTable || '';
-    if (!currentTable && !isDone) {
-      for (var ti = 0; ti < tables.length; ti++) {
-        if (!completedSet[tables[ti].name]) { currentTable = tables[ti].name; break; }
-      }
+    var pct = isDone ? 100 : Math.round((completedCount / totalCount) * 100);
+    var firstPending = '';
+    for (var ti = 0; ti < tables.length; ti++) {
+      if (!completedSet[tables[ti].name]) { firstPending = tables[ti].name; break; }
     }
-    var currentOrdinal = Math.min(totalCount, completedCount + (isDone ? 0 : 1));
+    var currentTable = isDone ? '' : ((run.currentTable && !completedSet[run.currentTable]) ? run.currentTable : firstPending);
+    var currentOrdinal = isDone ? totalCount : Math.min(totalCount, completedCount + 1);
 
     card.hidden = false;
     card.classList.remove('is-complete', 'is-error');
@@ -2843,12 +2844,26 @@
     var list = q ? GLOBAL_FB_PAGES_.filter(function (p) {
       return (String(p.name || '') + ' ' + String(p.id || '')).toLowerCase().indexOf(q) >= 0;
     }) : GLOBAL_FB_PAGES_;
+    var listEl = document.getElementById('gfb-stats-bar');
+    if (listEl) {
+      var readyCnt = 0, notSubCnt = 0, invalidTokCnt = 0;
+      GLOBAL_FB_PAGES_.forEach(function (p) {
+        if (p.readyForAutoCapture || p.readiness === 'Ready for Auto-Capture') readyCnt++;
+        else if (p.tokenStatus === 'Token Invalid' || p.tokenStatus === 'Missing Token') invalidTokCnt++;
+        else if (p.webhookStatus === 'Webhook Not Subscribed') notSubCnt++;
+      });
+      listEl.innerHTML =
+        '<span>' + GLOBAL_FB_PAGES_.length + ' Facebook Pages</span>' +
+        '<span style="color:#166534;">Ready for Auto-Capture: ' + readyCnt + '</span>' +
+        '<span style="color:#854d0e;">Webhook Not Subscribed: ' + notSubCnt + '</span>' +
+        '<span style="color:#991b1b;">Token Invalid: ' + invalidTokCnt + '</span>';
+    }
     if (sum) sum.textContent = list.length + ' of ' + GLOBAL_FB_PAGES_.length + ' Page(s)';
     if (!list.length) {
-      body.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:18px;color:var(--text-soft);">No Facebook Pages found.</td></tr>';
+      body.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:18px;color:var(--text-soft);">No Facebook Pages found.</td></tr>';
       return;
     }
-    body.innerHTML = list.map(function (p) {
+    body.innerHTML = list.map(function (p, idx) {
       var tokTone = p.tokenStatus === 'Connected' ? 'green' : 'red';
       var whTone = p.webhookStatus === 'Subscribed' ? 'green' : (p.webhookStatus === 'Unchecked' ? 'gray' : 'yellow');
       var rdTone = p.readiness === 'Ready for Auto-Capture' ? 'green'
@@ -2856,13 +2871,15 @@
         : (p.readiness === 'Token Invalid' || p.readiness === 'Permissions Missing' ? 'red' : 'yellow'));
       var safeId = escapeHtml(p.id).replace(/'/g, '&#39;');
       var safeName = escapeHtml(p.name).replace(/'/g, '&#39;');
+      var reasonHtml = p.failureReason ? '<div style="font-size:11px;color:#64748b;margin-top:3px;max-width:220px;overflow-wrap:anywhere;">' + escapeHtml(p.failureReason) + '</div>' : '';
       return '<tr>' +
+        '<td style="color:#64748b;font-weight:700;">' + (idx + 1) + '</td>' +
         '<td><strong>' + escapeHtml(p.name) + '</strong></td>' +
         '<td><code>' + escapeHtml(p.id) + '</code></td>' +
         '<td>' + gfbBadge_(p.tokenStatus || 'Unchecked', tokTone) + '</td>' +
         '<td>' + gfbBadge_(p.webhookStatus || 'Unchecked', whTone) + '</td>' +
         '<td>' + Number(p.assignedAgentsCount || 0) + ' agent(s)</td>' +
-        '<td>' + gfbBadge_(p.readiness || p.status || 'Active', rdTone) + '</td>' +
+        '<td>' + gfbBadge_(p.readiness || p.status || 'Active', rdTone) + reasonHtml + '</td>' +
         '<td style="white-space:nowrap;display:flex;gap:4px;">' +
           '<button type="button" class="btn btn-outline btn-sm" onclick="verifyGlobalFbPage(\'' + safeId + '\')">Verify</button>' +
           '<button type="button" class="btn btn-outline btn-sm" onclick="editGlobalFbPage(\'' + safeId + '\')">Edit</button>' +
@@ -2965,6 +2982,33 @@
       if (btn) btn.disabled = false;
       if (st) st.textContent = (err && err.message) || 'Bulk import failed.';
     }).bulkImportFacebookPages(CURRENT_USER && CURRENT_USER.calendarToken, raw, ver);
+  }
+
+  function runItMessengerBackfill() {
+    if (!isItRole()) return;
+    var btn = document.getElementById('gfb-backfill-btn');
+    var rep = document.getElementById('gfb-backfill-report');
+    var sum = document.getElementById('gfb-backfill-summary');
+    var body = document.getElementById('gfb-backfill-body');
+    if (btn) { btn.disabled = true; btn.textContent = 'Running Backfill…'; }
+    google.script.run.withSuccessHandler(function (res) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Run Messenger Backfill'; }
+      if (!res || !res.ok) { showToast((res && res.error) || 'Messenger backfill failed.', true); return; }
+      if (rep) rep.hidden = false;
+      if (sum) sum.textContent = 'Messenger Backfill: ' + (res.pagesChecked || 0) + ' processed · ' +
+        (res.skippedPages || 0) + ' skipped · ' + (res.leadsCaptured || 0) + ' lead(s) captured';
+      if (body) {
+        body.innerHTML = (res.results || []).map(function (r, i) {
+          return '<tr><td>' + (i + 1) + '</td><td><strong>' + escapeHtml(r.name || r.id) + '</strong></td>' +
+            '<td>' + escapeHtml(r.status || '') + '</td><td>' + Number(r.checked || 0) + '</td><td>' +
+            Number(r.captured || 0) + '</td><td>' + escapeHtml(r.reason || '—') + '</td></tr>';
+        }).join('');
+      }
+      showToast('Backfill complete: ' + (res.leadsCaptured || 0) + ' lead(s) captured across ' + (res.pagesChecked || 0) + ' Page(s).');
+    }).withFailureHandler(function (err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Run Messenger Backfill'; }
+      onError(err);
+    }).runMessengerBackfill(CURRENT_USER && CURRENT_USER.calendarToken);
   }
 
   function disconnectGlobalFbPage(pageId, pageName) {
