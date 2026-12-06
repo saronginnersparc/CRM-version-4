@@ -697,6 +697,13 @@
     }).withFailureHandler(onFail).getLeadsPageDataForSession(CURRENT_USER.calendarToken, force === true);
   }
 
+  function isAbortLikeError_(err) {
+    if (!err) return false;
+    if (err.name === 'AbortError') return true;
+    var msg = String(err.message || err.error || err || '');
+    return /aborted|AbortError/i.test(msg);
+  }
+
   var LEADS_REFRESHING = false;
   function setLeadsRefreshUi_(busy) {
     var b = document.getElementById('leads-refresh-btn'); if (!b) return;
@@ -704,13 +711,22 @@
     var l = b.querySelector('.refresh-label'); if (l) l.textContent = busy ? 'Refreshing…' : 'Refresh';
   }
   function refreshLeadsTab() {
-    if (LEADS_REFRESHING || !CURRENT_USER || !CURRENT_USER.calendarToken) return;   // blocks overlapping requests
+    if (!CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    if (typeof isAdmin === 'function' && isAdmin()) {
+      if (ADMIN_SELECTED_AGENT_) {
+        openAdminAgentLeads_(ADMIN_SELECTED_AGENT_);
+        return;
+      }
+      loadAdminLeadsOverview_(null, true);
+      return;
+    }
+    if (LEADS_REFRESHING) return;   // blocks overlapping requests
     LEADS_REFRESHING = true; setLeadsRefreshUi_(true);
     showLeadsSkeleton_();
     var ticket = beginLoad('leads'), user = CURRENT_USER;
     function done() { LEADS_REFRESHING = false; if (CURRENT_USER === user) setLeadsRefreshUi_(false); }
     function failed(err) {
-      done(); if (CURRENT_USER !== user) return;
+      done(); if (CURRENT_USER !== user || isAbortLikeError_(err)) return;
       showLeadsLoadError_(err);
       showToast('Could not refresh leads: ' + ((err && (err.error || err.message)) || 'please try again.'), true);
     }
@@ -817,10 +833,17 @@
     }).getAdminAgentLeadsForSession(CURRENT_USER.calendarToken, agentName, {});
   }
 
-  function loadAdminLeadsOverview_(callback) {
+  var ADMIN_LEADS_REQ_SEQ_ = 0;
+
+  function loadAdminLeadsOverview_(callback, forceRefresh) {
+    var reqSeq = ++ADMIN_LEADS_REQ_SEQ_;
     var ticket = beginLoad('leads');
     ADMIN_SELECTED_AGENT_ = null;
     setAdminLeadsMode_('overview');
+    if (forceRefresh) {
+      LEADS_REFRESHING = true;
+      setLeadsRefreshUi_(true);
+    }
     var distBody = document.getElementById('admin-lead-dist-body');
     if (distBody) distBody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#64748b;padding:20px;">Loading…</td></tr>';
     var filters = {
@@ -829,17 +852,27 @@
       source: (document.getElementById('admin-leads-filter-source') || {}).value || '',
       sort: (document.getElementById('admin-leads-sort') || {}).value || 'most-leads',
       page: ADMIN_LEADS_PAGE_,
-      pageSize: 10
+      pageSize: 10,
+      forceRefresh: forceRefresh === true
     };
     google.script.run.withSuccessHandler(function (res) {
-      if (isStale(ticket) || ADMIN_SELECTED_AGENT_) return;
-      if (!res || !res.ok) { onError(res); return; }
+      if (reqSeq !== ADMIN_LEADS_REQ_SEQ_ || isStale(ticket) || ADMIN_SELECTED_AGENT_) return;
+      LEADS_REFRESHING = false;
+      setLeadsRefreshUi_(false);
+      if (!res || !res.ok) {
+        if (res && isAbortLikeError_(res)) return;
+        onError(res);
+        return;
+      }
       ADMIN_LEADS_SUMMARY_ = res;
       if (res.pagination && res.pagination.page) ADMIN_LEADS_PAGE_ = res.pagination.page;
       var errEl = document.getElementById('admin-roster-error');
       if (errEl) {
-        errEl.hidden = !res.rosterError;
-        if (res.rosterError) errEl.textContent = 'Roster warning: ' + res.rosterError;
+        var rErr = String(res.rosterError || '').trim();
+        var showRosterErr = !!rErr && !isAbortLikeError_(rErr);
+        errEl.hidden = !showRosterErr;
+        if (showRosterErr) errEl.textContent = 'Roster warning: ' + rErr;
+        else errEl.textContent = '';
       }
       var agentSel = document.getElementById('admin-leads-filter-agent');
       if (agentSel) {
@@ -864,7 +897,11 @@
       }
       if (typeof callback === 'function') callback();
     }).withFailureHandler(function (err) {
-      if (!isStale(ticket)) onError(err);
+      if (reqSeq !== ADMIN_LEADS_REQ_SEQ_ || isStale(ticket)) return;
+      LEADS_REFRESHING = false;
+      setLeadsRefreshUi_(false);
+      if (isAbortLikeError_(err)) return;
+      onError(err);
     }).getAdminLeadsSummaryForSession(CURRENT_USER.calendarToken, filters);
   }
 
@@ -1926,6 +1963,10 @@ function viewLeadModal(lead) {
   }
 
   function goToLeadsFiltered(type, value) {
+    if (typeof isAdmin === 'function' && isAdmin() && !value && typeof navigateToPage_ === 'function') {
+      navigateToPage_('leads');
+      return;
+    }
     if (typeof gaTrackSection === 'function') gaTrackSection('leads');
     document.querySelectorAll('.nav-item').forEach(function (i) { i.classList.remove('active'); });
     document.querySelectorAll('.page').forEach(function (p) { p.classList.remove('active'); });

@@ -877,9 +877,9 @@
     </div>
 
     <div style="display: flex; align-items: center; gap: 10px;">
-      <button class="btn btn-gold" onclick="goToAddLeadPage()">+ Add Lead</button>
+      <button type="button" id="dashboard-add-lead-btn" class="btn btn-gold" onclick="goToAddLeadPage()">+ Add Lead</button>
 
-      <button class="dashboard-refresh-btn" onclick="loadDashboard(true)">
+      <button type="button" class="dashboard-refresh-btn" onclick="loadDashboard(true)">
         ↻ Refresh
       </button>
     </div>
@@ -1076,8 +1076,9 @@
       </div>
 
       <button
+        type="button"
         class="view-all-leads-btn"
-        onclick="goToLeadsFiltered('stage','')"
+        onclick="navigateToLeadsFromDashboard_()"
       >
         View All Leads →
       </button>

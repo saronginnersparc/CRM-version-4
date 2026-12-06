@@ -700,10 +700,30 @@ async function getCanonicalAgentRoster_(forceRefresh) {
     LAST_GOOD_ROSTER = roster;
     return { ok: true, roster, stale: false };
   } catch (err) {
+    const msg = String((err && err.message) || err || '');
+    const isAbort = (err && err.name === 'AbortError') || /aborted/i.test(msg);
     if (LAST_GOOD_ROSTER) {
-      return { ok: true, roster: LAST_GOOD_ROSTER, stale: true, error: String((err && err.message) || err) };
+      return { ok: true, roster: LAST_GOOD_ROSTER, stale: true, error: isAbort ? '' : msg };
     }
-    return { ok: false, roster: [], error: String((err && err.message) || err) };
+    try {
+      const sbAgents = await sbSelectAll('Agents', 'select=name,email,team,status');
+      const fallbackRoster = (sbAgents || []).map(a => ({
+        email: String(a.email || '').trim().toLowerCase(),
+        name: String(a.name || '').trim(),
+        team: String(a.team || '').trim(),
+        applicationStatus: '',
+        image: '',
+        agentStatus: String(a.status || '').trim()
+      })).filter(a => {
+        const cls = String(a.agentStatus || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        return (a.name || a.email) && CANONICAL_ROSTER_CLASSES.has(cls);
+      });
+      if (fallbackRoster.length) {
+        LAST_GOOD_ROSTER = fallbackRoster;
+        return { ok: true, roster: fallbackRoster, stale: true, error: '' };
+      }
+    } catch (ignore) {}
+    return { ok: false, roster: [], error: isAbort ? '' : msg };
   }
 }
 

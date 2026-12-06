@@ -387,6 +387,8 @@
     if (navItFbPages) navItFbPages.style.display = itRole ? 'flex' : 'none';
     var navItRaffle = document.getElementById('nav-it-raffle');
     if (navItRaffle) navItRaffle.style.display = (itRole || adminRole) ? 'flex' : 'none';
+    var dashAddBtn = document.getElementById('dashboard-add-lead-btn');
+    if (dashAddBtn) dashAddBtn.style.display = (adminRole || itRole) ? 'none' : '';
 
     if (itRole) {
       var savedIt = null;
@@ -1042,29 +1044,47 @@
   }
 
   /* ===================== NAV ===================== */
+  function navigateToPage_(pageName) {
+    var targetPage = document.getElementById('page-' + pageName);
+    var item = document.querySelector('.nav-item[data-page="' + pageName + '"]');
+    if (!targetPage) return false;
+
+    var calendarPage = document.getElementById('page-calendar');
+    if (
+      calendarPage &&
+      calendarPage.classList.contains('active') &&
+      pageName !== 'calendar'
+    ) {
+      if (!isAdmin() && !calendarCanLeave()) return false;
+      if (!CALENDAR.busy) calendarShowNote();
+    }
+
+    document.querySelectorAll('.nav-item').forEach(function (i) { i.classList.remove('active'); });
+    document.querySelectorAll('.page').forEach(function (p) { p.classList.remove('active'); });
+    if (item) item.classList.add('active');
+    targetPage.classList.add('active');
+    crmToggleNavigation(false);
+    saveCurrentPage_(pageName);
+    loadPage(pageName);
+    return true;
+  }
+
+  function navigateToLeadsFromDashboard_() {
+    if (typeof isAdmin === 'function' && isAdmin()) {
+      navigateToPage_('leads');
+      return;
+    }
+    goToLeadsFiltered('stage', '');
+  }
+
   document.querySelectorAll('.nav-item').forEach(function (item) {
     item.addEventListener('click', function () {
-
-      var calendarPage = document.getElementById('page-calendar');
-      if (
-        calendarPage &&
-        calendarPage.classList.contains('active') &&
-        item.dataset.page !== 'calendar'
-      ) {
-        if (!isAdmin() && !calendarCanLeave()) return;
-        if (!CALENDAR.busy) calendarShowNote();
+      var pageName = item.dataset.page;
+      if (!document.getElementById('page-' + pageName)) {
+        showToast(item.textContent.trim() + ' is coming soon.');
+        return;
       }
-
-      var targetPage = document.getElementById('page-' + item.dataset.page);
-      if (!targetPage) { showToast(item.textContent.trim() + ' is coming soon.'); return; }
-
-      document.querySelectorAll('.nav-item').forEach(function (i) { i.classList.remove('active'); });
-      document.querySelectorAll('.page').forEach(function (p) { p.classList.remove('active'); });
-      item.classList.add('active');
-      targetPage.classList.add('active');
-      crmToggleNavigation(false);
-      saveCurrentPage_(item.dataset.page);
-      loadPage(item.dataset.page);
+      navigateToPage_(pageName);
     });
   });
 
