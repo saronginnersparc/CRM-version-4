@@ -1142,6 +1142,7 @@
   }
   function loadItMonitorAndRaffle(forceRefresh, activityPageOverride) {
     if (!CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    if (typeof refreshItLandingPageSyncStatus === 'function') refreshItLandingPageSyncStatus();
     if (forceRefresh === true) IT_ACTIVITY_PAGE_ = 1;
     else if (typeof activityPageOverride === 'number' && activityPageOverride >= 1) IT_ACTIVITY_PAGE_ = activityPageOverride;
     var periodEl = document.getElementById('it-raffle-period');
@@ -1651,6 +1652,125 @@
     }
     step();
   }
+  var IT_LP_LAST_RUN_ = null;
+
+  function sanitizeItLpError_(err) {
+    var msg = String((err && err.message) || err || 'Landing Page sync failed.');
+    return msg.replace(/(Bearer|apikey|token|secret|key)\s*[:=]\s*\S+/gi, '[redacted]');
+  }
+
+  function renderItLandingPageSync_(statusRes, runRes) {
+    var lineEl = document.getElementById('it-lp-status-line');
+    var metEl = document.getElementById('it-lp-metrics');
+    var resEl = document.getElementById('it-lp-result');
+    var srcState = (statusRes && statusRes.sources && statusRes.sources['cynthia-leads']) || {};
+    var lastRunIso = (runRes && runRes.checkedAt) || (statusRes && statusRes.lastSync) || srcState.lastSuccessAt || '';
+    var lastRunTxt = lastRunIso ? new Date(lastRunIso).toLocaleString() : 'Never';
+    var activeSrc = 'Cynthia / MPF Landing Page (cynthia-leads)';
+
+    var rowStats = (runRes && Array.isArray(runRes.perSource) && runRes.perSource.find(function (x) { return x.key === 'cynthia-leads'; })) || srcState || {};
+    var discovered = Number(rowStats.processed || 0);
+    var staged = runRes ? Number(runRes.stagedRows || 0) : discovered;
+    var promoted = Number(runRes ? runRes.inserted : (rowStats.inserted || 0));
+    var enriched = Number(runRes ? runRes.enriched : (rowStats.enriched || 0));
+    var skipped = Number(rowStats.skipped || 0);
+    var errors = Number(runRes ? runRes.errors : (rowStats.errors || 0));
+
+    var statusLabel = errors > 0 ? 'Attention Required' : (lastRunIso ? 'Ready / Idle' : 'Not Run Yet');
+    if (lineEl) {
+      lineEl.textContent = 'Status: ' + statusLabel + ' · Last run: ' + lastRunTxt + ' · Current source: ' + activeSrc;
+    }
+    if (metEl) {
+      metEl.textContent = 'Rows discovered: ' + discovered + ' | Staged: ' + staged + ' | Promoted: ' + promoted +
+        ' | Enriched: ' + enriched + ' | Skipped: ' + skipped + ' | Errors: ' + errors;
+    }
+    if (resEl && runRes) {
+      resEl.hidden = false;
+      if (runRes.ok && errors === 0) {
+        resEl.style.background = '#f0fdf4';
+        resEl.style.border = '1px solid #bbf7d0';
+        resEl.style.color = '#166534';
+        resEl.innerHTML = '<strong>Landing Page Sync completed</strong><br>' +
+          'Source: ' + escapeHtml(activeSrc) +
+          ' · Source rows read: ' + discovered +
+          ' · Landing_Page_Leads staged: ' + staged +
+          ' · GMerged_Leads inserted: ' + promoted +
+          ' · Leads enriched: ' + enriched +
+          ' · Skipped: ' + skipped +
+          ' · Errors: ' + errors;
+      } else {
+        resEl.style.background = '#fef2f2';
+        resEl.style.border = '1px solid #fecaca';
+        resEl.style.color = '#991b1b';
+        resEl.textContent = sanitizeItLpError_(runRes.error || rowStats.reason || 'Sync finished with errors.');
+      }
+    }
+  }
+
+  function refreshItLandingPageSyncStatus() {
+    if (!isItRole() || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    var btn = document.getElementById('it-lp-refresh-btn');
+    if (btn) btn.disabled = true;
+    google.script.run.withSuccessHandler(function (res) {
+      if (btn) btn.disabled = false;
+      if (!res || !res.ok) {
+        var lineEl = document.getElementById('it-lp-status-line');
+        if (lineEl) lineEl.textContent = 'Status: ' + sanitizeItLpError_(res && res.error);
+        return;
+      }
+      renderItLandingPageSync_(res, IT_LP_LAST_RUN_);
+    }).withFailureHandler(function (err) {
+      if (btn) btn.disabled = false;
+      var lineEl = document.getElementById('it-lp-status-line');
+      if (lineEl) lineEl.textContent = 'Status: ' + sanitizeItLpError_(err);
+    }).getLandingPageSyncStatus(CURRENT_USER.calendarToken);
+  }
+
+  function triggerItLandingPageSync() {
+    if (!isItRole() || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    var runBtn = document.getElementById('it-lp-run-btn');
+    var refBtn = document.getElementById('it-lp-refresh-btn');
+    var lineEl = document.getElementById('it-lp-status-line');
+    var resEl = document.getElementById('it-lp-result');
+    if (runBtn) { runBtn.disabled = true; runBtn.textContent = 'Running…'; }
+    if (refBtn) refBtn.disabled = true;
+    if (lineEl) lineEl.textContent = 'Running Landing Page Sync...';
+    if (resEl) resEl.hidden = true;
+
+    google.script.run.withSuccessHandler(function (res) {
+      if (runBtn) { runBtn.disabled = false; runBtn.textContent = 'Run Landing Page Sync'; }
+      if (refBtn) refBtn.disabled = false;
+      IT_LP_LAST_RUN_ = res || null;
+      if (!res || !res.ok) {
+        if (resEl) {
+          resEl.hidden = false;
+          resEl.style.background = '#fef2f2';
+          resEl.style.border = '1px solid #fecaca';
+          resEl.style.color = '#991b1b';
+          resEl.textContent = sanitizeItLpError_(res && res.error);
+        }
+        showToast(sanitizeItLpError_(res && res.error), true);
+        return;
+      }
+      renderItLandingPageSync_(null, res);
+      refreshItLandingPageSyncStatus();
+      showToast('Landing Page Sync completed: ' + Number(res.inserted || 0) + ' inserted, ' + Number(res.enriched || 0) + ' enriched.');
+    }).withFailureHandler(function (err) {
+      if (runBtn) { runBtn.disabled = false; runBtn.textContent = 'Run Landing Page Sync'; }
+      if (refBtn) refBtn.disabled = false;
+      var msg = sanitizeItLpError_(err);
+      if (lineEl) lineEl.textContent = 'Status: Error';
+      if (resEl) {
+        resEl.hidden = false;
+        resEl.style.background = '#fef2f2';
+        resEl.style.border = '1px solid #fecaca';
+        resEl.style.color = '#991b1b';
+        resEl.textContent = msg;
+      }
+      showToast(msg, true);
+    }).runLandingPageSync(CURRENT_USER.calendarToken, { sourceKey: 'cynthia-leads' });
+  }
+
   function triggerItManualCapture() {
     var btn = document.getElementById('it-btn-capture');
     if (btn) { btn.disabled = true; btn.textContent = 'Scanning…'; }

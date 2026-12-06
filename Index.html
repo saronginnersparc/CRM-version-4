@@ -1326,6 +1326,22 @@
           </div>
         </div>
 
+        <div class="card" id="it-lp-sync-card" style="margin-bottom:16px;">
+          <div class="card-head" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+            <div>
+              <h3 style="margin:0;">Landing Page Sync</h3>
+              <div style="font-size:12.5px;color:#64748b;margin-top:2px;">Read-only source Sheet fetch &rarr; Supabase staging &rarr; GMerged_Leads (Controlled: <code>cynthia-leads</code>)</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <button type="button" class="btn btn-outline btn-sm" id="it-lp-refresh-btn" onclick="refreshItLandingPageSyncStatus()">Refresh Status</button>
+              <button type="button" class="btn btn-primary btn-sm" id="it-lp-run-btn" onclick="triggerItLandingPageSync()">Run Landing Page Sync</button>
+            </div>
+          </div>
+          <div id="it-lp-status-line" style="font-size:13px;font-weight:600;color:#334155;margin-bottom:8px;">Status: Idle &middot; Last run: &mdash; &middot; Source: Cynthia / MPF Landing Page</div>
+          <div id="it-lp-metrics" class="it-sync-live-counts" style="margin-bottom:4px;">Rows discovered: 0 | Staged: 0 | Promoted: 0 | Enriched: 0 | Skipped: 0 | Errors: 0</div>
+          <div id="it-lp-result" hidden style="margin-top:8px;padding:10px 12px;border-radius:8px;font-size:12.5px;line-height:1.5;"></div>
+        </div>
+
         <details id="it-tech-details" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px;font-size:12.5px;color:#475569;">
           <summary style="cursor:pointer;font-weight:600;color:#334155;">Technical details</summary>
           <div id="it-tech-details-body" style="margin-top:10px;white-space:pre-wrap;font-family:monospace;font-size:11.5px;line-height:1.5;">No technical details loaded yet.</div>
