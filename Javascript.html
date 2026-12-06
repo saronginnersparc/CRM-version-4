@@ -373,7 +373,6 @@
 
     var navEmails = document.getElementById('nav-emails');
     if (navEmails) navEmails.style.display = (!itRole && !adminRole && String((CURRENT_USER && CURRENT_USER.role) || '').toLowerCase() === 'agent') ? 'flex' : 'none';
-    if (navEmails && navEmails.style.display === 'flex' && typeof emLoad === 'function') setTimeout(emLoad, 2500);
 
     var navTechReports = document.getElementById('nav-tech-reports');
     if (navTechReports) navTechReports.style.display = itRole ? 'flex' : 'none';
@@ -417,12 +416,6 @@
       if (SESSION_ID !== bootSession || !CURRENT_USER || !CURRENT_USER.calendarToken || document.hidden) return;
       crmPollUnreadNotificationCount_();
     }, 90000);
-    setTimeout(function () {
-      if (SESSION_ID !== bootSession || !CURRENT_USER || LEADS_LOADED_AT) return;
-      fetchLeadsData_(false, function (r) {
-        if (SESSION_ID === bootSession) { applyLeadsPageData_(r); crmNotificationsChanged_(); }
-      }, function () {});
-    }, 1500);
   }
 
     /* ================= CRM3 PROFILE ================= */

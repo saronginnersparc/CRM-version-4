@@ -1765,6 +1765,18 @@ initLeadFilterCombos_();
   crmLeadFieldValue_(f, lead[f]);
     });
     setAddLeadNotesContent_(lead.notes || '');
+    if (lead.id && lead.notes === undefined && typeof CURRENT_USER !== 'undefined' && CURRENT_USER && CURRENT_USER.calendarToken) {
+      var reqLeadId = lead.id;
+      google.script.run.withSuccessHandler(function (res) {
+        if (!res || !res.ok || !res.lead) return;
+        lead.notes = res.lead.notes || '';
+        var curIdEl = document.getElementById('lead-id');
+        if (curIdEl && curIdEl.value === reqLeadId) {
+          setAddLeadNotesContent_(lead.notes);
+          autoGrowNotes_(document.getElementById('lead-notes'));
+        }
+      }).getLeadDetailsForSession(CURRENT_USER.calendarToken, reqLeadId);
+    }
     var addNotesEl = document.getElementById('lead-notes');
     if (addNotesEl) addNotesEl.contentEditable = 'true';
     var addRteToolbar = document.querySelector('#page-add-lead .dl-rte-toolbar');
@@ -2425,6 +2437,21 @@ function viewLeadModal(lead) {
     var canEdit = canEditLead_(lead);
     document.getElementById('details-view-fields').style.display = canEdit ? 'none' : 'grid';
     document.getElementById('details-edit-fields').style.display = canEdit ? 'block' : 'none';
+    if (lead && lead.id && lead.notes === undefined && typeof CURRENT_USER !== 'undefined' && CURRENT_USER && CURRENT_USER.calendarToken) {
+      var reqDetId = lead.id;
+      google.script.run.withSuccessHandler(function (res) {
+        if (!res || !res.ok || !res.lead) return;
+        lead.notes = res.lead.notes || '';
+        if (CURRENT_DETAILS_LEAD && CURRENT_DETAILS_LEAD.id === reqDetId) {
+          if (canEditLead_(lead)) {
+            setDetailsNotesContent_(lead.notes);
+            renderDetailsSavedNotes_(lead);
+          } else {
+            renderDetailsView(lead);
+          }
+        }
+      }).getLeadDetailsForSession(CURRENT_USER.calendarToken, reqDetId);
+    }
 
     // Force Transfer is Admin-only — the frontend hides the button, but the
     // real enforcement lives server-side in forceTransferLead().

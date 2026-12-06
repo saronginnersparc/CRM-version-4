@@ -641,6 +641,7 @@ function isInactiveLead(row) {
 }
 
 const LEAD_LIST_SELECT = 'select=id,name,contact,email,temperature,source,stage,budget,employment,financing,salaryRange,civilStatus,location,property,agent,lastContact,notes,dpPaid,dpProgress,createdAt,created_time,inbox_url,lead_status,followUpDate,createRequestId,stageEnteredAt,originalAgent,db_created_at,%22Lead%20Source%20Page%22,%22Source%20Sheet%22';
+const LEAD_LIST_SELECT_LEAN = 'select=id,name,contact,email,temperature,source,stage,budget,employment,financing,salaryRange,civilStatus,location,property,agent,lastContact,dpPaid,dpProgress,createdAt,created_time,inbox_url,lead_status,followUpDate,createRequestId,stageEnteredAt,originalAgent,db_created_at,%22Lead%20Source%20Page%22,%22Source%20Sheet%22';
 
 const ADMIN_STAGE_ORDER = ['Closed Sales', 'Site Tour', 'Presentation Stage', 'Qualifying Stage', 'Inquiry Stage'];
 const ADMIN_SUMMARY_SELECT = 'select=id,agent,stage,source,createdAt,db_created_at';
@@ -1060,21 +1061,34 @@ async function getFastDashboardForSession(token) {
   const session = verifySession(token);
   const isAdmin = session.role === 'admin';
   const selectCols = 'select=id,name,contact,email,stage,temperature,budget,agent,property,source,lead_status,createdAt,created_time,db_created_at';
-  const all = (await sbSelectAll('GMerged_Leads', `${selectCols}&order=db_created_at.asc,id.asc`))
-    .filter(r => !isInactiveLead(r));
 
-  let agentName = '';
-  if (!isAdmin) {
-    agentName = await getAgentNameByEmail(session.email);
+  let leads = [];
+  let unassignedCount = 0;
+
+  if (isAdmin) {
+    const all = (await sbSelectAll('GMerged_Leads', `${selectCols}&order=db_created_at.asc,id.asc`))
+      .filter(r => !isInactiveLead(r));
+    leads = all;
+    unassignedCount = all.filter(r => {
+      const a = String(r.agent || '').trim().toLowerCase();
+      return a === '' || a === 'unassigned';
+    }).length;
+  } else {
+    const agentName = await getAgentNameByEmail(session.email);
+    const [agentRows, unassignedMeta] = await Promise.all([
+      agentName
+        ? sbSelectAll('GMerged_Leads', `${selectCols}&agent=ilike.${encodeURIComponent(agentName)}&order=db_created_at.asc,id.asc`)
+        : Promise.resolve([]),
+      sbFetch(
+        'GMerged_Leads?select=id&or=(agent.is.null,agent.eq.,agent.ilike.*unassigned*)&limit=1',
+        { headers: { Prefer: 'count=exact' }, withMeta: true }
+      ).catch(() => ({ contentRange: '', data: [] }))
+    ]);
+    leads = agentRows.filter(r => !isInactiveLead(r) && String(r.agent || '').trim().toLowerCase() === agentName);
+    const cr = String((unassignedMeta && unassignedMeta.contentRange) || '');
+    const m = cr.match(/\/(\d+)$/);
+    unassignedCount = m ? Number(m[1]) : (Array.isArray(unassignedMeta && unassignedMeta.data) ? unassignedMeta.data.length : 0);
   }
-
-  const leads = isAdmin
-    ? all
-    : (agentName ? all.filter(r => String(r.agent || '').trim().toLowerCase() === agentName) : []);
-  const unassignedCount = all.filter(r => {
-    const a = String(r.agent || '').trim().toLowerCase();
-    return a === '' || a === 'unassigned';
-  }).length;
 
   const stageMap = {};
   const tempMap = { Hot: 0, Warm: 0, Cold: 0 };
@@ -1111,9 +1125,15 @@ async function getFastDashboardForSession(token) {
 async function getLeadsPageDataForSession(token) {
   const session = verifySession(token);
   const isAdmin = session.role === 'admin';
-  const [allRaw, agentName, lookups] = await Promise.all([
-    sbSelectAll('GMerged_Leads', `${LEAD_LIST_SELECT}&order=db_created_at.asc,id.asc`),
-    isAdmin ? Promise.resolve('') : getAgentNameByEmail(session.email),
+  const agentName = isAdmin ? '' : await getAgentNameByEmail(session.email);
+  const leadQuery = isAdmin
+    ? `${LEAD_LIST_SELECT_LEAN}&order=db_created_at.asc,id.asc`
+    : (agentName
+      ? `${LEAD_LIST_SELECT_LEAN}&or=(agent.ilike.${encodeURIComponent(agentName)},agent.is.null,agent.eq.,agent.ilike.*unassigned*)&order=db_created_at.asc,id.asc`
+      : `${LEAD_LIST_SELECT_LEAN}&or=(agent.is.null,agent.eq.,agent.ilike.*unassigned*)&order=db_created_at.asc,id.asc`);
+
+  const [allRaw, lookups] = await Promise.all([
+    sbSelectAll('GMerged_Leads', leadQuery),
     getLookups()
   ]);
   const all = allRaw.map(normalizeLeadFromDb).filter(r => !isInactiveLead(r));
@@ -1137,6 +1157,25 @@ async function getLeadsPageDataForSession(token) {
       followUps: []
     }
   };
+}
+
+async function getLeadDetailsForSession(token, leadId) {
+  const session = verifySession(token);
+  const id = String(leadId || '').trim();
+  if (!id) return { ok: false, error: 'Lead ID is required.' };
+  const rows = await sbFetch(`GMerged_Leads?select=*&id=eq.${encodeURIComponent(id)}&limit=1`).catch(() => []);
+  const raw = Array.isArray(rows) && rows[0] ? rows[0] : null;
+  if (!raw) return { ok: false, error: 'Lead not found.' };
+  const lead = normalizeLeadFromDb(raw);
+  if (session.role !== 'admin') {
+    const agentName = await getAgentNameByEmail(session.email);
+    const owner = String(lead.agent || '').trim().toLowerCase();
+    const isUnassigned = owner === '' || owner === 'unassigned';
+    if (!isUnassigned && (!agentName || owner !== agentName)) {
+      return { ok: false, error: 'Not authorized to view this lead.' };
+    }
+  }
+  return { ok: true, lead };
 }
 
 async function getLeadActivities(userEmail, leadId) {
@@ -8859,6 +8898,7 @@ async function getLandingPageSyncStatus(token) {
 }
 
 const HANDLERS = {
+  getLeadDetailsForSession,
   runLandingPageSync,
   getLandingPageSyncStatus,
   getSupportReportCatalog,
