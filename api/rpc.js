@@ -1158,7 +1158,7 @@ async function ensureAftersalesForClosedLead(leadInput, userEmail, explicitClien
 }
 
 async function getAgentDisplayNameByEmail(email) {
-  const rows = await sbSelectAll('Agent_Accounts', 'select=email,name');
+  const rows = await getCachedAgentsAccounts();
   const found = rows.find(r => String(r.email || '').trim().toLowerCase() === String(email || '').trim().toLowerCase());
   return found ? String(found.name || '').trim() : '';
 }
@@ -1199,8 +1199,8 @@ async function addLeadForSession(token, data) {
 
   const runCreate = (async () => {
     if (reqId) {
-      const dup = await sbSelectAll('GMerged_Leads', `select=*&createRequestId=eq.${encodeURIComponent(reqId)}`);
-      if (dup.length > 0) {
+      const dup = await sbFetch(`GMerged_Leads?select=*&createRequestId=eq.${encodeURIComponent(reqId)}&limit=1`).catch(() => []);
+      if (Array.isArray(dup) && dup.length > 0) {
         const normalizedDup = normalizeLeadFromDb(dup[0]);
         return { ok: true, id: normalizedDup.id, data: normalizedDup, lead: normalizedDup, deduplicated: true };
       }
@@ -1220,12 +1220,44 @@ async function addLeadForSession(token, data) {
 
     const dbRow = toDbLeadRow(row);
     await sbFetch('GMerged_Leads', { method: 'POST', body: [dbRow] });
-    await addLeadActivity(session.email, id, 'Note', `Lead created (${row.stage})`).catch(() => {});
-    const aftersalesSync = await ensureAftersalesForClosedLead(row, session.email).catch(e => ({ ok: false, error: e.message }));
+
+    // Defer non-critical activity logging and Buyer Portal sync to background (waitUntil)
+    // so Save Lead returns immediately once the primary Supabase record is created.
+    PENDING_BG_TASKS.push(
+      addLeadActivity(session.email, id, 'Note', `Lead created (${row.stage})`, row.agent || '')
+        .catch(err => console.warn('[addLeadForSession] background activity failed:', err && err.message))
+    );
+    if (isClosedStage(row.stage)) {
+      const existingAs = await sbFetch(
+        `Aftersales_Tracker?select=id,leadId,clientReferenceCode&leadId=eq.${encodeURIComponent(id)}&limit=1`
+      ).catch(() => []);
+      if (!Array.isArray(existingAs) || !existingAs.length) {
+        await sbFetch('Aftersales_Tracker', {
+          method: 'POST',
+          body: [{
+            id: 'AS-' + Date.now(),
+            leadId: id,
+            buyerName: String(row.name || ''),
+            project: String(row.location || ''),
+            houseModel: String(row.property || ''),
+            agent: String(row.agent || ''),
+            clientReferenceCode: '',
+            currentStep: 'Requirement Stage',
+            overallStatus: 'In Progress',
+            portalStageLabel: 'Not linked',
+            createdAt: nowIso
+          }]
+        }).catch(err => console.warn('[addLeadForSession] Aftersales_Tracker insert failed:', err && err.message));
+      }
+      PENDING_BG_TASKS.push(
+        ensureAftersalesForClosedLead(row, session.email)
+          .catch(err => console.warn('[addLeadForSession] background Buyer Portal sync failed:', err && err.message))
+      );
+    }
 
     const normalizedRow = normalizeLeadFromDb(row);
     maybeAutoArchiveWhenNearQuota('lead-write').catch(() => {});
-    const result = { ok: true, id, data: normalizedRow, lead: normalizedRow, aftersalesSync };
+    const result = { ok: true, id, data: normalizedRow, lead: normalizedRow, aftersalesSync: null };
     if (fp) RECENT_LEAD_CREATES.set(fp, { ts: Date.now(), result });
     return result;
   })();

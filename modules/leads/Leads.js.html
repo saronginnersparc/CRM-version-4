@@ -1637,7 +1637,8 @@ function viewLeadModal(lead) {
     if (LEAD_SAVING) return;
     var lead = {};
     ['id', 'name', 'contact', 'email', 'temperature', 'source', 'leadSourcePage', 'stage', 'budget', 'employment', 'financing', 'salaryRange', 'civilStatus', 'location', 'property', 'agent', 'notes'].forEach(function (f) {
-      lead[f] = document.getElementById('lead-' + f).value;
+      var el = document.getElementById('lead-' + f);
+      lead[f] = el ? el.value : '';
     });
     lead.budget = String(lead.budget || '').replace(/,/g, '');
     lead.notes = String(lead.notes || '').replace(/\s+$/, '');
@@ -1933,9 +1934,12 @@ function viewLeadModal(lead) {
   }
 
   function renderTagCategories() {
+    var catContainer = document.getElementById('tag-categories-container');
+    var tplContainer = document.getElementById('tag-templates-row');
+    if (!catContainer || !tplContainer) return;
     var cats = [];
     NOTE_TAGS.forEach(function (t) { if (cats.indexOf(t.category) === -1) cats.push(t.category); });
-    document.getElementById('tag-categories-container').innerHTML = cats.map(function (cat) {
+    catContainer.innerHTML = cats.map(function (cat) {
       var chips = NOTE_TAGS.filter(function (t) { return t.category === cat; }).map(function (t) {
         return '<span class="tag-chip' + (selectedNoteTags.indexOf(t.id) > -1 ? ' selected' : '') +
           '" onclick="toggleNoteTag(\'' + t.id + '\')">' + t.label + '</span>';
@@ -1943,7 +1947,7 @@ function viewLeadModal(lead) {
       return '<label class="tag-category-label">' + cat + '</label><div>' + chips + '</div>';
     }).join('');
     var temp = (document.getElementById('lead-temperature') || {}).value;
-    document.getElementById('tag-templates-row').innerHTML = NOTE_TEMPLATES.map(function (tpl) {
+    tplContainer.innerHTML = NOTE_TEMPLATES.map(function (tpl) {
       var rec = tpl.recommendedWhenTemp && tpl.recommendedWhenTemp === temp;
       return '<span class="template-btn ' + (tpl.colorClass || '') + (rec ? ' recommended' : '') +
         '" onclick="applyNoteTemplate(\'' + tpl.id + '\')">' + (tpl.icon ? tpl.icon + ' ' : '') + tpl.label + '</span>';
@@ -2035,8 +2039,10 @@ function viewLeadModal(lead) {
       return NOTE_TAGS.some(function (t) { return t.category === cat && selectedNoteTags.indexOf(t.id) > -1; });
     }).length;
     var pct = Math.round((filled / categories.length) * 100);
-    document.getElementById('tag-progress-fill').style.width = pct + '%';
-    document.getElementById('tag-progress-label').textContent = filled + ' of ' + categories.length + ' categories selected';
+    var fill = document.getElementById('tag-progress-fill');
+    var lbl = document.getElementById('tag-progress-label');
+    if (fill) fill.style.width = pct + '%';
+    if (lbl) lbl.textContent = filled + ' of ' + categories.length + ' categories selected';
   }
 
   (function initTagNotesEngine() {

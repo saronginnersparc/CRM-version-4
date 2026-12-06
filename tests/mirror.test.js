@@ -599,3 +599,87 @@ test('Buyer Portal actions route to BUYER_PORTAL_BRIDGE_URL while mirror actions
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
   }
 });
+
+test('addLeadForSession creates lead without waiting for slow secondary work, deduplicates double-clicks, and keeps Edit/Closed/mirror intact', async () => {
+  const env = {
+    SUPABASE_URL: 'https://source.invalid',
+    SUPABASE_SERVICE_ROLE_KEY: 'fixture-key',
+    MIRROR_BRIDGE_WEBAPP_URL: 'https://mirror-bridge.invalid/exec',
+    MIRROR_BRIDGE_SECRET: 'mirror-secret',
+    MIRROR_SPREADSHEET_ID: dest
+  };
+  const oldEnv = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
+  const rpcPath = require.resolve('../api/rpc');
+  const prevRpc = require.cache[rpcPath], prevFetch = global.fetch;
+  const dbCalls = [];
+  const bgPromises = [];
+  const reqCtxSym = Symbol.for('@vercel/request-context');
+  const prevCtx = globalThis[reqCtxSym];
+  try {
+    Object.assign(process.env, env);
+    globalThis[reqCtxSym] = { get: () => ({ waitUntil: p => bgPromises.push(p) }) };
+    global.fetch = async (url, opts) => {
+      const method = (opts?.method || 'GET').toUpperCase();
+      if (url === env.MIRROR_BRIDGE_WEBAPP_URL) {
+        const b = JSON.parse(opts.body);
+        if (b.action === 'mirrorControl') return Response.json({ ok: true, spreadsheetId: dest, op: b.op, owner: b.owner, state: { latest: {}, verified: null } });
+        return Response.json({ ok: true, spreadsheetId: dest, runId: b.runId, batchId: b.batchId,
+          results: [{ tableName: 'GMerged_Leads', sheetName: 'GMerged_Leads', spreadsheetId: dest, inputRows: 1, inserted: 1, updated: 0, unchanged: 0, rejected: 0, errors: [] }] });
+      }
+      const pathPart = url.split('/rest/v1/')[1] || '';
+      dbCalls.push({ method, pathPart });
+      if (pathPart.startsWith('Lead_Activities')) {
+        await new Promise(r => setTimeout(r, 150));
+        return Response.json([{ id: 'ACT-1' }]);
+      }
+      if (pathPart.startsWith('GMerged_Leads?select=*&createRequestId=')) return Response.json([]);
+      if (pathPart.startsWith('GMerged_Leads') && method === 'POST') return Response.json(JSON.parse(opts.body));
+      if (pathPart.startsWith('GMerged_Leads') && method === 'PATCH') return Response.json([{ id: 'LEAD-EDIT-1', name: 'Edited', stage: 'Inquiry Stage' }]);
+      if (pathPart.startsWith('Aftersales_Tracker') && method === 'GET') return Response.json([]);
+      if (pathPart.startsWith('Aftersales_Tracker') && method === 'POST') return Response.json([{ id: 'AS-1' }]);
+      return Response.json([]);
+    };
+    delete require.cache[rpcPath];
+    const rpc = require(rpcPath);
+    const tokenPayload = Buffer.from(JSON.stringify({ role: 'admin', email: 'admin@test.local', exp: Date.now() + 60000 })).toString('base64url');
+    const token = tokenPayload + '.' + crypto.createHmac('sha256', env.SUPABASE_SERVICE_ROLE_KEY).update(tokenPayload).digest('base64url');
+    const invoke = (method, ...args) => new Promise(resolve => {
+      rpc({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+
+    const t0 = Date.now();
+    const created = await invoke('addLeadForSession', token, { name: 'Minimal Lead', notes: 'Simple note', createRequestId: 'req-1' });
+    const elapsedMs = Date.now() - t0;
+    assert.equal(created.ok, true);
+    assert.match(created.id, /^LEAD-/);
+    assert.equal(created.lead.name, 'Minimal Lead');
+    assert.equal(created.lead.notes, 'Simple note');
+    assert.equal(created.lead.temperature, 'Cold');
+    assert.ok(elapsedMs < 120, 'addLeadForSession should not block on slow Lead_Activities (took ' + elapsedMs + 'ms)');
+
+    // Double-click / duplicate createRequestId returns deduplicated result without second POST
+    const postsBefore = dbCalls.filter(c => c.method === 'POST' && c.pathPart === 'GMerged_Leads').length;
+    const dup = await invoke('addLeadForSession', token, { name: 'Minimal Lead', notes: 'Simple note', createRequestId: 'req-1' });
+    assert.equal(dup.ok, true);
+    assert.equal(dup.deduplicated, true);
+    assert.equal(dup.id, created.id);
+    assert.equal(dbCalls.filter(c => c.method === 'POST' && c.pathPart === 'GMerged_Leads').length, postsBefore);
+
+    // Edit Lead still works
+    const edited = await invoke('updateLead', 'admin@test.local', 'LEAD-EDIT-1', { name: 'Edited' });
+    assert.equal(edited.ok, true);
+    assert.equal(edited.lead.name, 'Edited');
+
+    // Closed Sales flow creates Aftersales_Tracker row and queues Buyer Portal sync in background
+    const closed = await invoke('addLeadForSession', token, { name: 'Closed Lead', stage: 'Closed Sale', createRequestId: 'req-closed-1' });
+    assert.equal(closed.ok, true);
+    assert.ok(dbCalls.some(c => c.method === 'POST' && c.pathPart === 'Aftersales_Tracker'));
+    assert.ok(bgPromises.length >= 1);
+    await Promise.allSettled(bgPromises);
+  } finally {
+    global.fetch = prevFetch;
+    if (prevCtx === undefined) delete globalThis[reqCtxSym]; else globalThis[reqCtxSym] = prevCtx;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});
