@@ -1769,3 +1769,203 @@ test('Live Agent Activity 10-row pagination, GA4 Admin+IT frontend auth, and Cal
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
   }
 });
+
+test('Phase 1 Notification Center: Lead assignment, Calendar assignment, Tech Report transitions, Bell & Security', async () => {
+  const indexHtml = fs.readFileSync(path.join(__dirname, '../Index.html'), 'utf8');
+  assert.match(indexHtml, /id="crm-notif-mark-all"/);
+  const js = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
+  assert.match(js, /getNotificationsForSession/);
+  assert.match(js, /crmNavigateNotification_/);
+  assert.match(js, /90000/);
+
+  const oldEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    BACKUP_MIRROR_DISABLED: process.env.BACKUP_MIRROR_DISABLED
+  };
+  process.env.SUPABASE_URL = 'https://example.supabase.co';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb_secret_test_key';
+  process.env.BACKUP_MIRROR_DISABLED = '1';
+
+  const notifTable = [];
+  const leads = [{ id: 'L-101', name: 'Juan Dela Cruz', agent: 'Other Agent', originalAgent: 'Other Agent', stage: 'Inquiry Stage' }];
+  const reports = [];
+  const calRows = [];
+
+  const prevFetch = global.fetch;
+  global.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    const method = String(opts.method || 'GET').toUpperCase();
+    const rel = u.split('/rest/v1/')[1] || u;
+
+    if (rel.startsWith('Notifications')) {
+      if (method === 'POST') {
+        const body = JSON.parse(opts.body);
+        (Array.isArray(body) ? body : [body]).forEach(r => {
+          if (r.dedupe_key && notifTable.some(x => x.dedupe_key === r.dedupe_key)) return;
+          notifTable.push(r);
+        });
+        return { ok: true, status: 201, text: async () => JSON.stringify(body), headers: new Map() };
+      }
+      if (method === 'PATCH') {
+        const body = JSON.parse(opts.body);
+        const recMatch = rel.match(/recipient_email=eq\.([^&]+)/);
+        const idMatch = rel.match(/id=eq\.([^&]+)/);
+        const targetEmail = recMatch ? decodeURIComponent(recMatch[1]) : '';
+        const targetId = idMatch ? decodeURIComponent(idMatch[1]) : '';
+        notifTable.forEach(n => {
+          if ((!targetEmail || n.recipient_email === targetEmail) && (!targetId || n.id === targetId)) {
+            if (!rel.includes('read_at=is.null') || !n.read_at) Object.assign(n, body);
+          }
+        });
+        return { ok: true, status: 200, text: async () => '[]', headers: new Map() };
+      }
+      const dkMatch = rel.match(/dedupe_key=eq\.([^&]+)/);
+      if (dkMatch) {
+        const dk = decodeURIComponent(dkMatch[1]);
+        const found = notifTable.filter(n => n.dedupe_key === dk);
+        return { ok: true, status: 200, text: async () => JSON.stringify(found), headers: new Map() };
+      }
+      const recMatch = rel.match(/recipient_email=eq\.([^&]+)/);
+      let list = recMatch ? notifTable.filter(n => n.recipient_email === decodeURIComponent(recMatch[1])) : notifTable.slice();
+      if (rel.includes('read_at=is.null')) list = list.filter(n => !n.read_at);
+      list.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+      const limMatch = rel.match(/limit=(\d+)/);
+      if (limMatch) list = list.slice(0, Number(limMatch[1]));
+      return { ok: true, status: 200, text: async () => JSON.stringify(list), headers: new Map() };
+    }
+
+    if (rel.startsWith('GMerged_Leads')) {
+      if (method === 'PATCH') {
+        const body = JSON.parse(opts.body);
+        Object.assign(leads[0], body);
+        return { ok: true, status: 200, text: async () => JSON.stringify([leads[0]]), headers: new Map() };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify(leads), headers: new Map([['content-range', '0-1/1']]) };
+    }
+
+    if (rel.startsWith('Support Reports') || rel.startsWith('Support%20Reports') || rel.startsWith('Support_Reports')) {
+      if (method === 'POST') {
+        const body = JSON.parse(opts.body);
+        (Array.isArray(body) ? body : [body]).forEach(r => reports.push(r));
+        return { ok: true, status: 201, text: async () => JSON.stringify(body), headers: new Map() };
+      }
+      if (method === 'PATCH') {
+        const body = JSON.parse(opts.body);
+        if (reports[0]) Object.assign(reports[0], body);
+        return { ok: true, status: 200, text: async () => '[]', headers: new Map() };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify(reports), headers: new Map([['content-range', `0-${reports.length}/${reports.length}`]]) };
+    }
+
+    if (rel.startsWith('Facebook_Post_Log')) {
+      if (method === 'POST') {
+        const body = JSON.parse(opts.body);
+        (Array.isArray(body) ? body : [body]).forEach(r => calRows.push(r));
+        return { ok: true, status: 201, text: async () => JSON.stringify(body), headers: new Map() };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify(calRows), headers: new Map([['content-range', `0-${calRows.length}/${calRows.length}`]]) };
+    }
+
+    if (rel.startsWith('Admin_Accounts')) {
+      const list = [
+        { email: 'kyle@test.com', name: 'Kyle Rayla Bautista', role: 'Admin', status: 'active' },
+        { email: 'it@test.com', name: 'IT Support', role: 'IT', status: 'active' }
+      ];
+      return { ok: true, status: 200, text: async () => JSON.stringify(list), headers: new Map([['content-range', '0-2/2']]) };
+    }
+
+    if (rel.startsWith('Agent_Accounts')) {
+      const list = [
+        { email: 'bea@test.com', name: 'Bea Sarong', status: 'active' },
+        { email: 'rayla@test.com', name: 'Rayla Bautista', status: 'active' }
+      ];
+      return { ok: true, status: 200, text: async () => JSON.stringify(list), headers: new Map([['content-range', '0-2/2']]) };
+    }
+
+    return { ok: true, status: 200, text: async () => '[]', headers: new Map([['content-range', '0-0/0']]) };
+  };
+
+  const rpcPath = require.resolve('../api/rpc.js');
+  const prevRpc = require.cache[rpcPath];
+  delete require.cache[rpcPath];
+  try {
+    const rpc = require('../api/rpc.js');
+    const mkToken = (role, email) => {
+      const p = Buffer.from(JSON.stringify({ role, email, exp: Date.now() + 60000 })).toString('base64url');
+      return p + '.' + crypto.createHmac('sha256', process.env.SUPABASE_SERVICE_ROLE_KEY).update(p).digest('base64url');
+    };
+    const adminTok = mkToken('admin', 'kyle@test.com');
+    const itTok = mkToken('it', 'it@test.com');
+    const beaTok = mkToken('agent', 'bea@test.com');
+    const raylaTok = mkToken('agent', 'rayla@test.com');
+    const invoke = (method, ...args) => new Promise(resolve => {
+      rpc({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+
+    // 1. Lead Assignment notification + retry dedupe
+    const tr1 = await invoke('forceTransferLead', 'kyle@test.com', 'L-101', 'Bea Sarong');
+    assert.equal(tr1.ok, true);
+    await invoke('forceTransferLead', 'kyle@test.com', 'L-101', 'Bea Sarong'); // retry same assignment -> no duplicate
+    await new Promise(r => setTimeout(r, 20));
+    const beaAfterLead = await invoke('getNotificationsForSession', beaTok, { limit: 20 });
+    assert.equal(beaAfterLead.ok, true);
+    assert.equal(beaAfterLead.notifications.length, 1);
+    assert.equal(beaAfterLead.notifications[0].type, 'lead_assigned');
+    assert.equal(beaAfterLead.notifications[0].entity_id, 'L-101');
+
+    // 2. Calendar Assignment notification (Bea + Rayla get 1 each; Admin does not self-notify)
+    await invoke('saveAgentCalendarNote', adminTok, '2026-12-10', 'Meet client', '', false, '15:00', [
+      { email: 'kyle@test.com', name: 'Kyle Rayla Bautista' },
+      { email: 'bea@test.com', name: 'Bea Sarong' },
+      { email: 'rayla@test.com', name: 'Rayla Bautista' }
+    ], 'Site Visit', 'task');
+    await new Promise(r => setTimeout(r, 20));
+    const adminCalNotifs = await invoke('getNotificationsForSession', adminTok, { limit: 20 });
+    assert.equal(adminCalNotifs.notifications.length, 0);
+    const raylaCalNotifs = await invoke('getNotificationsForSession', raylaTok, { limit: 20 });
+    assert.equal(raylaCalNotifs.notifications.length, 1);
+    assert.equal(raylaCalNotifs.notifications[0].type, 'calendar_task_assigned');
+
+    // 3. Technical Report submission -> IT notified; status changes -> Reporter notified without duplicates
+    const sr = await invoke('submitProblemReport', {
+      accountEmail: 'bea@test.com',
+      name: 'Bea Sarong',
+      phone: '09171234567',
+      email: 'bea@test.com',
+      category: 'Dashboard',
+      issue: 'Others (Please specify)',
+      specify: 'Calendar button not working',
+      description: 'Clicking the button does not open the editor.'
+    });
+    assert.equal(sr.ok, true);
+    await new Promise(r => setTimeout(r, 20));
+    const itNotifs = await invoke('getNotificationsForSession', itTok, { limit: 20 });
+    assert.equal(itNotifs.notifications.length, 1);
+    assert.equal(itNotifs.notifications[0].type, 'technical_report_created');
+
+    const upd1 = await invoke('updateSupportReportStatus', 'it@test.com', sr.id, 'In Progress', 'Checking logs');
+    assert.equal(upd1.ok, true);
+    assert.equal(upd1.notified, true);
+    const upd2 = await invoke('updateSupportReportStatus', 'it@test.com', sr.id, 'Resolved', 'Fixed in prod');
+    assert.equal(upd2.ok, true);
+    assert.equal(upd2.notified, true);
+    await invoke('updateSupportReportStatus', 'it@test.com', sr.id, 'Resolved', 'Fixed in prod'); // repeat -> no dup
+    await new Promise(r => setTimeout(r, 40));
+
+    const beaFinal = await invoke('getNotificationsForSession', beaTok, { limit: 20 });
+    assert.equal(beaFinal.unreadCount, 4); // lead + calendar + tech In Progress + tech Resolved
+
+    // 4. Security & Read actions: Rayla cannot mark Bea's notification read; markAll clears unreadCount
+    await invoke('markNotificationRead', raylaTok, beaFinal.notifications[0].id);
+    assert.equal((await invoke('getUnreadNotificationCount', beaTok)).unreadCount, 4);
+    await invoke('markNotificationRead', beaTok, beaFinal.notifications[0].id);
+    assert.equal((await invoke('getUnreadNotificationCount', beaTok)).unreadCount, 3);
+    await invoke('markAllNotificationsRead', beaTok);
+    assert.equal((await invoke('getUnreadNotificationCount', beaTok)).unreadCount, 0);
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});

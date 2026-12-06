@@ -1489,11 +1489,55 @@ async function addLeadForSession(token, data) {
   }
 }
 
+async function notifyLeadAssigned_({ leadId, leadName, oldAgentName, newAgentName, actorEmail }) {
+  const nextName = String(newAgentName || '').trim();
+  const prevName = String(oldAgentName || '').trim();
+  if (!nextName || nextName.toLowerCase() === 'unassigned') return;
+  if (prevName && prevName.toLowerCase() === nextName.toLowerCase()) return;
+
+  const [agents, admins, rosterRes] = await Promise.all([
+    getCachedAgentsAccounts().catch(() => []),
+    getCachedAdminAccounts().catch(() => []),
+    getCanonicalAgentRoster_(false).catch(() => ({ roster: [] }))
+  ]);
+  const targetLower = nextName.toLowerCase();
+  const agMatch = (agents || []).find(a => String(a.name || '').trim().toLowerCase() === targetLower || String(a.email || '').trim().toLowerCase() === targetLower)
+    || (rosterRes.roster || []).find(a => String(a.name || '').trim().toLowerCase() === targetLower || String(a.email || '').trim().toLowerCase() === targetLower);
+  const destEmail = agMatch ? String(agMatch.email || '').trim().toLowerCase() : '';
+  const actorLower = String(actorEmail || '').trim().toLowerCase();
+  if (!destEmail || destEmail === actorLower) return;
+
+  const actorRec = [...(admins || []), ...(agents || [])].find(a => String(a.email || '').trim().toLowerCase() === actorLower);
+  const actorName = (actorRec && actorRec.name) ? String(actorRec.name).trim() : (actorEmail || 'Admin');
+  const displayLead = String(leadName || 'A lead').trim();
+  const bucket = Math.floor(Date.now() / 60000);
+
+  await notifyUser(destEmail, {
+    recipient_role: 'Agent',
+    type: 'lead_assigned',
+    title: 'New Lead Assigned',
+    message: `${displayLead} has been assigned to you by ${actorName}.`,
+    entity_type: 'lead',
+    entity_id: String(leadId),
+    action_target: 'lead-details',
+    priority: 'normal',
+    dedupe_key: `lead_assigned:${leadId}:${destEmail}:${bucket}`,
+    actor_email: actorLower,
+    actor_name: actorName
+  });
+}
+
 async function updateLead(userEmail, id, data) {
   if (!id) return { ok: false, error: 'Lead ID is required.' };
   const leadId = String(id);
   const patch = toDbLeadRow(Object.assign({}, data || {}, { db_updated_at: new Date().toISOString() }));
   delete patch.id;
+
+  let prevAgent = '';
+  if (patch.agent) {
+    const prevRows = await sbFetch(`GMerged_Leads?select=agent&id=eq.${encodeURIComponent(leadId)}&limit=1`).catch(() => []);
+    prevAgent = Array.isArray(prevRows) && prevRows[0] ? String(prevRows[0].agent || '').trim() : '';
+  }
 
   const updatedRows = await sbFetch(`GMerged_Leads?id=eq.${encodeURIComponent(leadId)}`, {
     method: 'PATCH',
@@ -1503,6 +1547,15 @@ async function updateLead(userEmail, id, data) {
   const savedLead = Array.isArray(updatedRows) && updatedRows[0]
     ? normalizeLeadFromDb(updatedRows[0])
     : normalizeLeadFromDb(Object.assign({ id: leadId }, data || {}));
+  if (patch.agent && savedLead.agent && prevAgent.toLowerCase() !== String(savedLead.agent).trim().toLowerCase()) {
+    notifyLeadAssigned_({
+      leadId,
+      leadName: savedLead.name,
+      oldAgentName: prevAgent,
+      newAgentName: savedLead.agent,
+      actorEmail: userEmail
+    }).catch(() => {});
+  }
   if (userEmail) {
     const desc = patch.stage ? `Lead updated (Stage: ${patch.stage})` : 'Lead details updated';
     addLeadActivity(userEmail, leadId, 'Update', desc, savedLead.agent || '').catch(() => {});
@@ -1621,6 +1674,13 @@ async function forceTransferLead(adminEmail, leadId, newAgentName) {
       : normalizeLeadFromDb(Object.assign({}, current, { agent: destName }));
 
     await addLeadActivity(adminEmail, leadId, 'Note', `Force transferred from ${oldAgent || 'Unassigned'} to ${destName} by ${adminEmail}`).catch(() => {});
+    notifyLeadAssigned_({
+      leadId,
+      leadName: savedLead.name,
+      oldAgentName: oldAgent,
+      newAgentName: destName,
+      actorEmail: adminEmail
+    }).catch(() => {});
     sbFetch(`Aftersales_Tracker?leadId=eq.${encodeURIComponent(String(leadId))}`, {
       method: 'PATCH',
       body: { agent: destName, db_updated_at: new Date().toISOString() }
@@ -1674,6 +1734,15 @@ async function manualTransferLead(agentEmail, leadId, newAgentName) {
       : normalizeLeadFromDb(Object.assign({}, current, { agent: destName }));
 
     await addLeadActivity(agentEmail, leadId, 'Note', isUnassigned ? `Lead claimed by ${destName}` : `Lead transferred from ${oldAgent} to ${destName}`).catch(() => {});
+    if (!isUnassigned || destName.toLowerCase() !== actorName.toLowerCase()) {
+      notifyLeadAssigned_({
+        leadId,
+        leadName: savedLead.name,
+        oldAgentName: oldAgent,
+        newAgentName: destName,
+        actorEmail: agentEmail
+      }).catch(() => {});
+    }
     return { ok: true, leadId: String(leadId), toAgent: destName, lead: savedLead };
   } catch (e) {
     return { ok: false, error: String((e && e.message) || e) };
@@ -2210,6 +2279,33 @@ async function saveAgentCalendarNote(token, date, note, noteId, remove, time, pa
     }
     invalidateMemo('calNotes:');
     invalidateMemo('calOverview:');
+    if (isAdminSess && participantEmails.length > 0) {
+      const notifyRecipients = participantEmails
+        .filter(em => em && em !== email)
+        .map(em => ({ email: em, role: 'Agent' }));
+      if (notifyRecipients.length > 0) {
+        const nType = itemType === 'task'
+          ? 'calendar_task_assigned'
+          : (itemType === 'reminder' ? 'calendar_reminder_assigned' : 'calendar_note_shared');
+        const nTitle = itemType === 'task'
+          ? 'New Task Assigned'
+          : (itemType === 'reminder' ? 'New Reminder Assigned' : 'New Note Shared');
+        const summaryLabel = title || text;
+        const whenStr = `${d}${payload.time ? ' at ' + payload.time : ''}`;
+        notifyUsers(notifyRecipients, {
+          type: nType,
+          title: nTitle,
+          message: `${creatorName} assigned you: ${summaryLabel} on ${whenStr}.`,
+          entity_type: 'calendar',
+          entity_id: payload.id,
+          action_target: `calendar:${d}`,
+          priority: itemType === 'reminder' ? 'high' : 'normal',
+          dedupe_key: `calendar_assigned:${payload.id}`,
+          actor_email: email,
+          actor_name: creatorName
+        }).catch(() => {});
+      }
+    }
     return {
       ok: true,
       note: {
@@ -2252,6 +2348,33 @@ async function markAgentCalendarNoteDone(token, noteId) {
     });
     invalidateMemo('calNotes:');
     invalidateMemo('calOverview:');
+    if (isAdminSess && participantEmails.length > 0) {
+      const notifyRecipients = participantEmails
+        .filter(em => em && em !== email)
+        .map(em => ({ email: em, role: 'Agent' }));
+      if (notifyRecipients.length > 0) {
+        const nType = itemType === 'task'
+          ? 'calendar_task_assigned'
+          : (itemType === 'reminder' ? 'calendar_reminder_assigned' : 'calendar_note_shared');
+        const nTitle = itemType === 'task'
+          ? 'New Task Assigned'
+          : (itemType === 'reminder' ? 'New Reminder Assigned' : 'New Note Shared');
+        const summaryLabel = title || text;
+        const whenStr = `${d}${payload.time ? ' at ' + payload.time : ''}`;
+        notifyUsers(notifyRecipients, {
+          type: nType,
+          title: nTitle,
+          message: `${creatorName} assigned you: ${summaryLabel} on ${whenStr}.`,
+          entity_type: 'calendar',
+          entity_id: payload.id,
+          action_target: `calendar:${d}`,
+          priority: itemType === 'reminder' ? 'high' : 'normal',
+          dedupe_key: `calendar_assigned:${payload.id}`,
+          actor_email: email,
+          actor_name: creatorName
+        }).catch(() => {});
+      }
+    }
     return { ok: true, doneAt };
   } catch (e) {
     return { ok: false, error: String((e && e.message) || e) };
@@ -6483,6 +6606,18 @@ async function submitProblemReport(data) {
         'Reporter Account': accountEmail
       }]
     });
+    notifyRole('IT', {
+      type: 'technical_report_created',
+      title: 'New Technical Report',
+      message: `${name} reported: ${sanitizeSupportText(issue, 160)}.`,
+      entity_type: 'technical_report',
+      entity_id: id,
+      action_target: 'tech-reports',
+      priority: 'high',
+      dedupe_key: `tech_created:${id}`,
+      actor_email: accountEmail,
+      actor_name: name
+    }).catch(() => {});
     return { ok: true, id };
   } catch (e) {
     return { ok: false, error: e.message };
@@ -6529,6 +6664,12 @@ async function updateSupportReportStatus(adminEmail, id, status, adminNotes) {
     if (!reportId) return { ok: false, error: 'Report ID is required.' };
 
     const table = await resolveSupportReportsTable();
+    const existingRows = await sbFetch(
+      `${encodeURIComponent(table)}?select=Status,Email,%22Reporter%20Account%22,%22Specific%20Issue%22&Report%20ID=eq.${encodeURIComponent(reportId)}&limit=1`
+    ).catch(() => []);
+    const prevRow = Array.isArray(existingRows) ? existingRows[0] : null;
+    const prevStatus = prevRow ? String(prevRow.Status || '').trim() : '';
+
     await sbFetch(`${encodeURIComponent(table)}?Report%20ID=eq.${encodeURIComponent(reportId)}`, {
       method: 'PATCH',
       body: {
@@ -6537,7 +6678,32 @@ async function updateSupportReportStatus(adminEmail, id, status, adminNotes) {
         db_updated_at: new Date().toISOString()
       }
     });
-    return { ok: true, notified: false };
+
+    let notified = false;
+    if (prevRow && prevStatus !== st && (st === 'In Progress' || st === 'Resolved')) {
+      const reporterEmail = String(prevRow['Reporter Account'] || prevRow.Email || '').trim().toLowerCase();
+      const issueLabel = String(prevRow['Specific Issue'] || reportId).trim();
+      if (reporterEmail && reporterEmail.includes('@')) {
+        const isResolved = st === 'Resolved';
+        notifyUser(reporterEmail, {
+          recipient_role: 'Agent',
+          type: isResolved ? 'technical_report_resolved' : 'technical_report_in_progress',
+          title: isResolved ? 'Technical Issue Resolved' : 'Technical Report In Progress',
+          message: isResolved
+            ? `Your reported issue (${issueLabel}) has been marked as resolved.`
+            : `Your reported issue (${issueLabel}) is now being reviewed by IT.`,
+          entity_type: 'technical_report',
+          entity_id: reportId,
+          action_target: 'tech-reports',
+          priority: 'normal',
+          dedupe_key: `tech_status:${reportId}:${st.toLowerCase().replace(/\s+/g, '_')}`,
+          actor_email: String(adminEmail || '').trim().toLowerCase(),
+          actor_name: 'IT Support'
+        }).catch(() => {});
+        notified = true;
+      }
+    }
+    return { ok: true, notified };
   } catch (e) {
     return { ok: false, error: e.message };
   }
@@ -7127,6 +7293,257 @@ async function crmRemoveMyPhoto(token, kind) {
   }
 }
 
+/* ================= PHASE 1 NOTIFICATION CENTER ================= */
+const NOTIF_LIST_SELECT = 'select=id,recipient_email,recipient_role,type,title,message,entity_type,entity_id,action_target,priority,dedupe_key,created_at,read_at,seen_at,actor_email,actor_name';
+
+function notifIsMissingTableErr_(err) {
+  const msg = String((err && err.message) || err || '');
+  return /404|PGRST205|42P01|does not exist|Could not find the table/i.test(msg);
+}
+
+async function notifHasTable_() {
+  return memoRead('notif:hasTable', 60000, async () => {
+    try {
+      await sbFetch('Notifications?select=id&limit=1');
+      return true;
+    } catch (e) {
+      if (notifIsMissingTableErr_(e)) return false;
+      return true;
+    }
+  });
+}
+
+// Phase 2 architectural hook (no-op in Phase 1; ready for Web Push dispatcher / PushSubscriptions)
+function dispatchPushNotificationHook_(_row) {
+  return Promise.resolve();
+}
+
+async function notifReadFallbackRows_(emailLower) {
+  const marker = `__notif__:${emailLower}`;
+  const rows = await sbSelectAll(
+    'Facebook_Post_Log',
+    `select=_sheet_row,submission&archivedAt=eq.${encodeURIComponent(marker)}&order=_sheet_row.desc&limit=100`
+  ).catch(() => []);
+  return rows.map(r => {
+    const parsed = parsePostJsonCell(r.submission);
+    return parsed && parsed.__type === 'crm-notification'
+      ? Object.assign({}, parsed, { _sheet_row: r._sheet_row })
+      : null;
+  }).filter(Boolean);
+}
+
+async function createNotification(input) {
+  const p = input || {};
+  const recipientEmail = String(p.recipient_email || p.recipientEmail || '').trim().toLowerCase();
+  if (!recipientEmail) return { ok: false, skipped: true };
+  const dedupeKey = String(p.dedupe_key || p.dedupeKey || '').trim();
+  const nowIso = new Date().toISOString();
+  const row = {
+    id: String(p.id || ('NTF-' + Date.now() + '-' + crypto.randomBytes(3).toString('hex'))),
+    recipient_email: recipientEmail,
+    recipient_role: String(p.recipient_role || p.recipientRole || 'Agent').trim(),
+    type: String(p.type || 'general').trim(),
+    title: String(p.title || 'Notification').trim().slice(0, 180),
+    message: String(p.message || '').trim().slice(0, 600),
+    entity_type: String(p.entity_type || p.entityType || '').trim(),
+    entity_id: String(p.entity_id || p.entityId || '').trim(),
+    action_target: String(p.action_target || p.actionTarget || '').trim(),
+    priority: String(p.priority || 'normal').trim(),
+    dedupe_key: dedupeKey || null,
+    created_at: nowIso,
+    read_at: null,
+    seen_at: null,
+    actor_email: String(p.actor_email || p.actorEmail || '').trim().toLowerCase(),
+    actor_name: String(p.actor_name || p.actorName || '').trim()
+  };
+
+  try {
+    const useTable = await notifHasTable_();
+    if (useTable) {
+      if (dedupeKey) {
+        const dup = await sbFetch(`Notifications?select=id&dedupe_key=eq.${encodeURIComponent(dedupeKey)}&limit=1`).catch(() => []);
+        if (Array.isArray(dup) && dup.length > 0) return { ok: true, deduped: true, id: dup[0].id };
+      }
+      await sbFetch('Notifications', {
+        method: 'POST',
+        headers: dedupeKey ? { Prefer: 'resolution=ignore-duplicates' } : {},
+        body: [Object.assign({}, row, { metadata: p.metadata && typeof p.metadata === 'object' ? p.metadata : {} })]
+      });
+      dispatchPushNotificationHook_(row).catch(() => {});
+      return { ok: true, id: row.id };
+    }
+  } catch (e) {
+    if (!notifIsMissingTableErr_(e)) {
+      console.warn('[Notifications] insert failed:', e && e.message);
+      return { ok: false, error: e && e.message };
+    }
+    invalidateMemo('notif:hasTable');
+  }
+
+  // Fallback storage in Facebook_Post_Log if Notifications SQL table has not been applied yet
+  const existing = await notifReadFallbackRows_(recipientEmail);
+  if (dedupeKey && existing.some(r => r.dedupe_key === dedupeKey)) {
+    return { ok: true, deduped: true };
+  }
+  const fbPayload = Object.assign({ __type: 'crm-notification' }, row);
+  await sbFetch('Facebook_Post_Log', {
+    method: 'POST',
+    body: [{
+      _sheet_row: Date.now() + Math.floor(Math.random() * 1000),
+      archivedAt: `__notif__:${recipientEmail}`,
+      submission: JSON.stringify(fbPayload),
+      db_created_at: nowIso,
+      db_updated_at: nowIso
+    }]
+  });
+  dispatchPushNotificationHook_(row).catch(() => {});
+  return { ok: true, id: row.id };
+}
+
+async function notifyUser(recipientEmail, payload) {
+  return createNotification(Object.assign({}, payload, { recipient_email: recipientEmail }));
+}
+
+async function notifyUsers(recipients, payload) {
+  const seen = new Set();
+  const tasks = [];
+  (recipients || []).forEach(r => {
+    const em = String(typeof r === 'string' ? r : (r && r.email) || '').trim().toLowerCase();
+    const role = typeof r === 'object' && r && r.role ? r.role : (payload && payload.recipient_role) || 'Agent';
+    if (!em || seen.has(em)) return;
+    seen.add(em);
+    const dk = payload && payload.dedupe_key ? `${payload.dedupe_key}:${em}` : '';
+    tasks.push(createNotification(Object.assign({}, payload, {
+      recipient_email: em,
+      recipient_role: role,
+      dedupe_key: dk
+    })).catch(() => null));
+  });
+  return Promise.all(tasks);
+}
+
+async function notifyRole(roleName, payload) {
+  const targetRole = String(roleName || '').trim().toUpperCase();
+  const admins = await getCachedAdminAccounts().catch(() => []);
+  const recipients = (admins || [])
+    .filter(a => String(a.status || 'active').trim().toLowerCase() === 'active')
+    .filter(a => {
+      const r = String(a.role || 'Admin').trim().toUpperCase();
+      return targetRole === 'IT' ? r === 'IT' : r !== 'IT';
+    })
+    .map(a => ({ email: String(a.email || '').trim().toLowerCase(), role: targetRole === 'IT' ? 'IT' : 'Admin' }))
+    .filter(a => a.email);
+  return notifyUsers(recipients, payload);
+}
+
+async function getNotificationsForSession(token, opts = {}) {
+  try {
+    const session = verifySession(token);
+    const email = String(session.email || '').trim().toLowerCase();
+    const limit = Math.max(1, Math.min(20, Number(opts.limit) || 20));
+    const offset = Math.max(0, Number(opts.offset) || 0);
+
+    const useTable = await notifHasTable_();
+    if (useTable) {
+      const [rows, unreadRows] = await Promise.all([
+        sbFetch(`Notifications?${NOTIF_LIST_SELECT}&recipient_email=eq.${encodeURIComponent(email)}&order=created_at.desc&limit=${limit}&offset=${offset}`),
+        sbFetch(`Notifications?select=id&recipient_email=eq.${encodeURIComponent(email)}&read_at=is.null&limit=100`)
+      ]);
+      const list = Array.isArray(rows) ? rows : [];
+      const unreadCount = Array.isArray(unreadRows) ? unreadRows.length : 0;
+      return { ok: true, notifications: list, unreadCount };
+    }
+
+    const all = await notifReadFallbackRows_(email);
+    all.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+    const unreadCount = all.filter(n => !n.read_at).length;
+    return { ok: true, notifications: all.slice(offset, offset + limit), unreadCount };
+  } catch (e) {
+    if (String(e && e.message || '').startsWith('SESSION_EXPIRED:')) throw e;
+    return { ok: false, error: (e && e.message) || 'Could not load notifications.' };
+  }
+}
+
+async function getUnreadNotificationCount(token) {
+  try {
+    const session = verifySession(token);
+    const email = String(session.email || '').trim().toLowerCase();
+    const useTable = await notifHasTable_();
+    if (useTable) {
+      const unreadRows = await sbFetch(`Notifications?select=id&recipient_email=eq.${encodeURIComponent(email)}&read_at=is.null&limit=100`);
+      return { ok: true, unreadCount: Array.isArray(unreadRows) ? unreadRows.length : 0 };
+    }
+    const all = await notifReadFallbackRows_(email);
+    return { ok: true, unreadCount: all.filter(n => !n.read_at).length };
+  } catch (e) {
+    if (String(e && e.message || '').startsWith('SESSION_EXPIRED:')) throw e;
+    return { ok: false, error: (e && e.message) || 'Could not load unread count.' };
+  }
+}
+
+async function markNotificationRead(token, notificationId) {
+  try {
+    const session = verifySession(token);
+    const email = String(session.email || '').trim().toLowerCase();
+    const id = String(notificationId || '').trim();
+    if (!id) return { ok: false, error: 'Notification ID is required.' };
+    const nowIso = new Date().toISOString();
+
+    const useTable = await notifHasTable_();
+    if (useTable) {
+      await sbFetch(`Notifications?id=eq.${encodeURIComponent(id)}&recipient_email=eq.${encodeURIComponent(email)}`, {
+        method: 'PATCH',
+        body: { read_at: nowIso, seen_at: nowIso }
+      });
+      return { ok: true, read_at: nowIso };
+    }
+    const all = await notifReadFallbackRows_(email);
+    const target = all.find(n => n.id === id);
+    if (target && target._sheet_row) {
+      const next = Object.assign({}, target, { read_at: nowIso, seen_at: nowIso });
+      delete next._sheet_row;
+      await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(target._sheet_row))}`, {
+        method: 'PATCH',
+        body: { submission: JSON.stringify(next), db_updated_at: nowIso }
+      });
+    }
+    return { ok: true, read_at: nowIso };
+  } catch (e) {
+    if (String(e && e.message || '').startsWith('SESSION_EXPIRED:')) throw e;
+    return { ok: false, error: (e && e.message) || 'Unable to mark notification as read.' };
+  }
+}
+
+async function markAllNotificationsRead(token) {
+  try {
+    const session = verifySession(token);
+    const email = String(session.email || '').trim().toLowerCase();
+    const nowIso = new Date().toISOString();
+
+    const useTable = await notifHasTable_();
+    if (useTable) {
+      await sbFetch(`Notifications?recipient_email=eq.${encodeURIComponent(email)}&read_at=is.null`, {
+        method: 'PATCH',
+        body: { read_at: nowIso, seen_at: nowIso }
+      });
+      return { ok: true, read_at: nowIso };
+    }
+    const all = await notifReadFallbackRows_(email);
+    await Promise.all(all.filter(n => !n.read_at && n._sheet_row).map(n => {
+      const next = Object.assign({}, n, { read_at: nowIso, seen_at: nowIso });
+      delete next._sheet_row;
+      return sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(n._sheet_row))}`, {
+        method: 'PATCH',
+        body: { submission: JSON.stringify(next), db_updated_at: nowIso }
+      });
+    }));
+    return { ok: true, read_at: nowIso };
+  } catch (e) {
+    if (String(e && e.message || '').startsWith('SESSION_EXPIRED:')) throw e;
+    return { ok: false, error: (e && e.message) || 'Unable to mark notifications as read.' };
+  }
+}
+
 const HANDLERS = {
   getSupportReportCatalog,
   submitProblemReport,
@@ -7253,7 +7670,11 @@ const HANDLERS = {
   crmChangeMyPin,
   crmGetMyPhotos,
   crmSaveMyPhoto,
-  crmRemoveMyPhoto
+  crmRemoveMyPhoto,
+  getNotificationsForSession,
+  getUnreadNotificationCount,
+  markNotificationRead,
+  markAllNotificationsRead
 };
 
 module.exports = async function handler(req, res) {

@@ -404,6 +404,12 @@
     if (typeof startTransferCountdownWatcher_ === 'function') startTransferCountdownWatcher_();
     var bootSession = SESSION_ID;      // the badge needs follow-up data even if the landing page doesn't load leads
     setTimeout(function () { if (SESSION_ID === bootSession) crmRefreshCalendarReminders_(false); }, 1200);
+    setTimeout(function () { if (SESSION_ID === bootSession) crmFetchPersistentNotifications_(false); }, 600);
+    clearInterval(CRM_NOTIF_POLL_TIMER);
+    CRM_NOTIF_POLL_TIMER = setInterval(function () {
+      if (SESSION_ID !== bootSession || !CURRENT_USER || !CURRENT_USER.calendarToken || document.hidden) return;
+      crmPollUnreadNotificationCount_();
+    }, 90000);
     setTimeout(function () {
       if (SESSION_ID !== bootSession || !CURRENT_USER || LEADS_LOADED_AT) return;
       fetchLeadsData_(false, function (r) {
@@ -2909,6 +2915,106 @@ var CRM_NOTIFICATION_SIG = '';
 var CRM_CALENDAR_REMINDER_CACHE = [];
 var CRM_CALENDAR_REMINDER_AUTO_SHOWN = Object.create(null);
 var CRM_CALENDAR_REMINDER_REQUEST = 0;
+var CRM_PERSISTENT_NOTIFS = [];
+var CRM_PERSISTENT_UNREAD = 0;
+var CRM_PERSISTENT_REQ = 0;
+var CRM_NOTIF_POLL_TIMER = 0;
+
+function crmFormatRelTime_(iso) {
+  var ts = Date.parse(iso || '');
+  if (!ts) return '';
+  var diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'Just now';
+  if (diffSec < 3600) return Math.floor(diffSec / 60) + 'm ago';
+  if (diffSec < 86400) return Math.floor(diffSec / 3600) + 'h ago';
+  return new Date(ts).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+function crmNotifCategoryMeta_(n) {
+  var t = String((n && n.type) || '').toLowerCase();
+  if (t.indexOf('lead_') === 0) return { icon: '📋', label: 'Lead', bg: '#e8f3ff', color: '#1d4ed8', border: '#bfdbfe' };
+  if (t.indexOf('calendar_reminder') === 0) return { icon: '🔔', label: 'Reminder', bg: '#fff1e5', color: '#c2410c', border: '#fed7aa' };
+  if (t.indexOf('calendar_task') === 0) return { icon: '☑', label: 'Task', bg: '#e7f7ef', color: '#15803d', border: '#bbf7d0' };
+  if (t.indexOf('calendar_') === 0) return { icon: '🗓', label: 'Calendar', bg: '#e8f3ff', color: '#1d4ed8', border: '#bfdbfe' };
+  if (t.indexOf('technical_') === 0) return { icon: '🛠', label: 'Technical', bg: '#eeebff', color: '#6653b0', border: '#ded7fa' };
+  return { icon: '🔔', label: 'Notice', bg: '#f1f5f9', color: '#334155', border: '#cbd5e1' };
+}
+
+function crmFetchPersistentNotifications_(force) {
+  if (!CURRENT_USER || !CURRENT_USER.calendarToken) return;
+  var req = ++CRM_PERSISTENT_REQ, session = SESSION_ID, token = CURRENT_USER.calendarToken;
+  google.script.run.withSuccessHandler(function (res) {
+    if (req !== CRM_PERSISTENT_REQ || session !== SESSION_ID || !CURRENT_USER) return;
+    if (!res || !res.ok) return;
+    CRM_PERSISTENT_NOTIFS = Array.isArray(res.notifications) ? res.notifications : [];
+    CRM_PERSISTENT_UNREAD = Math.max(0, Number(res.unreadCount) || 0);
+    CRM_NOTIFICATION_SIG = '';
+    crmNotificationsChanged_();
+  }).withFailureHandler(function () {}).getNotificationsForSession(token, { limit: 20, force: !!force });
+}
+
+function crmPollUnreadNotificationCount_() {
+  if (!CURRENT_USER || !CURRENT_USER.calendarToken) return;
+  var session = SESSION_ID, token = CURRENT_USER.calendarToken;
+  google.script.run.withSuccessHandler(function (res) {
+    if (session !== SESSION_ID || !CURRENT_USER || !res || !res.ok) return;
+    CRM_PERSISTENT_UNREAD = Math.max(0, Number(res.unreadCount) || 0);
+    crmNotificationsChanged_();
+  }).withFailureHandler(function () {}).getUnreadNotificationCount(token);
+}
+
+function crmMarkOneNotificationRead_(id, evt) {
+  if (evt && evt.stopPropagation) evt.stopPropagation();
+  if (!CURRENT_USER || !CURRENT_USER.calendarToken || !id) return;
+  var item = CRM_PERSISTENT_NOTIFS.find(function (n) { return n.id === id; });
+  if (item && !item.read_at) {
+    item.read_at = new Date().toISOString();
+    CRM_PERSISTENT_UNREAD = Math.max(0, CRM_PERSISTENT_UNREAD - 1);
+    CRM_NOTIFICATION_SIG = '';
+    crmNotificationsChanged_();
+    google.script.run.withFailureHandler(function () {}).markNotificationRead(CURRENT_USER.calendarToken, id);
+  }
+}
+
+function crmMarkAllNotificationsRead_() {
+  if (!CURRENT_USER || !CURRENT_USER.calendarToken) return;
+  var nowIso = new Date().toISOString();
+  CRM_PERSISTENT_NOTIFS.forEach(function (n) { if (!n.read_at) n.read_at = nowIso; });
+  CRM_PERSISTENT_UNREAD = 0;
+  CRM_NOTIFICATION_SIG = '';
+  crmNotificationsChanged_();
+  google.script.run.withFailureHandler(function () {}).markAllNotificationsRead(CURRENT_USER.calendarToken);
+}
+
+function crmNavigateNotification_(n) {
+  if (!n) return;
+  crmMarkOneNotificationRead_(n.id);
+  crmCloseNotifications();
+  if (n.entity_type === 'lead' && n.entity_id) {
+    var leadNav = document.querySelector('.nav-item[data-page="leads"]');
+    if (leadNav) leadNav.click();
+    var targetLead = (typeof LEADS !== 'undefined' ? LEADS : []).find(function (l) { return String(l.id) === String(n.entity_id); });
+    if (targetLead && typeof openDetailsModal === 'function') {
+      setTimeout(function () { openDetailsModal(targetLead); }, 120);
+    }
+    return;
+  }
+  if (n.entity_type === 'calendar') {
+    var parts = String(n.action_target || '').split(':');
+    if (parts[1] && /^\d{4}-\d{2}-\d{2}$/.test(parts[1])) window.CRM_PENDING_CALENDAR_DATE = parts[1];
+    var calNav = document.querySelector('.nav-item[data-page="calendar"]');
+    if (calNav) calNav.click();
+    return;
+  }
+  if (n.entity_type === 'technical_report') {
+    if (typeof isItRole === 'function' && isItRole()) {
+      var trNav = document.querySelector('.nav-item[data-page="tech-reports"]');
+      if (trNav) trNav.click();
+    } else if (typeof showToast === 'function') {
+      showToast(n.message || n.title);
+    }
+  }
+}
 
 function crmSetNotificationBadge_(count) {
   count = Math.max(0, Number(count) || 0);
@@ -2941,8 +3047,10 @@ function crmNotificationItems_() {
 function crmNotificationsChanged_() {
   if (!CURRENT_USER) { crmSetNotificationBadge_(0); return; }
   var items = crmNotificationItems_();
-  crmSetNotificationBadge_(items.length);
-  var sig = items.map(function (i) { return i.key; }).join('|');
+  crmSetNotificationBadge_(CRM_PERSISTENT_UNREAD + items.length);
+  var markAllBtn = document.getElementById('crm-notif-mark-all');
+  if (markAllBtn) markAllBtn.hidden = CRM_PERSISTENT_UNREAD <= 0;
+  var sig = CRM_PERSISTENT_UNREAD + ':' + CRM_PERSISTENT_NOTIFS.map(function (n) { return n.id + (n.read_at ? '1' : '0'); }).join(',') + '|' + items.map(function (i) { return i.key; }).join('|');
   if (sig === CRM_NOTIFICATION_SIG) return;
   CRM_NOTIFICATION_SIG = sig;
   var dialog = document.getElementById('crm-notifications');
@@ -3004,11 +3112,51 @@ function crmRenderNotifications_(items) {
   items = items || crmNotificationItems_();
   var list = document.getElementById('crm-notification-list'); if (!list) return;
   list.replaceChildren();
-  if (!items.length) {
+  if (!items.length && !CRM_PERSISTENT_NOTIFS.length) {
     var empty = document.createElement('p'); empty.className = 'crm-notification-empty';
-    empty.textContent = 'You’re all caught up. No pending transfer requests or follow-up reminders.';
+    empty.textContent = 'You’re all caught up. No notifications or pending reminders.';
     list.appendChild(empty); return;
   }
+
+  CRM_PERSISTENT_NOTIFS.slice(0, 20).forEach(function (n) {
+    var meta = crmNotifCategoryMeta_(n);
+    var isUnread = !n.read_at;
+    var card = document.createElement('article');
+    card.className = 'crm-notification-item';
+    card.style.cssText = 'cursor:pointer;border-left:4px solid ' + (n.priority === 'high' ? '#dc2626' : meta.color) +
+      ';background:' + (isUnread ? '#f8fafc' : '#ffffff') + ';opacity:' + (isUnread ? '1' : '0.78') + ';';
+    card.onclick = function () { crmNavigateNotification_(n); };
+
+    var topRow = document.createElement('div');
+    topRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;';
+    var tag = document.createElement('span');
+    tag.className = 'crm-notification-tag';
+    tag.style.cssText = 'background:' + meta.bg + ';color:' + meta.color + ';border:1px solid ' + meta.border + ';';
+    tag.textContent = meta.icon + ' ' + meta.label + (isUnread ? ' · New' : '');
+    var timeEl = document.createElement('small');
+    timeEl.style.cssText = 'color:#64748b;font-size:11px;';
+    timeEl.textContent = crmFormatRelTime_(n.created_at);
+    topRow.append(tag, timeEl);
+
+    var title = document.createElement('strong');
+    title.textContent = n.title || 'Notification';
+    var detail = document.createElement('p');
+    detail.textContent = n.message || '';
+    card.append(topRow, title, detail);
+
+    if (isUnread) {
+      var readBtn = document.createElement('button');
+      readBtn.type = 'button';
+      readBtn.className = 'btn btn-outline';
+      readBtn.style.cssText = 'padding:3px 9px;font-size:11px;align-self:flex-start;';
+      readBtn.textContent = 'Mark read';
+      readBtn.onclick = function (e) { crmMarkOneNotificationRead_(n.id, e); };
+      card.appendChild(readBtn);
+    }
+    list.appendChild(card);
+  });
+
+  if (!items.length) return;
   var transfers = items.filter(function (i) { return i.kind === 'transfer'; }).length;
   var calendarCount = items.filter(function (i) { return i.kind === 'calendarReminder'; }).length;
   var summary = document.createElement('p'); summary.className = 'crm-notification-summary';
@@ -3081,6 +3229,11 @@ function crmRenderNotifications_(items) {
 
 function crmResetNotifications() {
   CRM_NOTIFICATION_REQUEST++; CRM_NOTIFICATION_SIG = '';
+  CRM_PERSISTENT_REQ++;
+  CRM_PERSISTENT_NOTIFS = [];
+  CRM_PERSISTENT_UNREAD = 0;
+  clearInterval(CRM_NOTIF_POLL_TIMER);
+  CRM_NOTIF_POLL_TIMER = 0;
   CRM_CALENDAR_REMINDER_REQUEST++;
   CRM_CALENDAR_REMINDER_CACHE = [];
   CRM_CALENDAR_REMINDER_AUTO_SHOWN = Object.create(null);
@@ -3124,6 +3277,7 @@ function crmCloseNotifications() {
 
 function crmLoadNotifications(force) {
   if (!CURRENT_USER || !CURRENT_USER.calendarToken) return;
+  crmFetchPersistentNotifications_(force === true);
   crmRefreshCalendarReminders_(false);
   var status = document.getElementById('crm-notification-status');
   CRM_NOTIFICATION_SIG = ''; crmNotificationsChanged_();      // render immediately from what's already loaded

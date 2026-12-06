@@ -1507,11 +1507,20 @@
       >×</button>
     </div>
 
-    <button
-      class="btn btn-outline"
-      type="button"
-      onclick="crmLoadNotifications(true)"
-    >Refresh</button>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+      <button
+        class="btn btn-outline"
+        type="button"
+        onclick="crmLoadNotifications(true)"
+      >Refresh</button>
+      <button
+        class="btn btn-outline"
+        type="button"
+        id="crm-notif-mark-all"
+        onclick="crmMarkAllNotificationsRead_()"
+        hidden
+      >Mark all as read</button>
+    </div>
     <p id="crm-notification-status" class="crm-notification-status" role="status"></p>
 
     <div
