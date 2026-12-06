@@ -1168,101 +1168,151 @@
       }).join('') + '</div>';
   }
 
+  var IT_VERIFY_CACHE_ = null;
+
+  function renderItMirrorTables_(res, verifyRes) {
+    var body = document.getElementById('it-mirror-tables-body');
+    if (!body) return;
+    var report = (res && res.mirrorReport) || {};
+    var cfg = (res && res.mirrorTablesConfig) || {};
+    var tableReports = report.tableReports || {};
+    var tableCheckpoints = report.tableCheckpoints || {};
+    var rows = [];
+
+    if (verifyRes && Array.isArray(verifyRes.tables)) {
+      rows = verifyRes.tables;
+    } else {
+      (cfg.enabled || []).forEach(function (t) {
+        var cp = tableCheckpoints[t.name] || (t.name === 'GMerged_Leads' && report.verified ? { timestamp: report.verified.timestamp, upper: report.verified.upper } : null);
+        var rep = tableReports[t.name] || {};
+        var st = rep.status === 'FAILED' || rep.status === 'PARTIAL' ? 'Attention Required' : (cp ? 'Synced' : 'Never Verified');
+        rows.push({
+          table: t.name,
+          enabled: true,
+          pk: t.pk,
+          sourceCount: null,
+          sheetCount: null,
+          lastSyncedAt: (cp && (cp.timestamp || cp.upper)) || '',
+          counts: rep.counts || (cp && cp.counts) || null,
+          status: st,
+          error: rep.error || ''
+        });
+      });
+      (cfg.blocked || []).forEach(function (b) {
+        rows.push({
+          table: b.name,
+          enabled: false,
+          pk: '',
+          sourceCount: null,
+          sheetCount: null,
+          lastSyncedAt: '',
+          counts: null,
+          status: 'Blocked',
+          error: b.reason || ''
+        });
+      });
+    }
+
+    if (!rows.length) {
+      body.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#64748b;padding:20px;">No mirror tables configured.</td></tr>';
+      return;
+    }
+
+    body.innerHTML = rows.map(function (r) {
+      var tone = r.status === 'Synced' ? 'green'
+        : (r.status === 'Mismatch' || r.status === 'Error' || r.status === 'Attention Required') ? 'red'
+        : r.status === 'Blocked' ? 'yellow' : 'gray';
+      var sbText = r.sourceCount == null ? 'Click Verify' : Number(r.sourceCount).toLocaleString();
+      var shText = r.sheetCount == null ? 'Click Verify' : Number(r.sheetCount).toLocaleString();
+      var syncText = r.lastSyncedAt ? formatItDateTime_(r.lastSyncedAt) : '—';
+      var c = r.counts || {};
+      var detailsParts = [];
+      if (r.pk) detailsParts.push('Key: ' + r.pk);
+      if (r.counts) {
+        detailsParts.push('Ins: ' + (c.inserted || 0) + ' · Upd: ' + (c.updated || 0) + ' · Unch: ' + (c.unchanged || 0) + ' · Rej: ' + (c.rejected || 0));
+      }
+      if (r.uniqueSheetKeys != null) {
+        detailsParts.push('Unique IDs: ' + r.uniqueSheetKeys + ' · Dup IDs: ' + (r.duplicateSheetKeys || 0) + ' · Missing: ' + (r.missingInSheetCount || 0) + ' · Mismatch: ' + (r.mismatchCount || 0));
+      }
+      if (r.error) detailsParts.push('Note: ' + r.error);
+      var detailsHtml = detailsParts.length
+        ? '<details style="margin-top:4px;font-size:11.5px;color:#475569;"><summary style="cursor:pointer;">Details</summary><div style="margin-top:4px;">' + escIt_(detailsParts.join(' | ')) + '</div></details>'
+        : '';
+      return '<tr>' +
+        '<td><strong>' + escIt_(r.table) + '</strong>' + detailsHtml + '</td>' +
+        '<td style="text-align:right;font-variant-numeric:tabular-nums;">' + escIt_(sbText) + '</td>' +
+        '<td style="text-align:right;font-variant-numeric:tabular-nums;">' + escIt_(shText) + '</td>' +
+        '<td>' + escIt_(syncText) + '</td>' +
+        '<td>' + itBadgeHtml_(r.status, tone) + '</td>' +
+      '</tr>';
+    }).join('');
+  }
+
   function renderItMonitorAndRaffle_(res) {
     var report = res.mirrorReport || {};
     var autoRun = report.automatic || null;
     var manRun = report.manual || null;
-    var autoInProgress = autoRun && (autoRun.status === 'STARTED' || autoRun.status === 'BUSY');
+    var activeRun = (autoRun && (autoRun.status === 'STARTED' || autoRun.status === 'BUSY')) ? autoRun
+      : (manRun && (manRun.status === 'STARTED' || manRun.status === 'BUSY')) ? manRun : null;
+    var verifyHealth = IT_VERIFY_CACHE_ && IT_VERIFY_CACHE_.overallHealth;
+    var enabledProblem = false;
+    var tableReports = report.tableReports || {};
+    Object.keys(tableReports).forEach(function (k) {
+      var st = tableReports[k] && tableReports[k].status;
+      if (st === 'FAILED' || st === 'PARTIAL') enabledProblem = true;
+    });
+    if (autoRun && (autoRun.status === 'FAILED' || autoRun.status === 'PARTIAL')) enabledProblem = true;
+    if (manRun && (manRun.status === 'FAILED' || manRun.status === 'PARTIAL')) enabledProblem = true;
 
-    var bannerTitle = report.unavailable
-      ? 'Google Sheets Sync Status Unavailable'
-      : res.lastSyncedAt
-        ? 'Google Sheets Sync Active'
-        : autoInProgress
-          ? 'Initial Google Sheets Sync In Progress'
-          : 'No Successful Sync Yet';
+    var healthState = report.unavailable ? 'ATTENTION_REQUIRED'
+      : activeRun ? 'SYNCING'
+      : verifyHealth ? verifyHealth
+      : enabledProblem ? 'ATTENTION_REQUIRED'
+      : res.lastSyncedAt ? 'HEALTHY'
+      : 'NEVER_VERIFIED';
+
+    var bannerTitle = healthState === 'HEALTHY' ? 'Supabase → Google Sheets: Healthy'
+      : healthState === 'SYNCING' ? 'Supabase → Google Sheets: Syncing'
+      : healthState === 'ATTENTION_REQUIRED' ? 'Supabase → Google Sheets: Attention Required'
+      : 'Supabase → Google Sheets: Never Verified';
     var bannerDesc = report.unavailable
       ? 'Unable to reach the backup sync service right now. Click Refresh Status to try again.'
-      : res.lastSyncedAt
-        ? 'Last verified full sync: ' + formatItDateTime_(res.lastSyncedAt)
-        : autoInProgress
-          ? 'The first full synchronization is still being completed. Progress is saved, so it can safely continue from the last processed batch. (No completed full sync yet)'
-          : 'Waiting for the first Google Sheets synchronization to complete.';
-    var bannerBadge = report.unavailable
-      ? itBadgeHtml_('Needs Attention', 'yellow')
-      : res.lastSyncedAt
-        ? itBadgeHtml_('Completed', 'green')
-        : autoInProgress
-          ? itBadgeHtml_('Running', 'blue')
-          : itBadgeHtml_('Not Run Yet', 'gray');
+      : healthState === 'SYNCING'
+        ? 'Incremental synchronization is currently running across enabled tables.'
+        : healthState === 'ATTENTION_REQUIRED'
+          ? 'One or more required tables reported a mismatch, failure, or missing verification. Click Verify All Tables or Sync Now.'
+          : res.lastSyncedAt
+            ? 'All enabled tables synchronized cleanly. Last verified sync: ' + formatItDateTime_(res.lastSyncedAt)
+            : 'Click Sync Now or Verify All Tables to initialize production mirror status.';
+    var bannerBadge = healthState === 'HEALTHY' ? itBadgeHtml_('Healthy', 'green')
+      : healthState === 'SYNCING' ? itBadgeHtml_('Syncing', 'blue')
+      : healthState === 'ATTENTION_REQUIRED' ? itBadgeHtml_('Attention Required', 'red')
+      : itBadgeHtml_('Never Verified', 'gray');
 
     var link = document.getElementById('it-mirror-link');
     if (link) { link.hidden = !res.mirrorSheetUrl; if (res.mirrorSheetUrl) link.href = res.mirrorSheetUrl; }
+    if (res.mirrorDestinationId) setText('it-dest-id-label', res.mirrorDestinationId);
     setText('it-last-synced-text', bannerTitle);
     itSetHtml_('it-last-synced-badge', bannerBadge);
     setText('it-last-synced-desc', bannerDesc);
+    itSetHtml_('it-job-sync-status', bannerBadge);
 
     var raffleSyncLabel = report.unavailable ? 'Sync status unavailable'
       : res.lastSyncedAt ? 'Last verified sync: ' + formatItDateTime_(res.lastSyncedAt)
-      : autoInProgress ? 'Initial sync in progress' : 'No completed sync yet';
+      : activeRun ? 'Sync in progress' : 'No completed sync yet';
     setText('it-raffle-last-synced', raffleSyncLabel);
     setText('it-raffle-total-tickets', res.activityUnavailable ? 'Activity sheet unavailable' : 'Total Raffle Tickets: ' + (res.totalRaffleTickets || 0));
 
-    // Automatic Google Sheets Sync Card
-    var autoMapped = itMapRunStatus_(autoRun && autoRun.status, report.unavailable && !autoRun, false);
-    setText('it-job-sync-status', autoMapped.label);
-    itSetHtml_('it-job-sync-status', itBadgeHtml_(autoMapped.label, autoMapped.tone));
-    if (autoRun) {
-      var ac = autoRun.counts || {};
-      var aTotal = Number(ac.inserted || 0) + Number(ac.updated || 0) + Number(ac.unchanged || 0) + Number(ac.rejected || 0);
-      var aNote = autoRun.status === 'FAILED' ? 'The last automatic sync failed. Review technical details or run Test Sync.'
-        : autoRun.status === 'PARTIAL' ? 'Some records need attention.'
-        : autoRun.status === 'STARTED' || autoRun.status === 'BUSY' ? 'Syncing batches automatically from saved progress.'
-        : 'All queued records synchronized cleanly.';
-      var aHtml = '<div>' + escIt_(aNote) + '</div>' + itMetricRows_([
-        ['Last activity', formatItDateTime_(autoRun.timestamp)],
-        ['Records processed', aTotal.toLocaleString()],
-        ['Updated', Number(ac.updated || 0).toLocaleString()],
-        ['No changes needed', Number(ac.unchanged || 0).toLocaleString()],
-        ['Errors / Rejected', Number(ac.rejected || 0).toLocaleString()]
-      ]);
-      setText('it-job-sync-meta', aNote);
-      itSetHtml_('it-job-sync-meta', aHtml);
-    } else {
-      setText('it-job-sync-meta', report.unavailable ? 'Sync service is currently unreachable.' : 'No automatic sync has been recorded yet.');
-    }
+    renderItMirrorTables_(res, IT_VERIFY_CACHE_);
 
-    // Last Manual Sync Test Card
-    var manMapped = itMapRunStatus_(manRun && manRun.status, report.unavailable && !manRun, true);
-    setText('it-job-manual-status', manMapped.label);
-    itSetHtml_('it-job-manual-status', itBadgeHtml_(manMapped.label, manMapped.tone));
-    if (manRun) {
-      var mc = manRun.counts || {};
-      var mTotal = Number(mc.inserted || 0) + Number(mc.updated || 0) + Number(mc.unchanged || 0) + Number(mc.rejected || 0);
-      var mDesc = manRun.status === 'SUCCESS'
-        ? (manRun.mode === 'sample' ? 'A small sample was checked against Google Sheets successfully.' : 'Manual sync completed successfully.')
-        : (manRun.status === 'FAILED' ? 'Manual sync test failed. Try again or check technical details.' : 'Manual sync is running.');
-      var mHtml = '<div>' + escIt_(mDesc) + '</div>' + itMetricRows_([
-        ['Last tested', formatItDateTime_(manRun.timestamp)],
-        ['Checked', mTotal.toLocaleString()],
-        ['Updated', Number(mc.updated || 0).toLocaleString()],
-        ['No changes needed', Number(mc.unchanged || 0).toLocaleString()],
-        ['Errors', Number(mc.rejected || 0).toLocaleString()]
-      ]);
-      setText('it-job-manual-meta', mDesc);
-      itSetHtml_('it-job-manual-meta', mHtml);
-    } else {
-      setText('it-job-manual-meta', 'No manual sync test has been run yet.');
-    }
-
-    // Messenger Auto-Capture Card
+    // Messenger Auto-Capture Card (Separate from Database Mirror)
     var capJob = res.jobs && res.jobs.SYS_MSG_AUTOCAPTURE;
     var capMapped = itMapRunStatus_(capJob && capJob.status, false, false);
     setText('it-job-cap-status', capMapped.label);
     itSetHtml_('it-job-cap-status', itBadgeHtml_(capMapped.label, capMapped.tone));
     if (capJob) {
       var capDesc = capJob.status === 'SUCCESS' ? 'Last check completed successfully.'
-        : (capJob.status === 'ERROR' || capJob.status === 'FAILED') ? 'Last Messenger check failed. Review details or try again.'
+        : (capJob.status === 'ERROR' || capJob.status === 'FAILED') ? 'Last Messenger check failed (separate from Supabase → Sheets mirror).'
         : 'Checking Messenger for new leads…';
       var capHtml = '<div>' + escIt_(capDesc) + '</div>' + itMetricRows_([['Last run', formatItDateTime_(capJob.timestamp)]]);
       setText('it-job-cap-meta', capDesc);
@@ -1275,7 +1325,6 @@
     var JOB_LABELS = {
       SYS_CRON_SYNC: 'Automatic Google Sheets Sync',
       SYS_MSG_AUTOCAPTURE: 'Messenger Auto-Capture',
-      MANUAL_MIRROR_SAMPLE: 'Manual Sync Test',
       MANUAL_MIRROR_FULL: 'Manual Full Sync',
       MANUAL_MIRROR_DELTA: 'Manual Incremental Sync'
     };
@@ -1286,7 +1335,7 @@
         ? logs.map(function (l) {
             var lm = itMapRunStatus_(l.status, false, false);
             var label = JOB_LABELS[l.jobId] || l.jobId;
-            var msg = l.message === 'delta' ? 'Batch processed' : l.message === 'sample' ? 'Sample checked' : l.message;
+            var msg = l.message === 'delta' ? 'Incremental batch processed' : l.message;
             return '<tr><td>' + escIt_(formatItDateTime_(l.timestamp)) + '</td><td><strong>' + escIt_(label) + '</strong></td><td>' +
               itBadgeHtml_(lm.label, lm.tone) + '</td><td>' + escIt_(msg) + '</td></tr>';
           }).join('')
@@ -1334,19 +1383,34 @@
       renderServerPagination_('it-activity-pagination', res.activityPagination, goToItActivityPage_);
     }
   }
+  function triggerItVerifyAllTables() {
+    var btn = document.getElementById('it-btn-verify');
+    if (btn) { btn.disabled = true; btn.textContent = 'Verifying…'; }
+    google.script.run.withSuccessHandler(function (vRes) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Verify All Tables'; }
+      if (!vRes || !vRes.ok) { showToast((vRes && vRes.error) || 'Table verification failed.', true); return; }
+      IT_VERIFY_CACHE_ = vRes;
+      if (IT_REPORT_CACHE_) renderItMonitorAndRaffle_(IT_REPORT_CACHE_);
+      showToast('Verification complete: ' + (vRes.overallHealth === 'HEALTHY' ? 'Healthy' : 'Attention Required'));
+    }).withFailureHandler(function (err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Verify All Tables'; }
+      onError(err);
+    }).verifyMirrorTables(CURRENT_USER.calendarToken);
+  }
   function triggerItManualSync() {
     var btn = document.getElementById('it-btn-sync');
     if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
     function finish() {
-      if (btn) { btn.disabled = false; btn.textContent = 'Test Sync'; }
+      if (btn) { btn.disabled = false; btn.textContent = 'Sync Now'; }
+      IT_VERIFY_CACHE_ = null;
       loadItMonitorAndRaffle(true);
     }
     function step() {
       google.script.run.withSuccessHandler(function (r) {
         if (r && r.ok && !r.done) { step(); return; }
         finish();
-        if (!r || !r.ok) { showToast((r && r.error) || 'Mirror sample failed.', true); return; }
-        showToast('Sample complete · ' + r.counts.inserted + ' inserted · ' + r.counts.updated +
+        if (!r || !r.ok) { showToast((r && r.error) || 'Incremental sync failed.', true); return; }
+        showToast('Sync complete · ' + r.counts.inserted + ' inserted · ' + r.counts.updated +
           ' updated · ' + r.counts.unchanged + ' unchanged · ' + r.counts.rejected + ' rejected');
       }).withFailureHandler(function(err) { finish(); onError(err); }).runItManualSync(CURRENT_USER.calendarToken);
     }

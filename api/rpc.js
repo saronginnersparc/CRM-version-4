@@ -152,7 +152,9 @@ async function flushBackupMirror() {
     locked = true;
     // Immediate delivery is best effort. Broad changes are picked up by the
     // resumable scheduled window, which is the sole owner of scheduled progress.
-    for (const [table, pk] of Object.entries(MIRROR_TABLES)) {
+    for (const spec of mirror.TABLES) {
+      const table = spec.name;
+      const pk = spec.pk;
       const filters = Array.from(filterMap.get(table) || []);
       const ids = Array.from(pkMap.get(table) || []);
       for (let i = 0; i < ids.length; i += mirror.PAGE_SIZE) {
@@ -161,13 +163,13 @@ async function flushBackupMirror() {
       }
       for (const filter of filters) {
         const query = new URLSearchParams(filter);
-        query.set('select', '*');
+        query.set('select', Array.isArray(spec.columns) ? Array.from(new Set([pk, ...spec.columns])).join(',') : '*');
         query.set('limit', String(mirror.PAGE_SIZE + 1));
         const rows = await readMirrorSource(table + '?' + query);
         if (!Array.isArray(rows)) throw Error('Invalid background source response.');
         if (!rows.length || rows.length > mirror.PAGE_SIZE) continue;
         await mirror.verifySourceKeys(readMirrorSource, table, pk, rows.map(r => r[pk]));
-        const batch = { name: table, pk, rows: mirror.wireRows(rows) };
+        const batch = { name: table, pk, rows: mirror.wireRows(rows, spec) };
         const [result] = await mirror.sendBatch(mirror.bridge, dest, owner, owner, crypto.randomUUID(), [batch]);
         if (result.error) throw Error(result.error);
       }
@@ -6913,6 +6915,12 @@ async function getItSystemAndRaffleReport(paramsOrToken, periodOpt, forceRefresh
       ok: true,
       source: 'Mirror run state and activity spreadsheet',
       mirrorSheetUrl: mirrorDestination() ? `https://docs.google.com/spreadsheets/d/${encodeURIComponent(mirrorDestination())}/edit` : null,
+      mirrorDestinationId: mirrorDestination() || null,
+      mirrorTablesConfig: {
+        enabled: mirror.TABLES.map(t => ({ name: t.name, pk: t.pk, group: t.group, sheetGid: t.sheetGid || '' })),
+        blocked: Object.entries(mirror.DISABLED).map(([name, reason]) => ({ name, reason })),
+        excluded: Object.entries(mirror.EXCLUDED || {}).map(([name, reason]) => ({ name, reason }))
+      },
       period,
       lastSyncedAt: mirrorReport.lastSyncedAt || null,
       mirrorReport,
@@ -6940,9 +6948,166 @@ async function runItManualSync(token) {
   if (s.role !== 'it') {
     return { ok: false, error: 'Restricted to IT accounts.' };
   }
-  const res = await runIncrementalCopySync({ force: true });
+  const res = await mirror.runWindow({
+    origin: 'manual',
+    mode: 'delta',
+    dest: mirrorDestination(),
+    read: readMirrorSource
+  });
   invalidateMemo('mirrorTab:');
   return res;
+}
+
+async function verifyMirrorTables(token) {
+  try {
+    const s = verifySession(token);
+    if (s.role !== 'it' && s.role !== 'admin') {
+      return { ok: false, error: 'Restricted to IT and Admin accounts.' };
+    }
+    const mirrorReport = await mirror.bridge('mirrorControl', { op: 'status', backupSpreadsheetId: mirrorDestination() })
+      .then(r => mirror.monitor(r.state)).catch(() => ({ unavailable: true }));
+
+    const tableReports = mirrorReport.tableReports || {};
+    const tableCheckpoints = mirrorReport.tableCheckpoints || {};
+    const rowsOut = [];
+
+    for (const spec of mirror.TABLES) {
+      const name = spec.name;
+      const pk = spec.pk;
+      const cp = tableCheckpoints[name] || (name === 'GMerged_Leads' && mirrorReport.verified ? { upper: mirrorReport.verified.upper, timestamp: mirrorReport.verified.timestamp } : null);
+      const rep = tableReports[name] || {};
+      try {
+        const countMeta = await sbFetchInner(`${encodeURIComponent(name)}?select=${encodeURIComponent(pk)}&limit=1`, {
+          headers: { Prefer: 'count=exact' },
+          withMeta: true
+        });
+        const m = String(countMeta.contentRange || '').match(/\/(\d+)$/);
+        const sourceCount = m ? Number(m[1]) : 0;
+
+        const sheetRows = await readMirrorSheetTab(spec.sheetTab || name, 10000, true);
+        const sheetCount = sheetRows.length;
+        const sheetMap = new Map();
+        let emptySheetKeys = 0;
+        let duplicateSheetKeys = 0;
+        for (const r of sheetRows) {
+          const k = String(r[pk] || '').trim();
+          if (!k) { emptySheetKeys++; continue; }
+          if (sheetMap.has(k)) duplicateSheetKeys++;
+          else sheetMap.set(k, r);
+        }
+
+        let missingInSheetCount = 0;
+        let extraInSheetCount = 0;
+        let mismatchCount = 0;
+        if (sourceCount <= 1000) {
+          const cols = Array.isArray(spec.columns) ? Array.from(new Set([pk, ...spec.columns])) : [pk];
+          const sbRows = await sbSelectAll(name, `select=${encodeURIComponent(cols.join(','))}`);
+          const sbKeys = new Set();
+          for (const sr of sbRows) {
+            const k = String(sr[pk] || '').trim();
+            if (!k) continue;
+            sbKeys.add(k);
+            const hr = sheetMap.get(k);
+            if (!hr) { missingInSheetCount++; continue; }
+            if (Array.isArray(spec.columns)) {
+              const compareCols = spec.columns.filter(c => c !== pk && c !== 'createdAt');
+              let rowDiff = false;
+              for (const col of compareCols) {
+                const sv = String(sr[col] ?? '').trim();
+                const hv = String(hr[col] ?? '').trim();
+                if (sv !== hv) { rowDiff = true; break; }
+              }
+              if (rowDiff) mismatchCount++;
+            }
+          }
+          for (const k of sheetMap.keys()) {
+            if (!sbKeys.has(k)) extraInSheetCount++;
+          }
+        } else {
+          // Large table (e.g. GMerged_Leads): verify count parity & key uniqueness without full row diff
+          if (sheetMap.size < sourceCount) missingInSheetCount = sourceCount - sheetMap.size;
+        }
+
+        const hasIssue = duplicateSheetKeys > 0 || emptySheetKeys > 0 || missingInSheetCount > 0 || mismatchCount > 0 || rep.status === 'FAILED' || rep.status === 'PARTIAL';
+        const status = hasIssue ? 'Mismatch' : (cp ? 'Synced' : 'Needs Verification');
+        rowsOut.push({
+          table: name,
+          enabled: true,
+          group: spec.group,
+          pk,
+          sourceCount,
+          sheetCount,
+          uniqueSheetKeys: sheetMap.size,
+          duplicateSheetKeys,
+          emptySheetKeys,
+          missingInSheetCount,
+          extraInSheetCount,
+          mismatchCount,
+          lastSyncedAt: (cp && (cp.timestamp || cp.upper)) || '',
+          counts: rep.counts || (cp && cp.counts) || null,
+          status,
+          error: rep.error || ''
+        });
+      } catch (err) {
+        rowsOut.push({
+          table: name,
+          enabled: true,
+          group: spec.group,
+          pk,
+          sourceCount: null,
+          sheetCount: null,
+          uniqueSheetKeys: null,
+          duplicateSheetKeys: 0,
+          emptySheetKeys: 0,
+          missingInSheetCount: 0,
+          extraInSheetCount: 0,
+          mismatchCount: 0,
+          lastSyncedAt: (cp && (cp.timestamp || cp.upper)) || '',
+          counts: rep.counts || null,
+          status: 'Error',
+          error: String((err && err.message) || err)
+        });
+      }
+    }
+
+    for (const [name, reason] of Object.entries(mirror.DISABLED)) {
+      rowsOut.push({
+        table: name,
+        enabled: false,
+        group: 'blocked',
+        pk: '',
+        sourceCount: null,
+        sheetCount: null,
+        uniqueSheetKeys: null,
+        duplicateSheetKeys: 0,
+        emptySheetKeys: 0,
+        missingInSheetCount: 0,
+        extraInSheetCount: 0,
+        mismatchCount: 0,
+        lastSyncedAt: '',
+        counts: null,
+        status: 'Blocked',
+        error: reason
+      });
+    }
+
+    const enabledRows = rowsOut.filter(r => r.enabled);
+    const anySyncing = mirrorReport.automatic && (mirrorReport.automatic.status === 'STARTED' || mirrorReport.automatic.status === 'BUSY');
+    const anyEnabledProblem = enabledRows.some(r => r.status === 'Mismatch' || r.status === 'Error');
+    const allEnabledSynced = enabledRows.length > 0 && enabledRows.every(r => r.status === 'Synced');
+    const overallHealth = anySyncing ? 'SYNCING' : anyEnabledProblem ? 'ATTENTION_REQUIRED' : (allEnabledSynced ? 'HEALTHY' : 'NEVER_VERIFIED');
+
+    return {
+      ok: true,
+      verifiedAt: new Date().toISOString(),
+      destination: mirrorDestination() || null,
+      overallHealth,
+      tables: rowsOut,
+      excluded: Object.entries(mirror.EXCLUDED || {}).map(([name, reason]) => ({ name, reason }))
+    };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
 }
 
 async function runItManualAutoCapture(token) {
@@ -7956,6 +8121,7 @@ const HANDLERS = {
   saveAgentPageAccess,
   getItSystemAndRaffleReport,
   runItManualSync,
+  verifyMirrorTables,
   runItManualAutoCapture,
   crmGetMyProfile,
   crmSaveMyProfile,

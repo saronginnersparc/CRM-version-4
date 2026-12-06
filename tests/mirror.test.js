@@ -197,8 +197,11 @@ test('missing tab, missing key header, missing writable header and unknown sourc
 });
 
 test('explicitly disabled tables reject; wrong workbook, credential and lease never open a workbook', () => {
-  assert.deepEqual(mirror.TABLES.map(t => t.name), ['GMerged_Leads']);
+  assert.deepEqual(mirror.TABLES.map(t => t.name), ['GMerged_Leads', 'Admin_Accounts', 'Agent_Accounts', 'Agents', 'Landing_Page_Leads']);
   assert.ok(Object.hasOwn(mirror.DISABLED, 'Aftersales_Tracker'));
+  assert.ok(Object.hasOwn(mirror.DISABLED, 'Lead_Activities'));
+  assert.ok(Object.hasOwn(mirror.DISABLED, 'FB_Page_Access'));
+  assert.ok(Object.hasOwn(mirror.DISABLED, 'Lead_Transfer_Requests'));
   const f = fixture();
   for (const name of Object.keys(mirror.DISABLED)) assert.equal(f.batch([{id:'abc'}],name).rejected,1);
   const before = f.opens();
@@ -220,16 +223,18 @@ function source(data, calls = []) {
   return async (url, options) => {
     const [table, search] = url.split('?'), q = new URLSearchParams(search);
     let rows = data[table] || [];
-    if (q.get('id')?.startsWith('in.')) {
+    if (q.get('id')?.startsWith('in.') || q.get('email')?.startsWith('in.')) {
       assert.equal(options.headers.Prefer,'count=exact');
-      const ids = JSON.parse('[' + q.get('id').slice(4,-1) + ']');
-      const matches = rows.filter(r => ids.includes(r.id));
-      return { data:matches.slice(0,+q.get('limit')).map(r=>({id:r.id})), contentRange:'0-0/' + matches.length };
+      const rawIn = q.get('id') || q.get('email');
+      const pkCol = q.get('id') ? 'id' : 'email';
+      const ids = JSON.parse('[' + rawIn.slice(4,-1) + ']');
+      const matches = rows.filter(r => ids.includes(r[pkCol]));
+      return { data:matches.slice(0,+q.get('limit')).map(r=>({[pkCol]:r[pkCol]})), contentRange:'0-0/' + matches.length };
     }
     if (!q.has('order')) return rows.filter(r => !r.id || (!r.db_created_at && !r.db_updated_at)).slice(0,1);
     const field = q.get('order').split('.')[0];
-    const desc = q.get('order') === field + '.desc,id.desc';
-    if (!desc) assert.equal(q.get('order'),field + '.asc,id.asc');
+    const desc = q.get('order').startsWith(field + '.desc,');
+    if (!desc) assert.ok(q.get('order').startsWith(field + '.asc,'));
     if (field === 'db_created_at') { assert.equal(q.get('db_updated_at'),'is.null'); rows = rows.filter(r=>!r.db_updated_at); }
     const bounds = q.getAll(field);
     calls.push({table, bounds});
@@ -244,7 +249,7 @@ function source(data, calls = []) {
   };
 }
 const row = i => ({id:'ID-' + String(i).padStart(4,'0'), db_updated_at:stamp, db_created_at:stamp});
-const args = f => ({ origin:'automatic', mode:'delta', dest, call:f.call, read:source({}) });
+const args = f => ({ origin:'automatic', mode:'delta', dest, call:f.call, read:source({}), tables: [{ name: first, pk: 'id', group: 'required' }] });
 
 test('backlog over 150, equal timestamps, short invocations and created-only rows reach exhaustion at one bound', async () => {
   const f = fixture(), calls = [], data = Array.from({length:183},(_,i)=>row(i)).reverse();
@@ -280,7 +285,7 @@ test('interrupted page after destination write resumes durably and is idempotent
 function withSecondTable(f, group = 'required') {
   f.sheets.set(second, new Sheet(second, [['id', 'buyerName']]));
   vm.runInContext(`DB_MIRROR_ALLOWED_TABLES_[${JSON.stringify(second)}] = { tab: ${JSON.stringify(second)}, key: 'id', group: ${JSON.stringify(group)}, compare: 'typed', columns: ['id', 'buyerName'] };`, f.ctx);
-  return [...mirror.TABLES, { name: second, pk: 'id', group }];
+  return [{ name: first, pk: 'id', group: 'required' }, { name: second, pk: 'id', group }];
 }
 
 test('required table error blocks checkpoint after earlier verified work; source errors also block', async () => {
@@ -427,10 +432,14 @@ test('an interrupted final checkpoint acknowledgement never overwrites a durable
   assert.ok(f.state().verified); assert.ok(f.state().checkpoints.required);
 });
 
-test('monitor UI shows empty, unavailable, and separate manual/automatic evidence', () => {
+test('monitor UI shows empty, unavailable, and multi-table production status without Test Sync', () => {
+  const html = fs.readFileSync(path.join(__dirname,'../Index.html'),'utf8');
+  assert.equal(/Test Sync|Last Manual Sync Test/.test(html), false);
+  assert.match(html, /Sync Now/);
+  assert.match(html, /Verify All Tables/);
   const js = fs.readFileSync(path.join(__dirname,'../Javascript.html'),'utf8');
   const start = js.indexOf('  function itBadgeHtml_(');
-  const end = js.indexOf('  function triggerItManualSync', start);
+  const end = js.indexOf('  function triggerItVerifyAllTables', start);
   const values = {}, htmls = {};
   const ctx = vm.createContext({
     setText:(id,v)=>{values[id]=v;},
@@ -440,16 +449,20 @@ test('monitor UI shows empty, unavailable, and separate manual/automatic evidenc
   });
   vm.runInContext(js.slice(start,end),ctx);
   ctx.renderItMonitorAndRaffle_({mirrorReport:{}});
-  assert.equal(values['it-last-synced-text'],'No Successful Sync Yet');
+  assert.equal(values['it-last-synced-text'],'Supabase → Google Sheets: Never Verified');
   ctx.renderItMonitorAndRaffle_({mirrorReport:{unavailable:true}});
-  assert.equal(values['it-job-sync-status'],'Needs Attention');
+  assert.match(htmls['it-job-sync-status'],/Attention Required/);
   const run = {timestamp:stamp,status:'PARTIAL',destination:dest,counts:{inserted:2,updated:3,unchanged:4,rejected:1},failedTables:[second]};
-  ctx.renderItMonitorAndRaffle_({lastSyncedAt:stamp, mirrorReport:{automatic:run,manual:{...run,status:'SUCCESS',mode:'sample'}}});
-  assert.equal(values['it-last-synced-text'],'Google Sheets Sync Active');
-  assert.equal(values['it-job-sync-status'],'Needs Attention');
-  assert.equal(values['it-job-manual-status'],'Successful');
-  assert.match(htmls['it-job-sync-meta'],/No changes needed/);
-  assert.match(htmls['it-job-manual-meta'],/small sample was checked/);
+  ctx.renderItMonitorAndRaffle_({
+    lastSyncedAt:stamp,
+    mirrorDestinationId:dest,
+    mirrorTablesConfig:{enabled:[{name:'GMerged_Leads',pk:'id'},{name:'Admin_Accounts',pk:'id'}],blocked:[{name:'Aftersales_Tracker',reason:'duplicate IDs'}]},
+    mirrorReport:{automatic:run,tableReports:{GMerged_Leads:{status:'SUCCESS',counts:{inserted:0,updated:1,unchanged:10,rejected:0}}}}
+  });
+  assert.equal(values['it-last-synced-text'],'Supabase → Google Sheets: Attention Required');
+  assert.match(htmls['it-mirror-tables-body'],/GMerged_Leads/);
+  assert.match(htmls['it-mirror-tables-body'],/Admin_Accounts/);
+  assert.match(htmls['it-mirror-tables-body'],/Aftersales_Tracker/);
   assert.match(values['it-tech-details-body'], new RegExp(dest));
 });
 
@@ -462,8 +475,13 @@ test('status remains readable and records BUSY while the spreadsheet writer hold
   assert.equal(out.state.latest.automatic.status,'BUSY'); assert.equal(out.state.verified,null);
 });
 
-test('scheduled route resumes, admin full and IT sample use independent progress through the actual RPC dispatcher', async () => {
+test('scheduled route resumes, admin full and IT Sync Now use independent progress through the actual RPC dispatcher', async () => {
   const f = fixture(), read = source({[first]:Array.from({length:110},(_,i)=>row(i))});
+  for (const extra of ['Admin_Accounts', 'Agent_Accounts', 'Agents', 'Landing_Page_Leads']) {
+    const pk = extra === 'Agents' ? 'email' : 'id';
+    f.sheets.set(extra, new Sheet(extra, [[pk, 'name']]));
+    vm.runInContext(`DB_MIRROR_ALLOWED_TABLES_[${JSON.stringify(extra)}] = { tab: ${JSON.stringify(extra)}, key: ${JSON.stringify(pk)}, group: 'required', compare: 'typed', columns: [${JSON.stringify(pk)}, 'name'] };`, f.ctx);
+  }
   const env = { SUPABASE_URL:'https://source.invalid', SUPABASE_SERVICE_ROLE_KEY:'fixture-key',
     MIRROR_BRIDGE_WEBAPP_URL:'https://writer.invalid', MIRROR_BRIDGE_SECRET:'fixture-secret',
     MIRROR_SPREADSHEET_ID:dest, CRON_SECRET:'test-cron' };
@@ -506,11 +524,11 @@ test('scheduled route resumes, admin full and IT sample use independent progress
     const itFull = await invoke('syncToBackupSpreadsheet',token('it'),true);
     assert.equal(itFull.mode,'full'); assert.equal(itFull.done,false);
     assert.ok(f.state().windows['manual-full']); assert.deepEqual(f.state().windows['automatic-delta'],cursor);
-    const sample = await invoke('runItManualSync',token('it'));
-    assert.equal(sample.status,'SUCCESS'); assert.equal(sample.mode,'sample');
-    assert.equal(sample.counts.unchanged,25);
-    assert.deepEqual(f.state().checkpoints,{}); assert.equal(f.state().verified,undefined);
-    const finish = await automatic();
+    const syncNow = await invoke('runItManualSync',token('it'));
+    assert.equal(syncNow.mode,'delta');
+    assert.equal(syncNow.ok,true);
+    let finish = await automatic();
+    while (finish.code === 202 && !finish.body.done) { finish = await automatic(); }
     assert.equal(finish.code,200); assert.equal(finish.body.status,'SUCCESS');
     assert.equal(f.state().verified.runId,pending.body.runId);
     assert.equal(f.sheets.get(first).getLastRow(),111);
