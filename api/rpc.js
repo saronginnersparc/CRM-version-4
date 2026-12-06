@@ -1575,11 +1575,8 @@ async function fetchGa4DirectBatch_(pid, days, accessToken) {
 async function callAnalyticsBridge_(days) {
   const bridgeUrl = String(process.env.ANALYTICS_BRIDGE_WEBAPP_URL || '').trim();
   if (!bridgeUrl) return null;
-  const bridgeSecret = String(
-    process.env.ANALYTICS_BRIDGE_SECRET ||
-    process.env.CRM_BRIDGE_SECRET ||
-    ''
-  ).trim();
+  const bridgeSecret = String(process.env.ANALYTICS_BRIDGE_SECRET || '').trim();
+  if (!bridgeSecret) throw new Error('ANALYTICS_BRIDGE_SECRET is not configured.');
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 10000);
   try {
