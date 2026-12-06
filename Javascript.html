@@ -1913,9 +1913,9 @@
           var sel = (h === matched) ? ' selected' : '';
           opts += '<option value="' + escapeHtml(h) + '"' + sel + '>' + escapeHtml(h) + '</option>';
         });
-        wrap.innerHTML = '<select id="it-lp-map-' + f.key + '" class="input">' + opts + '</select>';
+        wrap.innerHTML = '<select id="it-lp-map-' + f.key + '">' + opts + '</select>';
       } else {
-        wrap.innerHTML = '<input type="text" id="it-lp-map-' + f.key + '" class="input" value="' + escapeHtml(cur) + '" placeholder="' + escapeHtml(f.placeholder) + '" />';
+        wrap.innerHTML = '<input type="text" id="it-lp-map-' + f.key + '" value="' + escapeHtml(cur) + '" placeholder="' + escapeHtml(f.placeholder) + '" />';
       }
     });
   }

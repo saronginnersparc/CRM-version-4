@@ -1386,103 +1386,107 @@
       </div>
 
       <!-- Modal: Add / Edit Landing Page Source (IT ONLY) -->
-      <div class="modal-overlay" id="it-lp-source-modal" role="dialog" aria-modal="true" aria-labelledby="it-lp-modal-title">
-        <div class="modal gfb-modal-lg">
+      <div class="modal-overlay" id="it-lp-source-modal" role="dialog" aria-modal="true" aria-labelledby="it-lp-modal-title" onclick="if(event.target===this)closeItLpSourceModal()">
+        <div class="modal gfb-modal-lg lp-source-modal-shell">
           <div class="lp-modal-head">
             <h2 id="it-lp-modal-title">Add Landing Page Source</h2>
             <button type="button" class="lp-modal-close" aria-label="Close modal" onclick="closeItLpSourceModal()">&times;</button>
           </div>
-          <input type="hidden" id="it-lp-edit-key" value="" />
-          <div class="gfb-form-grid">
-            <div>
-              <label class="field-label">Agent *</label>
-              <input type="text" id="it-lp-add-agent" class="input" placeholder="e.g. Cynthia Mabilin Martin" />
-            </div>
-            <div>
-              <label class="field-label">Source Family *</label>
-              <select id="it-lp-add-family" class="input">
-                <option value="LEADS_LANDING_PAGE">Personal Branding / Leads Landing Page</option>
-                <option value="ALARA">ALARA</option>
-                <option value="SAVIA">SAVIA</option>
-                <option value="RECRUITMENT">Recruitment (Excluded from CRM Leads)</option>
-              </select>
-            </div>
-            <div class="gfb-field-full">
-              <label class="field-label">Landing Page Name *</label>
-              <input type="text" id="it-lp-add-label" class="input" placeholder="e.g. MPF Landing Page" />
-            </div>
-            <div class="gfb-field-full">
-              <label class="field-label">Google Spreadsheet URL / ID *</label>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <input type="text" id="it-lp-add-url" class="input" style="flex:1;min-width:220px;" placeholder="https://docs.google.com/spreadsheets/d/.../edit#gid=0" />
-                <button type="button" class="btn btn-outline" id="it-lp-inspect-btn" onclick="inspectItLpSource()">Inspect Source</button>
+          <div class="lp-modal-body">
+            <input type="hidden" id="it-lp-edit-key" value="" />
+
+            <div class="lp-section-title">Source Information</div>
+            <div class="gfb-form-grid">
+              <div class="field">
+                <label for="it-lp-add-agent">Agent *</label>
+                <input type="text" id="it-lp-add-agent" placeholder="e.g. Cynthia Mabilin Martin" />
+              </div>
+              <div class="field">
+                <label for="it-lp-add-family">Source Family *</label>
+                <select id="it-lp-add-family">
+                  <option value="LEADS_LANDING_PAGE">Personal Branding / Leads Landing Page</option>
+                  <option value="ALARA">ALARA</option>
+                  <option value="SAVIA">SAVIA</option>
+                  <option value="RECRUITMENT">Recruitment (Excluded from CRM Leads)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="it-lp-add-label">Landing Page Name *</label>
+                <input type="text" id="it-lp-add-label" placeholder="e.g. MPF Landing Page" />
+              </div>
+              <div class="field">
+                <label for="it-lp-add-gid">Tab / gid *</label>
+                <input type="text" id="it-lp-add-gid" placeholder="e.g. 70694963" />
+              </div>
+              <div class="field gfb-field-full">
+                <label for="it-lp-add-url">Google Spreadsheet URL / ID *</label>
+                <div class="lp-url-row">
+                  <input type="text" id="it-lp-add-url" placeholder="https://docs.google.com/spreadsheets/d/.../edit#gid=0" />
+                  <button type="button" class="btn btn-outline" id="it-lp-inspect-btn" onclick="inspectItLpSource()">Inspect Source</button>
+                </div>
+              </div>
+              <div class="field gfb-field-full" id="it-lp-tab-select-wrap" hidden>
+                <label for="it-lp-tab-select">Detected Tabs (Read-Only)</label>
+                <select id="it-lp-tab-select" onchange="onItLpTabSelected_()"></select>
+              </div>
+              <div class="field">
+                <label for="it-lp-add-tab">Tab Name</label>
+                <input type="text" id="it-lp-add-tab" placeholder="e.g. EmailList" />
+              </div>
+              <div class="field" id="it-lp-edit-enabled-wrap" hidden>
+                <label>Sync Status</label>
+                <label class="lp-checkbox-field">
+                  <input type="checkbox" id="it-lp-edit-enabled" />
+                  <span>Enabled for Landing Page Sync</span>
+                </label>
               </div>
             </div>
-            <div class="gfb-field-full" id="it-lp-tab-select-wrap" hidden>
-              <label class="field-label">Detected Tabs (Read-Only)</label>
-              <select id="it-lp-tab-select" class="input" onchange="onItLpTabSelected_()"></select>
-            </div>
-            <div>
-              <label class="field-label">Tab / gid *</label>
-              <input type="text" id="it-lp-add-gid" class="input" placeholder="e.g. 70694963" />
-            </div>
-            <div>
-              <label class="field-label">Tab Name</label>
-              <input type="text" id="it-lp-add-tab" class="input" placeholder="e.g. EmailList" />
-            </div>
-            <div class="gfb-field-full" id="it-lp-edit-enabled-wrap" hidden>
-              <label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;cursor:pointer;">
-                <input type="checkbox" id="it-lp-edit-enabled" />
-                <span>Enabled for Landing Page Sync</span>
-              </label>
-            </div>
-          </div>
 
-          <div style="border-top:1px solid #e2e8f0;margin-top:14px;padding-top:12px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-              <strong style="font-size:13px;color:var(--navy-dark);">Header Mapping</strong>
-              <span id="it-lp-inspect-hint" style="font-size:11.5px;color:#64748b;">Run Inspect Source to populate header dropdowns, or enter column names.</span>
+            <div class="lp-section-divider"></div>
+            <div class="lp-section-head">
+              <div class="lp-section-title" style="margin:0;">Header Mapping</div>
+              <span id="it-lp-inspect-hint" class="lp-muted-hint">Run Inspect Source to populate header dropdowns, or enter column names.</span>
             </div>
             <div class="gfb-form-grid">
-              <div>
-                <label class="field-label">Name Column * (Required)</label>
+              <div class="field">
+                <label for="it-lp-map-name">Name *</label>
                 <div id="it-lp-map-name-wrap"></div>
               </div>
-              <div>
-                <label class="field-label">Email Column * (Required)</label>
+              <div class="field">
+                <label for="it-lp-map-email">Email *</label>
                 <div id="it-lp-map-email-wrap"></div>
               </div>
-              <div>
-                <label class="field-label">Phone / Contact (Optional)</label>
+              <div class="field">
+                <label for="it-lp-map-contact">Phone / Contact</label>
                 <div id="it-lp-map-contact-wrap"></div>
               </div>
-              <div>
-                <label class="field-label">Timestamp (Optional)</label>
+              <div class="field">
+                <label for="it-lp-map-createdAt">Timestamp</label>
                 <div id="it-lp-map-createdAt-wrap"></div>
               </div>
-              <div>
-                <label class="field-label">Budget (Optional)</label>
+              <div class="field">
+                <label for="it-lp-map-budget">Budget</label>
                 <div id="it-lp-map-budget-wrap"></div>
               </div>
-              <div>
-                <label class="field-label">Location (Optional)</label>
+              <div class="field">
+                <label for="it-lp-map-location">Location</label>
                 <div id="it-lp-map-location-wrap"></div>
               </div>
-              <div>
-                <label class="field-label">Property (Optional)</label>
+              <div class="field">
+                <label for="it-lp-map-property">Property</label>
                 <div id="it-lp-map-property-wrap"></div>
               </div>
             </div>
-            <p style="font-size:11.5px;color:#64748b;margin:8px 0 0;">Auto-derived: <code>agent</code>, <code>originalAgent</code>, <code>source</code> (Landing Page), <code>stage</code> (Inquiry Stage), <code>temperature</code> (Cold), <code>createRequestId</code>, <code>leadSourcePage</code>, and <code>sourcesheet</code>.</p>
+
+            <div class="lp-helper-box">Auto-generated by CRM: Agent ownership, <code>originalAgent</code>, <code>source</code>, <code>stage</code>, <code>temperature</code>, <code>createRequestId</code>, <code>leadSourcePage</code>, and <code>sourcesheet</code>.</div>
+
+            <div id="it-lp-preview-box" class="lp-preview-box" hidden></div>
+            <div id="it-lp-add-error" class="lp-error-box" hidden></div>
           </div>
 
-          <div id="it-lp-preview-box" class="lp-preview-box" hidden style="margin-top:12px;"></div>
-          <div id="it-lp-add-error" hidden style="margin-top:10px;color:#991b1b;font-size:12.5px;font-weight:600;"></div>
-
-          <div class="modal-actions" style="flex-wrap:wrap;">
-            <button type="button" class="btn btn-outline" id="it-lp-preview-btn" onclick="previewItLpSource()">Preview Source</button>
-            <div style="flex:1;"></div>
+          <div class="modal-actions lp-modal-footer">
             <button type="button" class="btn btn-outline" onclick="closeItLpSourceModal()">Cancel</button>
+            <button type="button" class="btn btn-outline" id="it-lp-preview-btn" onclick="previewItLpSource()">Preview Source</button>
             <button type="button" class="btn btn-outline" id="it-lp-save-btn" onclick="saveItLpSource('save')">Save Source</button>
             <button type="button" class="btn btn-primary" id="it-lp-save-enable-btn" onclick="saveItLpSource('save_and_enable')">Save &amp; Enable</button>
           </div>
