@@ -8,7 +8,10 @@
                                      },
                       "api/cron-sync.js":  {
                                                "maxDuration":  60
-                                           }
+                                           },
+                      "api/messenger-webhook.js":  {
+                                                       "maxDuration":  30
+                                                   }
                   },
     "crons":  [
                   {

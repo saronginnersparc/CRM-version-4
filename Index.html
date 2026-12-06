@@ -1350,6 +1350,18 @@
           <span>Loading Page readiness summary…</span>
         </div>
 
+        <div id="gfb-backfill-progress-card" class="card it-sync-progress-card" hidden>
+          <div class="it-sync-progress-head">
+            <div>
+              <div id="gfb-bf-title" class="it-sync-progress-title">Messenger Backfill</div>
+              <div id="gfb-bf-sub" class="it-sync-progress-sub">Preparing…</div>
+            </div>
+            <div id="gfb-bf-pct" class="it-sync-progress-pct">0%</div>
+          </div>
+          <div class="it-progress-track"><div id="gfb-bf-fill" class="it-progress-fill" style="width:0%"></div></div>
+          <div id="gfb-bf-metrics" class="it-sync-live-counts"></div>
+        </div>
+
         <div id="gfb-backfill-report" class="card" hidden style="margin-bottom:16px;background:#f8fafc;border:1px solid var(--border);">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
             <strong id="gfb-backfill-summary" style="font-size:14px;">Messenger Backfill Results</strong>

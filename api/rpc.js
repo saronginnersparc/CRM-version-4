@@ -4453,7 +4453,11 @@ async function getFacebookPagesDirectory(token, verifyLive) {
   try {
     const user = verifyItRoleForFbPages_(token);
     if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
-    const pages = await loadAllFacebookPages();
+    const [pages, backfillLoaded] = await Promise.all([
+      loadAllFacebookPages(),
+      loadMessengerBackfillState_().catch(() => ({ state: null }))
+    ]);
+    const perPageStats = (backfillLoaded && backfillLoaded.state && backfillLoaded.state.perPageStats) || {};
     const out = [];
     for (let i = 0; i < pages.length; i++) {
       const p = pages[i];
@@ -4466,6 +4470,7 @@ async function getFacebookPagesDirectory(token, verifyLive) {
       if (verifyLive) {
         readiness = await verifyFacebookPageReadiness_(p);
       }
+      const pStats = perPageStats[p.id] || {};
       out.push({
         id: p.id,
         name: p.name,
@@ -4479,6 +4484,10 @@ async function getFacebookPagesDirectory(token, verifyLive) {
         failureReason: readiness.failureReason || '',
         assignedAgentsCount: Array.isArray(p.agentEmails) ? p.agentEmails.length : 0,
         assignedAgents: Array.isArray(p.agentEmails) ? p.agentEmails.slice() : [],
+        lastCaptureAt: pStats.lastCaptureAt || '',
+        conversationsScanned: Number(pStats.conversationsScanned || 0),
+        leadsCreated: Number(pStats.leadsCreated || 0),
+        contactsEnriched: Number(pStats.contactsEnriched || 0),
         verifiedAt: p.verifiedAt || '',
         connectedAt: p.connectedAt || ''
       });
@@ -5524,13 +5533,22 @@ function isBlankLeadContactValue(val) {
   return !s || s === '—' || s === '-' || s.toLowerCase() === 'n/a';
 }
 
-function normalizeExtractedPhone(raw) {
+function isCompanyOrInternalEmail_(em, page) {
+  const lower = String(em || '').trim().toLowerCase();
+  if (!lower || !lower.includes('@')) return true;
+  if (/@innersparc\./i.test(lower) || /@facebook\.com$/i.test(lower) || /noreply@/i.test(lower)) return true;
+  if (page && page.email && String(page.email).trim().toLowerCase() === lower) return true;
+  return false;
+}
+
+function normalizeExtractedPhone(raw, contextIds) {
   const text = String(raw || '').trim();
   if (!text || /,/.test(text)) return '';
   if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(text) || /^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}$/.test(text)) return '';
   const digits = text.replace(/\D/g, '');
   if (digits.length < 7 || digits.length > 15) return '';
   if (/^(\d)\1+$/.test(digits)) return '';
+  if (Array.isArray(contextIds) && contextIds.some(id => id && digits === String(id).replace(/\D/g, ''))) return '';
   if (!/[+\s\-().]/.test(text) && /00000$/.test(digits) && !/^09\d{9}$/.test(digits)) return '';
 
   if (/^639\d{9}$/.test(digits)) return '0' + digits.slice(2);
@@ -5547,41 +5565,68 @@ function extractContactFromMessages(messages, pageId, meta) {
   const list = Array.isArray(messages) ? messages.slice() : [];
   list.sort((a, b) => (Date.parse((a && a.created_time) || 0) || 0) - (Date.parse((b && b.created_time) || 0) || 0));
 
+  const mMeta = meta && typeof meta === 'object' ? meta : {};
   let latestPhone = '';
   let latestEmail = '';
-  let senderName = String((meta && meta.customerName) || '').trim();
-  const pageName = String((meta && meta.pageName) || '').trim();
+  let contactSource = '';
+  let senderName = String(mMeta.customerName || '').trim();
+  const pageName = String(mMeta.pageName || '').trim();
+  const contextIds = [pid, mMeta.customerId, mMeta.conversationId].filter(Boolean);
   const emailRe = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
   const phoneRe = /(?:\+?63\s*9[\d\s\-().]{8,14}\d|09[\d\s\-().]{8,13}\d|\+?\d[\d\s\-().]{6,18}\d)/g;
 
+  // 1. Structured Meta-provided participant fields first
+  const structEmail = String(mMeta.structuredEmail || mMeta.email || '').trim();
+  if (structEmail && !isCompanyOrInternalEmail_(structEmail, mMeta)) {
+    latestEmail = structEmail.toLowerCase();
+    contactSource = 'messenger_structured';
+  }
+  const structPhone = normalizeExtractedPhone(mMeta.structuredPhone || mMeta.phone || '', contextIds);
+  if (structPhone) {
+    latestPhone = structPhone;
+    contactSource = 'messenger_structured';
+  }
+
+  // 2. Customer-authored messages (quick_reply / attachments / text)
   for (let i = 0; i < list.length; i++) {
     const m = list[i];
     if (!m || !m.from || String(m.from.id || '') === pid) continue;
     if (!senderName && m.from.name && String(m.from.name).trim() !== 'Facebook customer') {
       senderName = String(m.from.name).trim();
     }
-    const text = String(m.message || '');
+    const qrPayload = m.quick_reply && m.quick_reply.payload ? String(m.quick_reply.payload) : '';
+    const textParts = [String(m.message || ''), qrPayload].filter(Boolean);
+    const text = textParts.join(' ');
     if (!text) continue;
 
-    const emails = text.match(emailRe);
-    if (emails) {
-      for (let j = 0; j < emails.length; j++) {
-        const em = emails[j].trim();
-        if (em.length <= 254 && !/^[=+\-@]/.test(em)) {
-          latestEmail = em;
+    if (!latestEmail || contactSource !== 'messenger_structured') {
+      const emails = text.match(emailRe);
+      if (emails) {
+        for (let j = 0; j < emails.length; j++) {
+          const em = emails[j].trim().toLowerCase();
+          if (em.length <= 254 && !/^[=+\-@]/.test(em) && !isCompanyOrInternalEmail_(em, mMeta)) {
+            latestEmail = em;
+            if (!contactSource) contactSource = qrPayload ? 'messenger_structured' : 'messenger_message';
+          }
         }
       }
     }
 
-    const phones = text.match(phoneRe);
-    if (phones) {
-      for (let j = 0; j < phones.length; j++) {
-        const ph = normalizeExtractedPhone(phones[j]);
-        if (ph) latestPhone = ph;
+    if (!latestPhone || contactSource !== 'messenger_structured') {
+      const phones = text.match(phoneRe);
+      if (phones) {
+        for (let j = 0; j < phones.length; j++) {
+          const ph = normalizeExtractedPhone(phones[j], contextIds);
+          if (ph) {
+            latestPhone = ph;
+            if (!contactSource) contactSource = qrPayload ? 'messenger_structured' : 'messenger_message';
+          }
+        }
       }
     }
   }
-  return { contact: latestPhone, email: latestEmail, name: senderName, pageSource: pageName };
+  if (!contactSource && senderName) contactSource = 'messenger_conversation';
+  return { contact: latestPhone, email: latestEmail, name: senderName, pageSource: pageName, contactSource };
 }
 
 function extractContactInfoFromMessages_(messages, pageId) {
@@ -5618,18 +5663,35 @@ async function inboxFindOrEnsureLead(page, customer, conversationId, extractedCo
   if (!rows.length) {
     rows = await sbSelectAll('GMerged_Leads', `select=*&id=eq.${encodeURIComponent(leadId)}`);
   }
+  if (!rows.length && conversationId) {
+    rows = await sbSelectAll('GMerged_Leads', `select=*&notes=ilike.${encodeURIComponent(`%Conversation: ${String(conversationId)}%`)}&limit=1`).catch(() => []);
+  }
+  let duplicatePrevented = false;
+  if (!rows.length && extra.contact) {
+    rows = await sbSelectAll('GMerged_Leads', `select=*&contact=eq.${encodeURIComponent(extra.contact)}&limit=1`).catch(() => []);
+    if (rows.length) duplicatePrevented = true;
+  }
+  if (!rows.length && extra.email) {
+    rows = await sbSelectAll('GMerged_Leads', `select=*&email=ilike.${encodeURIComponent(extra.email)}&limit=1`).catch(() => []);
+    if (rows.length) duplicatePrevented = true;
+  }
 
   if (rows.length) {
     const lead = normalizeLeadFromDb(rows[0]);
     const patch = {};
-    if (lead.name === 'Facebook customer' && customer.name && customer.name !== 'Facebook customer') {
-      patch.name = String(customer.name).replace(/^[=+@-]/, v => "'" + v);
+    const fieldsCaptured = { name: false, email: false, phone: false };
+    const candidateName = String(extra.name || customer.name || '').trim();
+    if ((!lead.name || lead.name === 'Facebook customer') && candidateName && candidateName !== 'Facebook customer') {
+      patch.name = candidateName.replace(/^[=+@-]/, v => "'" + v);
+      fieldsCaptured.name = true;
     }
     if (isBlankLeadContactValue(lead.contact) && extra.contact) {
       patch.contact = extra.contact;
+      fieldsCaptured.phone = true;
     }
     if (isBlankLeadContactValue(lead.email) && extra.email) {
       patch.email = extra.email;
+      fieldsCaptured.email = true;
     }
     if (Object.keys(patch).length) {
       patch.db_updated_at = new Date().toISOString();
@@ -5639,14 +5701,16 @@ async function inboxFindOrEnsureLead(page, customer, conversationId, extractedCo
       }).catch(() => {});
       Object.assign(lead, patch);
     }
+    lead._captureMeta = { action: Object.keys(patch).length ? 'updated' : 'unchanged', duplicatePrevented, fieldsCaptured };
     return lead;
   }
 
   const nowIso = new Date().toISOString();
   const today = nowIso.split('T')[0];
+  const initName = String(extra.name || customer.name || 'Facebook customer').trim();
   const newLead = {
     id: leadId,
-    name: String(customer.name || 'Facebook customer').replace(/^[=+@-]/, v => "'" + v),
+    name: initName.replace(/^[=+@-]/, v => "'" + v),
     agent: '',
     contact: extra.contact || '',
     email: extra.email || '',
@@ -5660,10 +5724,20 @@ async function inboxFindOrEnsureLead(page, customer, conversationId, extractedCo
     stageEnteredAt: nowIso,
     sourceSheet: 'Page_Message_Leads',
     platform: 'messenger',
-    notes: `Messenger Page ID: ${page.id}\nMessenger customer ID: ${customer.id}\nConversation: ${String(conversationId || '')}`
+    notes: `Messenger Page ID: ${page.id}\nMessenger customer ID: ${customer.id}\nConversation: ${String(conversationId || '')}` +
+      (extra.contactSource ? `\nContact Source: ${extra.contactSource}` : '')
   };
   await sbFetch('GMerged_Leads', { method: 'POST', body: [toDbLeadRow(newLead)] });
   maybeAutoArchiveWhenNearQuota('lead-write').catch(() => {});
+  newLead._captureMeta = {
+    action: 'created',
+    duplicatePrevented: false,
+    fieldsCaptured: {
+      name: initName !== 'Facebook customer',
+      email: !!newLead.email,
+      phone: !!newLead.contact
+    }
+  };
   return newLead;
 }
 
@@ -5870,7 +5944,7 @@ async function autoCapturePageConversations_(page, preloadedConversations, exist
       let conversations = Array.isArray(preloadedConversations) ? preloadedConversations : null;
       if (!conversations) {
         conversations = [];
-        const fields = 'id,participants,updated_time,messages.limit(30){from,created_time,message}';
+        const fields = 'id,participants{id,name,email},updated_time,messages.limit(30){from,created_time,message,quick_reply,attachments}';
         let afterCursor = '';
         for (let pageHop = 0; pageHop < 10; pageHop++) {
           const cursorParam = afterCursor ? `&after=${encodeURIComponent(afterCursor)}` : '';
@@ -5882,14 +5956,24 @@ async function autoCapturePageConversations_(page, preloadedConversations, exist
           afterCursor = nextCursor;
         }
       }
-      if (!conversations.length) return { pageId: pid, checked: 0, captured: 0 };
+      if (!conversations.length) {
+        return { pageId: pid, checked: 0, messagesScanned: 0, captured: 0, leadsCreated: 0, leadsUpdated: 0, namesCaptured: 0, emailsCaptured: 0, phonesCaptured: 0, duplicatesPrevented: 0 };
+      }
 
       const prefix = `messenger-import:messenger-${pid}-`;
       const leadRows = Array.isArray(existingLeadRowsOpt)
         ? existingLeadRowsOpt
-        : await sbSelectAll('GMerged_Leads', `select=id,createRequestId,contact,email&createRequestId=like.${encodeURIComponent(prefix + '%')}`).catch(() => []);
+        : await sbSelectAll('GMerged_Leads', `select=id,createRequestId,contact,email,name&createRequestId=like.${encodeURIComponent(prefix + '%')}`).catch(() => []);
       const byReqId = new Map();
       leadRows.forEach(r => { if (r && r.createRequestId) byReqId.set(String(r.createRequestId), r); });
+
+      let messagesScanned = 0;
+      let leadsCreated = 0;
+      let leadsUpdated = 0;
+      let namesCaptured = 0;
+      let emailsCaptured = 0;
+      let phonesCaptured = 0;
+      let duplicatesPrevented = 0;
 
       for (let i = 0; i < conversations.length; i++) {
         const c = conversations[i];
@@ -5903,27 +5987,53 @@ async function autoCapturePageConversations_(page, preloadedConversations, exist
         const reqId = `${prefix}${String(customer.id)}`;
         const existing = byReqId.get(reqId);
         if (existing && !isBlankLeadContactValue(existing.contact) && !isBlankLeadContactValue(existing.email)) {
-          continue; // Already has both contact & email; skip Graph/DB writes
+          duplicatesPrevented++;
+          continue; // Already has both contact & email; skip extra Graph/DB writes
         }
 
-        const msgs = (c.messages && c.messages.data) || [];
+        const msgs = ((c.messages && c.messages.data) || []).slice();
+        let msgPaging = c.messages && c.messages.paging;
+        for (let mHop = 0; mHop < 4 && msgPaging && msgPaging.next && msgPaging.cursors && msgPaging.cursors.after; mHop++) {
+          const preview = extractContactFromMessages(msgs, pid, {
+            customerName: customer.name,
+            customerId: customer.id,
+            conversationId: c.id,
+            pageName: page.name,
+            structuredEmail: customer.email
+          });
+          if (preview.contact && preview.email) break;
+          const mBody = await inboxGraph(page, `${c.id}/messages?limit=30&fields=${encodeURIComponent('from,created_time,message,quick_reply,attachments')}&after=${encodeURIComponent(msgPaging.cursors.after)}`).catch(() => null);
+          const mChunk = (mBody && mBody.data) || [];
+          if (!mChunk.length) break;
+          msgs.push(...mChunk);
+          msgPaging = mBody && mBody.paging;
+        }
+        messagesScanned += msgs.length;
+
         const extracted = extractContactFromMessages(msgs, pid, {
           customerName: customer.name,
-          pageName: page.name
+          customerId: customer.id,
+          conversationId: c.id,
+          pageName: page.name,
+          structuredEmail: customer.email
         });
         if (!extracted.contact && !extracted.email) continue;
 
-        const beforeContact = existing ? existing.contact : '';
-        const beforeEmail = existing ? existing.email : '';
-        await inboxFindOrEnsureLead(page, customer, c.id, extracted);
-        if (!existing || (isBlankLeadContactValue(beforeContact) && extracted.contact) || (isBlankLeadContactValue(beforeEmail) && extracted.email)) {
-          captured++;
+        const savedLead = await inboxFindOrEnsureLead(page, customer, c.id, extracted);
+        const meta = (savedLead && savedLead._captureMeta) || {};
+        if (meta.action === 'created') { leadsCreated++; captured++; }
+        else if (meta.action === 'updated') { leadsUpdated++; captured++; }
+        if (meta.duplicatePrevented) duplicatesPrevented++;
+        if (meta.fieldsCaptured) {
+          if (meta.fieldsCaptured.name) namesCaptured++;
+          if (meta.fieldsCaptured.email) emailsCaptured++;
+          if (meta.fieldsCaptured.phone) phonesCaptured++;
         }
       }
       if (captured > 0) invalidateMemo('leads:');
-      return { pageId: pid, checked, captured };
+      return { pageId: pid, checked, messagesScanned, captured, leadsCreated, leadsUpdated, namesCaptured, emailsCaptured, phonesCaptured, duplicatesPrevented };
     } catch (err) {
-      return { pageId: pid, checked, captured, error: err.message };
+      return { pageId: pid, checked, messagesScanned: 0, captured, leadsCreated: 0, leadsUpdated: 0, namesCaptured: 0, emailsCaptured: 0, phonesCaptured: 0, duplicatesPrevented: 0, error: err.message };
     }
   })();
 
@@ -5987,55 +6097,284 @@ async function autoCaptureMessengerContactsBatch(options) {
   }
 }
 
-async function runMessengerBackfill(token) {
+async function loadMessengerBackfillState_() {
+  const rows = await sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.desc').catch(() => []);
+  for (const r of rows) {
+    try {
+      const p = JSON.parse(r.submission || '{}');
+      if (p && p.__type === 'messenger-backfill-state') return { row: r._sheet_row, state: p };
+    } catch (ignore) {}
+  }
+  return { row: null, state: null };
+}
+
+async function saveMessengerBackfillState_(rowId, stateObj) {
+  const payload = Object.assign({ __type: 'messenger-backfill-state', archivedAt: '__config__' }, stateObj);
+  const nowIso = new Date().toISOString();
+  if (rowId) {
+    await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(rowId))}`, {
+      method: 'PATCH',
+      body: { submission: JSON.stringify(payload), db_updated_at: nowIso }
+    });
+    return rowId;
+  }
+  const newId = Date.now();
+  await sbFetch('Facebook_Post_Log', {
+    method: 'POST',
+    body: [{ _sheet_row: newId, submission: JSON.stringify(payload) }]
+  });
+  return newId;
+}
+
+async function getMessengerBackfillStatus(token) {
+  const user = verifyItRoleForFbPages_(token);
+  if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
+  const loaded = await loadMessengerBackfillState_();
+  return { ok: true, state: loaded.state || null };
+}
+
+async function runMessengerBackfillStep(token, opts = {}) {
   const user = verifyItRoleForFbPages_(token);
   if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
   const allPages = await loadAllFacebookPages();
-  const results = [];
-  const validPages = [];
-  for (const p of allPages) {
-    if (String(p.status || 'active').toLowerCase() === 'inactive') {
-      results.push({ id: p.id, name: p.name, status: 'Skipped (Inactive)', checked: 0, captured: 0, reason: 'Page is inactive' });
-      continue;
+  const byId = new Map(allPages.map(p => [p.id, p]));
+  let loaded = await loadMessengerBackfillState_();
+  let st = loaded.state;
+
+  if (!st || st.done || opts.restart === true) {
+    const results = [];
+    const validPageIds = [];
+    let skippedPages = 0;
+    for (const p of allPages) {
+      if (String(p.status || 'active').toLowerCase() === 'inactive') {
+        skippedPages++;
+        results.push({ id: p.id, name: p.name, status: 'Skipped (Inactive)', checked: 0, messagesScanned: 0, captured: 0, leadsCreated: 0, leadsUpdated: 0, reason: 'Page is inactive' });
+        continue;
+      }
+      const rd = await verifyFacebookPageReadiness_(p, { autoSubscribe: false });
+      if (rd.tokenStatus !== 'Connected') {
+        skippedPages++;
+        results.push({ id: p.id, name: p.name, status: 'Skipped (' + rd.tokenStatus + ')', checked: 0, messagesScanned: 0, captured: 0, leadsCreated: 0, leadsUpdated: 0, reason: rd.failureReason || rd.tokenStatus });
+        continue;
+      }
+      validPageIds.push(p.id);
     }
-    const rd = await verifyFacebookPageReadiness_(p, { autoSubscribe: false });
-    if (rd.tokenStatus !== 'Connected') {
-      results.push({ id: p.id, name: p.name, status: 'Skipped (' + rd.tokenStatus + ')', checked: 0, captured: 0, reason: rd.failureReason || rd.tokenStatus });
-      continue;
-    }
-    validPages.push(p);
+    st = {
+      runId: crypto.randomUUID(),
+      done: validPageIds.length === 0,
+      status: validPageIds.length === 0 ? 'SUCCESS' : 'STARTED',
+      startedAt: new Date().toISOString(),
+      lastProgressAt: new Date().toISOString(),
+      totalPages: allPages.length,
+      eligiblePages: validPageIds.length,
+      validPageIds,
+      currentIndex: 0,
+      currentPageName: validPageIds.length ? ((byId.get(validPageIds[0]) || {}).name || validPageIds[0]) : '',
+      pagesProcessed: 0,
+      skippedPages,
+      conversationsScanned: 0,
+      messagesScanned: 0,
+      leadsCreated: 0,
+      leadsUpdated: 0,
+      namesCaptured: 0,
+      emailsCaptured: 0,
+      phonesCaptured: 0,
+      duplicatesPrevented: 0,
+      errors: 0,
+      perPageStats: (st && st.perPageStats) || {},
+      results
+    };
+    loaded.row = await saveMessengerBackfillState_(loaded.row, st);
+    if (st.done) return { ok: true, state: st };
   }
-  let leadsCaptured = 0;
-  let pagesChecked = 0;
-  const CONCURRENCY = 5;
-  for (let i = 0; i < validPages.length; i += CONCURRENCY) {
-    const batch = validPages.slice(i, i + CONCURRENCY);
-    const batchOut = await Promise.all(batch.map(async (pg) => {
-      const r = await autoCapturePageConversations_(pg, null, null, true);
-      return { pg, r };
-    }));
-    batchOut.forEach(({ pg, r }) => {
-      pagesChecked++;
-      leadsCaptured += Number(r.captured) || 0;
-      results.push({
-        id: pg.id,
-        name: pg.name,
-        status: r.error ? 'Failed' : 'Completed',
-        checked: Number(r.checked) || 0,
-        captured: Number(r.captured) || 0,
-        reason: r.error || ''
-      });
+
+  // Process up to 2 valid Pages per step so progress updates smoothly & never times out
+  const batchIds = st.validPageIds.slice(st.currentIndex, st.currentIndex + 2);
+  for (const pid of batchIds) {
+    const pg = byId.get(pid);
+    if (!pg) {
+      st.currentIndex++;
+      continue;
+    }
+    st.currentPageName = pg.name || pid;
+    const r = await autoCapturePageConversations_(pg, null, null, true);
+    st.pagesProcessed++;
+    st.currentIndex++;
+    st.conversationsScanned += Number(r.checked) || 0;
+    st.messagesScanned += Number(r.messagesScanned) || 0;
+    st.leadsCreated += Number(r.leadsCreated) || 0;
+    st.leadsUpdated += Number(r.leadsUpdated) || 0;
+    st.namesCaptured += Number(r.namesCaptured) || 0;
+    st.emailsCaptured += Number(r.emailsCaptured) || 0;
+    st.phonesCaptured += Number(r.phonesCaptured) || 0;
+    st.duplicatesPrevented += Number(r.duplicatesPrevented) || 0;
+    if (r.error) st.errors++;
+    const nowIso = new Date().toISOString();
+    st.lastProgressAt = nowIso;
+    st.perPageStats[pid] = {
+      lastCaptureAt: nowIso,
+      conversationsScanned: Number(r.checked) || 0,
+      leadsCreated: Number(r.leadsCreated) || 0,
+      contactsEnriched: Number(r.leadsUpdated) || 0
+    };
+    st.results.push({
+      id: pid,
+      name: pg.name || pid,
+      status: r.error ? 'Failed' : 'Completed',
+      checked: Number(r.checked) || 0,
+      messagesScanned: Number(r.messagesScanned) || 0,
+      captured: Number(r.captured) || 0,
+      leadsCreated: Number(r.leadsCreated) || 0,
+      leadsUpdated: Number(r.leadsUpdated) || 0,
+      reason: r.error || ''
     });
   }
+
+  if (st.currentIndex >= st.validPageIds.length) {
+    st.done = true;
+    st.status = 'SUCCESS';
+    st.completedAt = new Date().toISOString();
+    st.currentPageName = '';
+  } else {
+    const nextPg = byId.get(st.validPageIds[st.currentIndex]);
+    st.currentPageName = (nextPg && nextPg.name) || st.validPageIds[st.currentIndex] || '';
+  }
+  await saveMessengerBackfillState_(loaded.row, st);
   invalidateMemo('leads:');
+  return { ok: true, state: st };
+}
+
+async function runMessengerBackfill(token) {
+  let stepRes = await runMessengerBackfillStep(token, { restart: true });
+  while (stepRes.ok && stepRes.state && !stepRes.state.done) {
+    stepRes = await runMessengerBackfillStep(token, { restart: false });
+  }
+  if (!stepRes.ok) return stepRes;
+  const s = stepRes.state || {};
   return {
     ok: true,
-    totalPages: allPages.length,
-    pagesChecked,
-    skippedPages: allPages.length - validPages.length,
-    leadsCaptured,
-    results
+    totalPages: s.totalPages || 0,
+    pagesChecked: s.pagesProcessed || 0,
+    skippedPages: s.skippedPages || 0,
+    leadsCaptured: (s.leadsCreated || 0) + (s.leadsUpdated || 0),
+    state: s,
+    results: s.results || []
   };
+}
+
+const WEBHOOK_SEEN_MIDS = new Map();
+async function loadWebhookSeenMids_() {
+  const rows = await sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.desc').catch(() => []);
+  for (const r of rows) {
+    try {
+      const p = JSON.parse(r.submission || '{}');
+      if (p && p.__type === 'messenger-webhook-dedupe') {
+        const mids = Array.isArray(p.mids) ? p.mids : [];
+        return { row: r._sheet_row, mids };
+      }
+    } catch (ignore) {}
+  }
+  return { row: null, mids: [] };
+}
+
+async function saveWebhookSeenMids_(rowId, mids) {
+  const bounded = mids.slice(-250);
+  const payload = { __type: 'messenger-webhook-dedupe', archivedAt: '__config__', mids: bounded };
+  const nowIso = new Date().toISOString();
+  if (rowId) {
+    await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(rowId))}`, {
+      method: 'PATCH',
+      body: { submission: JSON.stringify(payload), db_updated_at: nowIso }
+    }).catch(() => {});
+    return rowId;
+  }
+  const newId = Date.now();
+  await sbFetch('Facebook_Post_Log', {
+    method: 'POST',
+    body: [{ _sheet_row: newId, submission: JSON.stringify(payload) }]
+  }).catch(() => {});
+  return newId;
+}
+
+async function handleMessengerWebhookPayload_(body) {
+  if (!body || body.object !== 'page' || !Array.isArray(body.entry)) {
+    return { ok: false, error: 'Unsupported webhook payload' };
+  }
+  const pages = await loadAllFacebookPages();
+  const byId = new Map(pages.map(p => [p.id, p]));
+  const dedupeStore = await loadWebhookSeenMids_();
+  const seenSet = new Set(dedupeStore.mids);
+  let dedupeDirty = false;
+  let processedEvents = 0;
+  let leadsAffected = 0;
+  let errors = 0;
+
+  for (const entry of body.entry) {
+    const pageId = String((entry && entry.id) || '').trim();
+    const page = byId.get(pageId);
+    if (!page || String(page.status || 'active').toLowerCase() === 'inactive') continue;
+    const events = Array.isArray(entry.messaging) ? entry.messaging : [];
+    for (const ev of events) {
+      try {
+        const senderId = String((ev && ev.sender && ev.sender.id) || '').trim();
+        if (!senderId || senderId === pageId) continue;
+        const msg = ev.message || {};
+        if (msg.is_echo) continue;
+        const mid = String(msg.mid || '');
+        if (mid && (WEBHOOK_SEEN_MIDS.has(mid) || seenSet.has(mid))) continue;
+
+        let profileName = '';
+        let profileEmail = '';
+        if (page.accessToken) {
+          const prof = await inboxGraph(page, `${encodeURIComponent(senderId)}?fields=name,first_name,last_name,email`).catch(() => null);
+          if (prof && !prof.error) {
+            profileName = String(prof.name || [prof.first_name, prof.last_name].filter(Boolean).join(' ') || '').trim();
+            profileEmail = String(prof.email || '').trim();
+          }
+        }
+
+        const fakeMsg = {
+          id: mid,
+          from: { id: senderId, name: profileName, email: profileEmail },
+          created_time: ev.timestamp ? new Date(Number(ev.timestamp)).toISOString() : new Date().toISOString(),
+          message: String(msg.text || ''),
+          quick_reply: msg.quick_reply || null,
+          attachments: msg.attachments || null
+        };
+        const extracted = extractContactFromMessages([fakeMsg], pageId, {
+          customerId: senderId,
+          customerName: profileName,
+          structuredEmail: profileEmail,
+          pageName: page.name
+        });
+        await inboxFindOrEnsureLead(page, { id: senderId, name: extracted.name || profileName || 'Facebook customer', email: profileEmail }, '', extracted);
+
+        if (mid) {
+          WEBHOOK_SEEN_MIDS.set(mid, Date.now());
+          if (WEBHOOK_SEEN_MIDS.size > 1000) {
+            const firstKey = WEBHOOK_SEEN_MIDS.keys().next().value;
+            WEBHOOK_SEEN_MIDS.delete(firstKey);
+          }
+          seenSet.add(mid);
+          dedupeStore.mids.push(mid);
+          dedupeDirty = true;
+        }
+        processedEvents++;
+        if (extracted.contact || extracted.email) leadsAffected++;
+      } catch (evErr) {
+        errors++;
+        console.warn('[MessengerWebhook] Event error', {
+          pageId,
+          error: String((evErr && evErr.message) || evErr)
+        });
+      }
+    }
+  }
+  if (dedupeDirty) {
+    await saveWebhookSeenMids_(dedupeStore.row, dedupeStore.mids);
+  }
+  if (processedEvents > 0) invalidateMemo('leads:');
+  return { ok: true, processedEvents, leadsAffected, errors };
 }
 
 async function getMessengerConversations(token, id, cursor) {
@@ -8494,6 +8833,8 @@ const HANDLERS = {
   getFacebookPagesDirectory,
   verifySingleFacebookPage,
   runMessengerBackfill,
+  runMessengerBackfillStep,
+  getMessengerBackfillStatus,
   publishFacebookPost,
   deleteFacebookPost,
   archiveFacebookPostHistory,
@@ -8568,3 +8909,4 @@ module.exports = async function handler(req, res) {
 };
 module.exports.runIncrementalCopySync = runIncrementalCopySync;
 module.exports.autoCaptureMessengerContactsBatch = autoCaptureMessengerContactsBatch;
+module.exports.handleMessengerWebhookPayload_ = handleMessengerWebhookPayload_;

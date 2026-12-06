@@ -2769,6 +2769,14 @@
     if (!isItRole()) return;
     toggleGlobalFbSingleForm_(false);
     loadGlobalFbPages_(false);
+    google.script.run.withSuccessHandler(function (res) {
+      if (res && res.ok && res.state) {
+        renderGfbBackfillProgress_(res.state);
+        if (!res.state.done && !GFB_BACKFILL_ACTIVE_) {
+          stepItMessengerBackfill_(false);
+        }
+      }
+    }).getMessengerBackfillStatus(CURRENT_USER && CURRENT_USER.calendarToken);
   }
 
   function toggleGlobalFbSingleForm_(show, pageObj) {
@@ -2872,9 +2880,14 @@
       var safeId = escapeHtml(p.id).replace(/'/g, '&#39;');
       var safeName = escapeHtml(p.name).replace(/'/g, '&#39;');
       var reasonHtml = p.failureReason ? '<div style="font-size:11px;color:#64748b;margin-top:3px;max-width:220px;overflow-wrap:anywhere;">' + escapeHtml(p.failureReason) + '</div>' : '';
+      var captureMeta = (p.lastCaptureAt || p.conversationsScanned)
+        ? '<details style="margin-top:4px;font-size:11px;color:#475569;"><summary style="cursor:pointer;">Capture Stats</summary><div style="margin-top:3px;">Last: ' +
+          escapeHtml(p.lastCaptureAt ? formatItDateTime_(p.lastCaptureAt) : '—') + ' · Convos: ' + Number(p.conversationsScanned || 0) +
+          ' · New: ' + Number(p.leadsCreated || 0) + ' · Enriched: ' + Number(p.contactsEnriched || 0) + '</div></details>'
+        : '';
       return '<tr>' +
         '<td style="color:#64748b;font-weight:700;">' + (idx + 1) + '</td>' +
-        '<td><strong>' + escapeHtml(p.name) + '</strong></td>' +
+        '<td><strong>' + escapeHtml(p.name) + '</strong>' + captureMeta + '</td>' +
         '<td><code>' + escapeHtml(p.id) + '</code></td>' +
         '<td>' + gfbBadge_(p.tokenStatus || 'Unchecked', tokTone) + '</td>' +
         '<td>' + gfbBadge_(p.webhookStatus || 'Unchecked', whTone) + '</td>' +
@@ -2984,31 +2997,90 @@
     }).bulkImportFacebookPages(CURRENT_USER && CURRENT_USER.calendarToken, raw, ver);
   }
 
-  function runItMessengerBackfill() {
-    if (!isItRole()) return;
-    var btn = document.getElementById('gfb-backfill-btn');
-    var rep = document.getElementById('gfb-backfill-report');
-    var sum = document.getElementById('gfb-backfill-summary');
-    var body = document.getElementById('gfb-backfill-body');
-    if (btn) { btn.disabled = true; btn.textContent = 'Running Backfill…'; }
-    google.script.run.withSuccessHandler(function (res) {
-      if (btn) { btn.disabled = false; btn.textContent = 'Run Messenger Backfill'; }
-      if (!res || !res.ok) { showToast((res && res.error) || 'Messenger backfill failed.', true); return; }
+  var GFB_BACKFILL_ACTIVE_ = false;
+
+  function renderGfbBackfillProgress_(st) {
+    var card = document.getElementById('gfb-backfill-progress-card');
+    if (!card || !st) return;
+    card.hidden = false;
+    card.classList.remove('is-complete', 'is-error');
+    var totalElig = Math.max(1, Number(st.eligiblePages || 0));
+    var proc = Number(st.pagesProcessed || 0);
+    var pct = st.done ? 100 : Math.round((proc / totalElig) * 100);
+    if (st.done) card.classList.add('is-complete');
+
+    setText('gfb-bf-title', st.done ? '✓ Messenger Backfill Completed' : 'Running Messenger Backfill');
+    setText('gfb-bf-sub', st.done
+      ? ('Pages scanned: ' + proc + ' · Pages skipped: ' + Number(st.skippedPages || 0))
+      : ('Scanning Page ' + Math.min(totalElig, proc + 1) + ' of ' + totalElig + (st.currentPageName ? ' — ' + st.currentPageName : '')));
+    setText('gfb-bf-pct', pct + '%');
+    var fill = document.getElementById('gfb-bf-fill');
+    if (fill && fill.style) fill.style.width = pct + '%';
+
+    setText('gfb-bf-metrics',
+      'Conversations: ' + Number(st.conversationsScanned || 0).toLocaleString() +
+      ' | Messages scanned: ' + Number(st.messagesScanned || 0).toLocaleString() +
+      ' | New leads: ' + Number(st.leadsCreated || 0).toLocaleString() +
+      ' | Existing leads enriched: ' + Number(st.leadsUpdated || 0).toLocaleString() +
+      ' | Names captured: ' + Number(st.namesCaptured || 0).toLocaleString() +
+      ' | Emails found: ' + Number(st.emailsCaptured || 0).toLocaleString() +
+      ' | Phones found: ' + Number(st.phonesCaptured || 0).toLocaleString() +
+      ' | Duplicates prevented: ' + Number(st.duplicatesPrevented || 0).toLocaleString() +
+      ' | Errors: ' + Number(st.errors || 0).toLocaleString()
+    );
+
+    if (st.done) {
+      var rep = document.getElementById('gfb-backfill-report');
+      var sum = document.getElementById('gfb-backfill-summary');
+      var body = document.getElementById('gfb-backfill-body');
       if (rep) rep.hidden = false;
-      if (sum) sum.textContent = 'Messenger Backfill: ' + (res.pagesChecked || 0) + ' processed · ' +
-        (res.skippedPages || 0) + ' skipped · ' + (res.leadsCaptured || 0) + ' lead(s) captured';
-      if (body) {
-        body.innerHTML = (res.results || []).map(function (r, i) {
+      if (sum) sum.textContent = 'Messenger Backfill Completed · ' + proc + ' scanned · ' + Number(st.skippedPages || 0) +
+        ' skipped · ' + Number(st.leadsCreated || 0) + ' new · ' + Number(st.leadsUpdated || 0) + ' enriched';
+      if (body && Array.isArray(st.results)) {
+        body.innerHTML = st.results.map(function (r, i) {
           return '<tr><td>' + (i + 1) + '</td><td><strong>' + escapeHtml(r.name || r.id) + '</strong></td>' +
             '<td>' + escapeHtml(r.status || '') + '</td><td>' + Number(r.checked || 0) + '</td><td>' +
-            Number(r.captured || 0) + '</td><td>' + escapeHtml(r.reason || '—') + '</td></tr>';
+            Number((r.leadsCreated || 0) + (r.leadsUpdated || 0)) + '</td><td>' + escapeHtml(r.reason || '—') + '</td></tr>';
         }).join('');
       }
-      showToast('Backfill complete: ' + (res.leadsCaptured || 0) + ' lead(s) captured across ' + (res.pagesChecked || 0) + ' Page(s).');
-    }).withFailureHandler(function (err) {
-      if (btn) { btn.disabled = false; btn.textContent = 'Run Messenger Backfill'; }
-      onError(err);
-    }).runMessengerBackfill(CURRENT_USER && CURRENT_USER.calendarToken);
+    }
+  }
+
+  function stepItMessengerBackfill_(restart) {
+    if (GFB_BACKFILL_ACTIVE_) return;
+    GFB_BACKFILL_ACTIVE_ = true;
+    var btn = document.getElementById('gfb-backfill-btn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Running Backfill…'; }
+
+    function nextStep(isFirst) {
+      google.script.run.withSuccessHandler(function (res) {
+        if (!res || !res.ok || !res.state) {
+          GFB_BACKFILL_ACTIVE_ = false;
+          if (btn) { btn.disabled = false; btn.textContent = 'Run Messenger Backfill'; }
+          showToast((res && res.error) || 'Messenger backfill failed.', true);
+          return;
+        }
+        renderGfbBackfillProgress_(res.state);
+        if (!res.state.done) {
+          nextStep(false);
+          return;
+        }
+        GFB_BACKFILL_ACTIVE_ = false;
+        if (btn) { btn.disabled = false; btn.textContent = 'Run Messenger Backfill'; }
+        loadGlobalFbPages_(false);
+        showToast('Backfill complete: ' + Number(res.state.leadsCreated || 0) + ' new, ' + Number(res.state.leadsUpdated || 0) + ' enriched.');
+      }).withFailureHandler(function (err) {
+        GFB_BACKFILL_ACTIVE_ = false;
+        if (btn) { btn.disabled = false; btn.textContent = 'Run Messenger Backfill'; }
+        onError(err);
+      }).runMessengerBackfillStep(CURRENT_USER && CURRENT_USER.calendarToken, { restart: !!isFirst });
+    }
+    nextStep(!!restart);
+  }
+
+  function runItMessengerBackfill() {
+    if (!isItRole()) return;
+    stepItMessengerBackfill_(true);
   }
 
   function disconnectGlobalFbPage(pageId, pageName) {
