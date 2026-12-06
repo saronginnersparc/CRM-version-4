@@ -743,9 +743,15 @@
       : (mode === 'agent-leads' ? 'Assigned leads for selected agent' : 'Prospective buyers and inquiries');
 
     var adminWrap = document.getElementById('admin-leads-overview');
-    if (adminWrap) adminWrap.hidden = (mode !== 'overview');
+    if (adminWrap) {
+      adminWrap.hidden = (mode !== 'overview');
+      adminWrap.style.display = (mode === 'overview') ? '' : 'none';
+    }
     var agentBar = document.getElementById('admin-agent-view-bar');
-    if (agentBar) agentBar.hidden = (mode !== 'agent-leads');
+    if (agentBar) {
+      agentBar.hidden = (mode !== 'agent-leads');
+      agentBar.style.display = (mode === 'agent-leads') ? 'flex' : 'none';
+    }
 
     var showLeadTable = (mode !== 'overview');
     ['#page-leads > .search-bar', '#page-leads .leads-view-toolbar', '#leads-table-view', '#leads-board', '#leads-pagination'].forEach(function (sel) {
@@ -754,6 +760,19 @@
     });
     var unassBtn = document.getElementById('unassigned-toggle-btn');
     if (unassBtn) unassBtn.style.display = mode ? 'none' : '';
+  }
+
+  function clearAdminLeadsFilters_() {
+    var agentSel = document.getElementById('admin-leads-filter-agent');
+    var stageSel = document.getElementById('admin-leads-filter-stage');
+    var srcSel = document.getElementById('admin-leads-filter-source');
+    var sortSel = document.getElementById('admin-leads-sort');
+    if (agentSel) agentSel.value = '';
+    if (stageSel) stageSel.value = '';
+    if (srcSel) srcSel.value = '';
+    if (sortSel) sortSel.value = 'most-leads';
+    ADMIN_SELECTED_AGENT_ = null;
+    loadAdminLeadsOverview_();
   }
 
   function backToAdminLeadsOverview_() {
@@ -834,8 +853,6 @@
     if (selectedAgent) list = list.filter(function (a) { return a.agent === selectedAgent; });
     list.sort(function (a, b) {
       if (sortBy === 'fewest-leads') return a.total - b.total || a.agent.localeCompare(b.agent);
-      if (sortBy === 'most-closed') return b.closedSales - a.closedSales || b.total - a.total;
-      if (sortBy === 'name') return a.agent.localeCompare(b.agent);
       return b.total - a.total || a.agent.localeCompare(b.agent);
     });
 
@@ -843,8 +860,9 @@
     if (distBody) {
       distBody.innerHTML = list.length
         ? list.map(function (a) {
-            return '<tr>' +
-              '<td><button type="button" class="btn-link" style="background:none;border:none;padding:0;color:#1a2b6d;font-weight:700;cursor:pointer;text-decoration:underline;" onclick="openAdminAgentLeads_(\'' + escapeHtml(a.agent).replace(/'/g, "\\'") + '\')">' + escapeHtml(a.agent) + '</button></td>' +
+            var safeJs = escapeHtml(a.agent).replace(/'/g, "\\'");
+            return '<tr class="admin-dist-row" tabindex="0" role="button" aria-label="Inspect leads for ' + escapeHtml(a.agent) + '" onclick="openAdminAgentLeads_(\'' + safeJs + '\')" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();openAdminAgentLeads_(\'' + safeJs + '\');}">' +
+              '<td><span class="admin-dist-agent-name">' + escapeHtml(a.agent) + '</span></td>' +
               '<td>' + escapeHtml(a.agentStatus || (a.isUnassigned ? 'Unassigned' : '—')) + '</td>' +
               '<td>' + escapeHtml(a.team || '—') + '</td>' +
               '<td><strong>' + a.total + '</strong></td>' +
@@ -852,7 +870,7 @@
               '<td>' + a.activePipeline + '</td>' +
             '</tr>';
           }).join('')
-        : '<tr><td colspan="6" style="text-align:center;color:#64748b;padding:16px;">No matching agents or leads found.</td></tr>';
+        : '<tr><td colspan="6" style="text-align:center;color:#64748b;padding:20px;">No matching agents or leads found.</td></tr>';
     }
   }
 

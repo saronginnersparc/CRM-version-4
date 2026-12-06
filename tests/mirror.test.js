@@ -1233,5 +1233,13 @@ test('Calendar navigation is non-blocking and Admin Leads UI has no Date/Follow-
   const adminOv = leadsHtml.slice(leadsHtml.indexOf('id="admin-leads-overview"'), leadsHtml.indexOf('id="admin-agent-view-bar"'));
   assert.doesNotMatch(adminOv, /admin-leads-filter-date/);
   assert.doesNotMatch(adminOv, /admin-leads-filter-followup/);
+  assert.doesNotMatch(adminOv, /value="most-closed"|value="name"/);
+  assert.match(adminOv, /id="admin-leads-clear-filters"/);
+  assert.match(leadsHtml, /<div id="admin-agent-view-bar" class="admin-agent-view-bar" hidden>/);
   assert.match(leadsHtml, /backToAdminLeadsOverview_\(\)/);
+
+  const leadsJs = fs.readFileSync(path.join(__dirname, '../modules/leads/Leads.js.html'), 'utf8');
+  assert.match(leadsJs, /function clearAdminLeadsFilters_\(\)/);
+  assert.match(leadsJs, /class="admin-dist-row"/);
+  assert.doesNotMatch(leadsJs, /text-decoration:underline;.*openAdminAgentLeads_/);
 });
