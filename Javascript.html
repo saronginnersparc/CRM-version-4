@@ -366,7 +366,7 @@
     }
 
     var navAnalytics = document.getElementById('nav-analytics');
-    if (navAnalytics) navAnalytics.style.display = itRole ? 'flex' : 'none';
+    if (navAnalytics) navAnalytics.style.display = (itRole || adminRole) ? 'flex' : 'none';
 
     var navDatabaseStorage = document.getElementById('nav-database-storage');
     if (navDatabaseStorage) navDatabaseStorage.style.display = itRole ? 'flex' : 'none';

@@ -1820,7 +1820,7 @@ async function callAnalyticsBridge_(days) {
 
 async function getAnalyticsReport(adminEmail, days, forceRefresh) {
   try {
-    await requireActiveIt(adminEmail);
+    await requireActiveAdminOrIt(adminEmail);
     const d = [7, 28, 90].includes(Number(days)) ? Number(days) : 28;
     const cacheKey = `ga4:${d}`;
     if (forceRefresh === true) invalidateMemo(cacheKey);
@@ -1849,10 +1849,21 @@ async function getAnalyticsReport(adminEmail, days, forceRefresh) {
   }
 }
 
-// ---------- Agent Calendar Notes (stored in Facebook_Post_Log, 60s cached) ----------
-async function loadAllCalendarNotes_() {
-  return memoRead('calNotes:all', 60000, async () => {
-    const rows = await sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.desc').catch(() => []);
+// ---------- Agent Calendar Notes (stored in Facebook_Post_Log, DB-filtered & cached) ----------
+async function loadAllCalendarNotes_(opts = {}) {
+  const month = /^\d{4}-\d{2}$/.test(String(opts.month || '')) ? String(opts.month) : '';
+  const agentEmail = String(opts.agentEmail || '').trim().toLowerCase();
+  const cacheKey = `calNotes:${month || 'all'}:${agentEmail || 'all'}`;
+  return memoRead(cacheKey, 45000, async () => {
+    let query = 'select=submission,_sheet_row&submission=like.*%22__type%22%3A%22agent-calendar-note%22*';
+    if (month) {
+      query += `&submission=like.*${encodeURIComponent(`"date":"${month}-`)}*`;
+    }
+    if (agentEmail) {
+      query += `&submission=ilike.*${encodeURIComponent(`"${agentEmail}"`)}*`;
+    }
+    query += '&order=_sheet_row.desc';
+    const rows = await sbSelectAll('Facebook_Post_Log', query).catch(() => []);
     const list = [];
     rows.forEach(r => {
       const cfg = parsePostJsonCell(r.submission);
@@ -1871,108 +1882,127 @@ async function getAdminCalendarOverview(token, params = {}) {
 
     const manilaNow = new Date(Date.now() + 8 * 3600 * 1000);
     const today = manilaNow.toISOString().slice(0, 10);
+    const curYear = Number(today.slice(0, 4));
+    const curMonth = Number(today.slice(5, 7));
+    const lastDayOfMonth = new Date(Date.UTC(curYear, curMonth, 0)).toISOString().slice(0, 10);
     const defaultStart = today.slice(0, 7) + '-01';
-    const defaultEnd = new Date(manilaNow.getTime() + 30 * 86400000).toISOString().slice(0, 10);
+    const defaultEnd = lastDayOfMonth;
 
     const startDate = /^\d{4}-\d{2}-\d{2}$/.test(String(params.startDate || '')) ? String(params.startDate) : defaultStart;
     const endDate = /^\d{4}-\d{2}-\d{2}$/.test(String(params.endDate || '')) ? String(params.endDate) : defaultEnd;
     const filterEmail = String(params.agentEmail || '').trim().toLowerCase();
     const search = String(params.search || '').trim().toLowerCase();
 
-    const [allNotes, agentAccounts, rosterRes] = await Promise.all([
-      loadAllCalendarNotes_(),
-      getCachedAgentsAccounts().catch(() => []),
-      getCanonicalAgentRoster_(params.forceRefresh === true)
-    ]);
+    const cacheKey = `calOverview:${startDate}:${endDate}:${filterEmail || 'all'}`;
+    const baseData = await memoRead(cacheKey, 45000, async () => {
+      const sameMonth = startDate.slice(0, 7) === endDate.slice(0, 7) && today.slice(0, 7) === startDate.slice(0, 7);
+      const [allNotes, agentAccounts, rosterRes] = await Promise.all([
+        loadAllCalendarNotes_({ month: sameMonth ? startDate.slice(0, 7) : '', agentEmail: filterEmail }),
+        getCachedAgentsAccounts().catch(() => []),
+        getCanonicalAgentRoster_(params.forceRefresh === true)
+      ]);
 
-    const nameByEmail = new Map();
-    const activeAgentsMap = new Map();
-    (rosterRes.roster || []).forEach(ra => {
-      const em = String(ra.email || '').trim().toLowerCase();
-      const nm = String(ra.name || em).trim();
-      if (!em) return;
-      nameByEmail.set(em, nm);
-      activeAgentsMap.set(em, { email: em, name: nm, agentStatus: ra.agentStatus || '' });
-    });
-    (agentAccounts || []).forEach(a => {
-      const em = String(a.email || '').trim().toLowerCase();
-      const nm = String(a.name || em).trim();
-      if (!em) return;
-      if (!nameByEmail.has(em)) nameByEmail.set(em, nm);
-      if (!rosterRes.ok && String(a.status || 'active').trim().toLowerCase() === 'active' && !activeAgentsMap.has(em)) {
-        activeAgentsMap.set(em, { email: em, name: nm, agentStatus: '' });
+      const nameByEmail = new Map();
+      const activeAgentsMap = new Map();
+      (rosterRes.roster || []).forEach(ra => {
+        const em = String(ra.email || '').trim().toLowerCase();
+        const nm = String(ra.name || em).trim();
+        if (!em) return;
+        nameByEmail.set(em, nm);
+        activeAgentsMap.set(em, { email: em, name: nm, agentStatus: ra.agentStatus || '' });
+      });
+      (agentAccounts || []).forEach(a => {
+        const em = String(a.email || '').trim().toLowerCase();
+        const nm = String(a.name || em).trim();
+        if (!em) return;
+        if (!nameByEmail.has(em)) nameByEmail.set(em, nm);
+        if (!rosterRes.ok && String(a.status || 'active').trim().toLowerCase() === 'active' && !activeAgentsMap.has(em)) {
+          activeAgentsMap.set(em, { email: em, name: nm, agentStatus: '' });
+        }
+      });
+      const activeAgents = Array.from(activeAgentsMap.values());
+
+      const agentsWithToday = new Set();
+      let totalFollowUpsToday = 0;
+      let upcomingFollowUps = 0;
+      let overdueCount = 0;
+      const scopedNotes = [];
+
+      for (const n of allNotes) {
+        const email = String(n.email || '').trim().toLowerCase();
+        const date = String(n.date || '').trim();
+        const text = String(n.text || '').trim();
+        const doneAt = Number(n.doneAt) || 0;
+        if (!email || !date) continue;
+        if (filterEmail && email !== filterEmail) continue;
+
+        if (date === today) {
+          agentsWithToday.add(email);
+          totalFollowUpsToday++;
+        } else if (date > today && date <= endDate) {
+          upcomingFollowUps++;
+        } else if (date < today && date >= startDate && !doneAt) {
+          overdueCount++;
+        }
+
+        if (date < startDate || date > endDate) continue;
+        const agentName = nameByEmail.get(email) || email;
+        scopedNotes.push({
+          id: String(n.id),
+          email,
+          agentName,
+          date,
+          time: String(n.time || ''),
+          text,
+          doneAt,
+          status: doneAt ? 'Done' : (date < today ? 'Overdue' : 'Scheduled')
+        });
       }
-    });
-    const activeAgents = Array.from(activeAgentsMap.values());
 
-    const agentsWithToday = new Set();
-    let totalFollowUpsToday = 0;
-    let upcomingFollowUps = 0;
-    let overdueCount = 0;
+      const agentsWithNotesToday = activeAgents.filter(a => agentsWithToday.has(a.email)).length;
+      const agentsWithoutNotesToday = Math.max(0, activeAgents.length - agentsWithNotesToday);
 
-    const byAgent = new Map();
-    const chronological = [];
-
-    for (const n of allNotes) {
-      const email = String(n.email || '').trim().toLowerCase();
-      const date = String(n.date || '').trim();
-      const text = String(n.text || '').trim();
-      const doneAt = Number(n.doneAt) || 0;
-      if (!email || !date) continue;
-
-      if (date === today) {
-        agentsWithToday.add(email);
-        totalFollowUpsToday++;
-      } else if (date > today && date <= endDate) {
-        upcomingFollowUps++;
-      } else if (date < today && date >= startDate && !doneAt) {
-        overdueCount++;
-      }
-
-      if (date < startDate || date > endDate) continue;
-      if (filterEmail && email !== filterEmail) continue;
-      if (search && !text.toLowerCase().includes(search) && !(nameByEmail.get(email) || email).toLowerCase().includes(search)) continue;
-
-      const agentName = nameByEmail.get(email) || email;
-      const item = {
-        id: String(n.id),
-        email,
-        agentName,
-        date,
-        time: String(n.time || ''),
-        text,
-        doneAt,
-        status: doneAt ? 'Done' : (date < today ? 'Overdue' : 'Scheduled')
+      return {
+        today,
+        startDate,
+        endDate,
+        summary: {
+          agentsWithNotesToday,
+          agentsWithoutNotesToday,
+          totalFollowUpsToday,
+          upcomingFollowUps,
+          overdueCount
+        },
+        agentOptions: activeAgents.sort((a, b) => a.name.localeCompare(b.name)),
+        scopedNotes
       };
-      chronological.push(item);
+    });
 
-      if (!byAgent.has(email)) byAgent.set(email, { email, agentName, total: 0, byDate: {} });
-      const rec = byAgent.get(email);
+    const filtered = search
+      ? baseData.scopedNotes.filter(item =>
+          item.text.toLowerCase().includes(search) || item.agentName.toLowerCase().includes(search) || item.email.includes(search)
+        )
+      : baseData.scopedNotes.slice();
+
+    filtered.sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time) || a.agentName.localeCompare(b.agentName));
+    const byAgent = new Map();
+    for (const item of filtered) {
+      if (!byAgent.has(item.email)) byAgent.set(item.email, { email: item.email, agentName: item.agentName, total: 0, byDate: {} });
+      const rec = byAgent.get(item.email);
       rec.total++;
-      if (!rec.byDate[date]) rec.byDate[date] = [];
-      rec.byDate[date].push(item);
+      if (!rec.byDate[item.date]) rec.byDate[item.date] = [];
+      rec.byDate[item.date].push(item);
     }
-
-    chronological.sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time) || a.agentName.localeCompare(b.agentName));
-    const agents = Array.from(byAgent.values()).sort((a, b) => b.total - a.total || a.agentName.localeCompare(b.agentName));
-    const agentsWithNotesToday = activeAgents.filter(a => agentsWithToday.has(a.email)).length;
-    const agentsWithoutNotesToday = Math.max(0, activeAgents.length - agentsWithNotesToday);
 
     return {
       ok: true,
-      today,
-      startDate,
-      endDate,
-      summary: {
-        agentsWithNotesToday,
-        agentsWithoutNotesToday,
-        totalFollowUpsToday,
-        upcomingFollowUps,
-        overdueCount
-      },
-      agentOptions: activeAgents.sort((a, b) => a.name.localeCompare(b.name)),
-      agents,
-      chronological
+      today: baseData.today,
+      startDate: baseData.startDate,
+      endDate: baseData.endDate,
+      summary: baseData.summary,
+      agentOptions: baseData.agentOptions,
+      agents: Array.from(byAgent.values()).sort((a, b) => b.total - a.total || a.agentName.localeCompare(b.agentName)),
+      chronological: filtered
     };
   } catch (e) {
     return { ok: false, error: String((e && e.message) || e) };
@@ -2038,6 +2068,7 @@ async function saveAgentCalendarNote(token, date, note, noteId, remove, time) {
           method: 'DELETE'
         });
         invalidateMemo('calNotes:');
+        invalidateMemo('calOverview:');
       }
       return { ok: true, removed: true };
     }
@@ -4404,6 +4435,16 @@ async function requireActiveIt(email) {
     String(a.role || '').trim().toUpperCase() === 'IT'
   );
   if (!ok) throw new Error('IT access required.');
+}
+
+async function requireActiveAdminOrIt(email) {
+  const emailLower = String(email || '').trim().toLowerCase();
+  const admins = await getCachedAdminAccounts();
+  const ok = admins.some(a =>
+    String(a.email || '').trim().toLowerCase() === emailLower &&
+    String(a.status || 'active').trim().toLowerCase() === 'active'
+  );
+  if (!ok) throw new Error('Admin or IT access required.');
 }
 
 function dbResolveCutoffDate(retentionMode, customValue) {

@@ -1174,10 +1174,10 @@ test('Role separation: Admin Leads Overview, Admin Calendar Overview, and IT-onl
       rpc({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
     });
 
-    // Admin cannot call IT-only endpoints
-    const adminGa = await invoke('getAnalyticsReport', 'admin@test.local', 7, false);
-    assert.equal(adminGa.ok, false);
-    assert.match(adminGa.error, /IT access required/);
+    // Agent cannot call Google Analytics, while Admin/IT can; Admin still cannot call IT-only sync/storage
+    const agentGa = await invoke('getAnalyticsReport', 'bea@test.local', 7, false);
+    assert.equal(agentGa.ok, false);
+    assert.match(agentGa.error, /Admin or IT access required/);
     const adminSync = await invoke('runItManualSync', adminTok);
     assert.equal(adminSync.ok, false);
 
@@ -1532,6 +1532,87 @@ test('Admin 10-row server-side pagination, sidebar cleanup, and Leads Overview U
     assert.equal(asP2.data.length, 4);
     assert.ok(queries.some(q => q.startsWith('Aftersales_Tracker?select=id,leadId,buyerName')));
     assert.equal(queries.some(q => q.startsWith('Aftersales_Tracker?select=*')), false);
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});
+
+test('Calendar KPI tiles, DB-bounded Calendar query, and Google Analytics Admin restoration', async () => {
+  const calHtml = fs.readFileSync(path.join(__dirname, '../modules/calendar/AgentCalendar.html'), 'utf8');
+  assert.equal((calHtml.match(/class="acal-kpi-card/g) || []).length, 5);
+  assert.match(calHtml, /Agents With Notes Today/);
+  assert.match(calHtml, /Agents With No Notes Today/);
+  assert.match(calHtml, /Follow-ups Today/);
+  assert.match(calHtml, /Upcoming Follow-ups/);
+  assert.match(calHtml, /Overdue/);
+  assert.match(calHtml, /onAdminCalSearchInput_\(\)/);
+  assert.match(calHtml, /addBtn\.hidden = !!enabled/);
+
+  const js = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
+  assert.match(js, /navAnalytics\.style\.display = \(itRole \|\| adminRole\) \? 'flex' : 'none'/);
+  assert.match(js, /navItMonitor\.style\.display = itRole \? 'flex' : 'none'/);
+  assert.match(js, /navDatabaseStorage\.style\.display = itRole \? 'flex' : 'none'/);
+  assert.match(js, /navTechReports\.style\.display = itRole \? 'flex' : 'none'/);
+
+  const indexHtml = fs.readFileSync(path.join(__dirname, '../Index.html'), 'utf8');
+  assert.equal((indexHtml.match(/id="nav-analytics"/g) || []).length, 1);
+  assert.ok(indexHtml.indexOf('data-page="reports"') < indexHtml.indexOf('id="nav-analytics"'));
+  assert.ok(indexHtml.indexOf('id="nav-analytics"') < indexHtml.indexOf('id="nav-agents"'));
+
+  const oldEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    BACKUP_MIRROR_DISABLED: process.env.BACKUP_MIRROR_DISABLED,
+    ANALYTICS_BRIDGE_WEBAPP_URL: process.env.ANALYTICS_BRIDGE_WEBAPP_URL,
+    ANALYTICS_BRIDGE_SECRET: process.env.ANALYTICS_BRIDGE_SECRET
+  };
+  process.env.SUPABASE_URL = 'https://example.supabase.co';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb_secret_test_key';
+  process.env.BACKUP_MIRROR_DISABLED = '1';
+  process.env.ANALYTICS_BRIDGE_WEBAPP_URL = 'https://script.google.com/macros/s/ga-test/exec';
+  process.env.ANALYTICS_BRIDGE_SECRET = 'sec';
+
+  const calQueries = [];
+  const prevFetch = global.fetch;
+  global.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('script.google.com/macros/s/ga-test/exec')) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, data: { rows: [] } }), text: async () => JSON.stringify({ ok: true, data: { rows: [] } }) };
+    }
+    if (u.includes('docs.google.com/spreadsheets/d/1iW7QBTdePbT05Id-Dk7scd5vDKe0pO29x7702E7Vtjk')) {
+      return { ok: true, status: 200, text: async () => 'google.visualization.Query.setResponse({"status":"ok","table":{"cols":[{"label":"Email Address"},{"label":"Full Name"},{"label":"Agent Status"}],"rows":[]}});' };
+    }
+    const rel = u.split('/rest/v1/')[1] || u;
+    if (rel.startsWith('Facebook_Post_Log')) calQueries.push(rel);
+    if (rel.startsWith('Admin_Accounts')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify([{ email: 'admin@test.com', name: 'Admin', role: 'Admin', status: 'active' }]), headers: new Map([['content-range', '0-1/1']]) };
+    }
+    return { ok: true, status: 200, text: async () => '[]', headers: new Map([['content-range', '0-0/0']]) };
+  };
+
+  const rpcPath = require.resolve('../api/rpc.js');
+  const prevRpc = require.cache[rpcPath];
+  delete require.cache[rpcPath];
+  try {
+    const rpc = require('../api/rpc.js');
+    const mkToken = (role, email) => {
+      const p = Buffer.from(JSON.stringify({ role, email, exp: Date.now() + 60000 })).toString('base64url');
+      return p + '.' + crypto.createHmac('sha256', process.env.SUPABASE_SERVICE_ROLE_KEY).update(p).digest('base64url');
+    };
+    const adminTok = mkToken('admin', 'admin@test.com');
+    const invoke = (method, ...args) => new Promise(resolve => {
+      rpc({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+
+    const cal = await invoke('getAdminCalendarOverview', adminTok, {});
+    assert.equal(cal.ok, true);
+    assert.ok(calQueries.some(q => q.includes('submission=like.*%22__type%22%3A%22agent-calendar-note%22*')));
+    assert.ok(calQueries.some(q => q.includes('%22date%22%3A%22')));
+
+    const gaAdmin = await invoke('getAnalyticsReport', 'admin@test.com', 7, false);
+    assert.equal(gaAdmin.ok, true);
   } finally {
     global.fetch = prevFetch;
     for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
