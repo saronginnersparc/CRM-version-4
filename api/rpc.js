@@ -2074,6 +2074,7 @@ async function getAgentCalendarNotes(token, month) {
       const participantNames = Array.isArray(n.participantNames) ? n.participantNames : [];
       notes[date].push({
         id: String(n.id),
+        title: String(n.title || ''),
         text: String(n.text || ''),
         time: String(n.time || ''),
         createdAt: Number(n.createdAt) || 0,
@@ -2108,7 +2109,7 @@ async function getAgentCalendarActivities(token, month) {
   }
 }
 
-async function saveAgentCalendarNote(token, date, note, noteId, remove, time, participantsOpt) {
+async function saveAgentCalendarNote(token, date, note, noteId, remove, time, participantsOpt, titleOpt) {
   try {
     const session = verifySession(token);
     const email = String(session.email || '').trim().toLowerCase();
@@ -2131,8 +2132,9 @@ async function saveAgentCalendarNote(token, date, note, noteId, remove, time, pa
       return { ok: true, removed: true };
     }
 
+    const title = String(titleOpt || '').trim();
     const text = String(note || '').trim();
-    if (!text) throw new Error('Note text is required.');
+    if (!text && !title) throw new Error('Write a title or note before saving.');
     const now = Date.now();
     const id = existing ? String(existing.id) : ('CAL-' + now + '-' + Math.floor(Math.random() * 1000));
 
@@ -2174,7 +2176,8 @@ async function saveAgentCalendarNote(token, date, note, noteId, remove, time, pa
       participantNames,
       isShared: participantEmails.length > 0,
       date: d,
-      text,
+      title,
+      text: text || title,
       time: String(time || '').trim(),
       createdAt: existing ? (Number(existing.createdAt) || now) : now,
       updatedAt: now,
@@ -2198,6 +2201,7 @@ async function saveAgentCalendarNote(token, date, note, noteId, remove, time, pa
       ok: true,
       note: {
         id: payload.id,
+        title: payload.title,
         text: payload.text,
         time: payload.time,
         createdAt: payload.createdAt,

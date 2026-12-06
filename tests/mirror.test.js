@@ -1226,7 +1226,7 @@ test('Calendar navigation is non-blocking and Admin Leads UI has no Date/Follow-
   assert.doesNotMatch(navBlock, /if\s*\(\s*CALENDAR\.busy\s*\|\|/);
 
   const calHtml = fs.readFileSync(path.join(__dirname, '../modules/calendar/AgentCalendar.html'), 'utf8');
-  assert.match(calHtml, /beginLoad\('adminCalendar'\)/);
+  assert.match(calHtml, /beginLoad\('calendar'\)/);
   assert.match(calHtml, /if\s*\(isStale\(ticket\)\)\s*return;/);
 
   const leadsHtml = fs.readFileSync(path.join(__dirname, '../modules/leads/Leads.html'), 'utf8');
@@ -1539,17 +1539,22 @@ test('Admin 10-row server-side pagination, sidebar cleanup, and Leads Overview U
   }
 });
 
-test('Calendar KPI tiles, DB-bounded Calendar query, and Google Analytics Admin restoration', async () => {
+test('Unified Calendar UI, calendarEscape defined, no Admin Overview/KPIs, and Google Analytics Admin restoration', async () => {
+  const vm = require('node:vm');
   const calHtml = fs.readFileSync(path.join(__dirname, '../modules/calendar/AgentCalendar.html'), 'utf8');
-  assert.equal((calHtml.match(/class="acal-kpi-card/g) || []).length, 5);
-  assert.match(calHtml, /Agents With Notes Today/);
-  assert.match(calHtml, /Agents With No Notes Today/);
-  assert.match(calHtml, /Follow-ups Today/);
-  assert.match(calHtml, /Upcoming Follow-ups/);
-  assert.match(calHtml, /Overdue/);
-  assert.match(calHtml, /onAdminCalSearchInput_\(\)/);
+  assert.doesNotMatch(calHtml, /id="admin-calendar-overview"/);
+  assert.doesNotMatch(calHtml, /acal-kpi-card/);
+  assert.doesNotMatch(calHtml, /Loading team calendar notes/);
+  assert.doesNotMatch(calHtml, /getAdminCalendarOverview/);
+  assert.match(calHtml, /function calendarEscape\(/);
+  assert.match(calHtml, /id="calendar-note-title"/);
   assert.match(calHtml, /\+ Add Task \/ Reminder/);
   assert.match(calHtml, /id="calendar-assign-wrap"/);
+
+  // Verify every <script> block in AgentCalendar.html parses cleanly without syntax errors
+  const scriptMatch = calHtml.match(/<script>([\s\S]*)<\/script>/);
+  assert.ok(scriptMatch, 'AgentCalendar.html must contain a <script> block');
+  new vm.Script(scriptMatch[1]);
 
   const js = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
   assert.match(js, /navAnalytics\.style\.display = \(itRole \|\| adminRole\) \? 'flex' : 'none'/);
@@ -1710,13 +1715,14 @@ test('Live Agent Activity 10-row pagination, GA4 Admin+IT frontend auth, and Cal
     assert.equal(optsRes.ok, true);
     assert.ok(optsRes.participants.some(p => p.email === 'bea@test.com'));
 
-    // Admin creates shared reminder for Bea & Rayla
-    const saveRes = await invoke('saveAgentCalendarNote', adminTok, '2026-12-10', 'Site Visit – Savia Parkway', '', false, '10:00', [
+    // Admin creates shared reminder with title for Bea & Rayla
+    const saveRes = await invoke('saveAgentCalendarNote', adminTok, '2026-12-10', 'Meet client at Savia Parkway', '', false, '10:00', [
       { email: 'bea@test.com', name: 'Bea Sarong' },
       { email: 'rayla@test.com', name: 'Rayla Bautista' }
-    ]);
+    ], 'Site Visit');
     assert.equal(saveRes.ok, true);
     assert.equal(saveRes.note.isShared, true);
+    assert.equal(saveRes.note.title, 'Site Visit');
 
     // Admin sees it
     const adminNotes = await invoke('getAgentCalendarNotes', adminTok, '2026-12');

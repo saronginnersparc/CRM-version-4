@@ -349,7 +349,7 @@
     var navAsLabel = document.querySelector('.nav-item[data-page="aftersales"]');
     if (navAsLabel && navAsLabel.lastChild) navAsLabel.lastChild.textContent = adminRole ? '\n    Aftersales Overview\n  ' : '\n    Aftersales\n  ';
     var navCalLabel = document.querySelector('.nav-item[data-page="calendar"]');
-    if (navCalLabel && navCalLabel.lastChild) navCalLabel.lastChild.textContent = adminRole ? '\n    Calendar Overview\n  ' : '\n    Calendar\n  ';
+    if (navCalLabel && navCalLabel.lastChild) navCalLabel.lastChild.textContent = '\n    Calendar\n  ';
 
     var navAdmin = document.getElementById('nav-admin');
     if (navAdmin) navAdmin.style.display = adminRole ? 'flex' : 'none';

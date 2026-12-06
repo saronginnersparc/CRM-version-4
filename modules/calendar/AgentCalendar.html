@@ -713,105 +713,14 @@
   .calendar-time-field{flex-wrap:wrap}
 }
 
-  .acal-kpi-grid {
-    display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 12px;
-    margin-bottom: 16px;
-  }
-  @media (max-width: 1180px) {
-    .acal-kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  }
-  @media (max-width: 680px) {
-    .acal-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  }
-  .acal-kpi-card {
-    background: #ffffff;
-    border: 1px solid #e2e8f0;
-    border-radius: 12px;
-    padding: 14px 16px;
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .acal-kpi-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-  .acal-kpi-label {
-    font-size: 12px;
-    font-weight: 700;
-    color: #334155;
-    line-height: 1.25;
-  }
-  .acal-kpi-icon {
-    font-size: 16px;
-    line-height: 1;
-    flex-shrink: 0;
-  }
-  .acal-kpi-value {
-    font-size: 26px;
-    font-weight: 800;
-    color: #0f172a;
-    line-height: 1.1;
-  }
-  .acal-kpi-card.is-warn .acal-kpi-value { color: #b91c1c; }
-  .acal-kpi-help {
-    font-size: 11px;
-    color: #64748b;
-    line-height: 1.3;
-  }
 </style>
 <div class="page" id="page-calendar">
   <div id="calendar-toast" class="calendar-toast" role="status" aria-live="polite" hidden></div>
-  <div class="page-header"><div><h1 id="calendar-page-title">Calendar</h1><p id="calendar-page-subtitle">Your daily notes, follow-ups, and appointments</p></div>
+  <div class="page-header"><div><h1 id="calendar-page-title">Calendar</h1><p id="calendar-page-subtitle">Manage your schedule, reminders, and tasks</p></div>
     <div class="calendar-header-buttons" id="calendar-agent-header-btns">
       <button type="button" class="btn" id="calendar-browse-toggle" aria-expanded="false" aria-controls="calendar-tl" onclick="calendarToggleSidePanel()"><span aria-hidden="true">🗓</span> Browse months</button>
       <button class="btn btn-gold" id="calendar-header-add" onclick="calendarNewNote()" disabled>+ Add Note</button>
     </div>
-  </div>
-  <div id="admin-calendar-overview" hidden style="margin-bottom:20px;">
-    <div class="acal-kpi-grid">
-      <div class="acal-kpi-card">
-        <div class="acal-kpi-top"><span class="acal-kpi-label">Agents With Notes Today</span><span class="acal-kpi-icon" aria-hidden="true">📝</span></div>
-        <div class="acal-kpi-value" id="acal-with-today">0</div>
-        <div class="acal-kpi-help">Agents who logged calendar activity today</div>
-      </div>
-      <div class="acal-kpi-card">
-        <div class="acal-kpi-top"><span class="acal-kpi-label">Agents With No Notes Today</span><span class="acal-kpi-icon" aria-hidden="true">⏳</span></div>
-        <div class="acal-kpi-value" id="acal-without-today">0</div>
-        <div class="acal-kpi-help">Agents with no recorded notes today</div>
-      </div>
-      <div class="acal-kpi-card">
-        <div class="acal-kpi-top"><span class="acal-kpi-label">Follow-ups Today</span><span class="acal-kpi-icon" aria-hidden="true">📅</span></div>
-        <div class="acal-kpi-value" id="acal-today-total">0</div>
-        <div class="acal-kpi-help">Scheduled for today</div>
-      </div>
-      <div class="acal-kpi-card">
-        <div class="acal-kpi-top"><span class="acal-kpi-label">Upcoming Follow-ups</span><span class="acal-kpi-icon" aria-hidden="true">🗓</span></div>
-        <div class="acal-kpi-value" id="acal-upcoming">0</div>
-        <div class="acal-kpi-help">Future scheduled follow-ups</div>
-      </div>
-      <div class="acal-kpi-card is-warn">
-        <div class="acal-kpi-top"><span class="acal-kpi-label">Overdue</span><span class="acal-kpi-icon" aria-hidden="true">⚠️</span></div>
-        <div class="acal-kpi-value" id="acal-overdue">0</div>
-        <div class="acal-kpi-help">Past due and not completed</div>
-      </div>
-    </div>
-    <div class="search-bar" style="margin-bottom:14px;">
-      <select id="acal-filter-agent" onchange="loadAdminCalendarOverview_()"><option value="">All Agents</option></select>
-      <input type="date" id="acal-start-date" onchange="loadAdminCalendarOverview_()" title="From date">
-      <input type="date" id="acal-end-date" onchange="loadAdminCalendarOverview_()" title="To date">
-      <input type="text" id="acal-search" placeholder="Search notes or agent..." oninput="onAdminCalSearchInput_()">
-      <select id="acal-view-mode" onchange="renderAdminCalendarOverview_()">
-        <option value="per-agent" selected>Per Agent</option>
-        <option value="chronological">Chronological</option>
-      </select>
-    </div>
-    <div id="admin-calendar-body"></div>
   </div>
   <div class="calendar-layout">
     <section class="calendar-card" id="calendar-swipe-area" aria-label="Monthly calendar">
@@ -865,7 +774,8 @@
       <div class="calendar-list-header"><span id="calendar-day-count">Notes</span><button class="calendar-new" id="calendar-new" aria-controls="calendar-compose" aria-expanded="false" onclick="calendarNewNote()" disabled>+ Add note</button></div>
       <div class="calendar-note-list" id="calendar-note-list"></div>
       <div class="calendar-compose" id="calendar-compose" hidden>
-      <label class="calendar-note-label" id="calendar-compose-label" for="calendar-note">New note</label>
+      <label class="calendar-note-label" id="calendar-compose-label" for="calendar-note-title">New note</label>
+      <input type="text" id="calendar-note-title" maxlength="160" placeholder="Title (optional, e.g. Site Visit – Savia Parkway)" disabled style="width:100%;padding:9px 11px;border:1px solid #d5d7e8;border-radius:8px;font:inherit;font-size:13px;margin-bottom:8px;box-sizing:border-box;">
       <textarea class="calendar-note-input" id="calendar-note" maxlength="5000" placeholder="Write a follow-up, appointment, or reminder…" disabled></textarea>
       <div class="calendar-time-field"><span>Reminder <small>(optional)</small></span><div class="calendar-reminder-inputs"><input type="date" id="calendar-note-date" aria-label="Reminder date" disabled><input type="time" id="calendar-note-time" aria-label="Reminder time" disabled></div></div>
       <div id="calendar-assign-wrap" hidden style="margin-top:12px;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;background:#f8fafc;">
@@ -940,7 +850,10 @@ function calendarSetBusy(busy) {
   'calendar-month-select', 'calendar-year-select'].forEach(function(id) {
     document.getElementById(id).disabled = busy;
   });
-    ['calendar-note','calendar-note-time','calendar-save','calendar-new','calendar-header-add','calendar-clear','calendar-cancel'].forEach(function(id) { document.getElementById(id).disabled = busy || !CALENDAR.ready; });
+    ['calendar-note-title','calendar-note','calendar-note-time','calendar-save','calendar-new','calendar-header-add','calendar-clear','calendar-cancel'].forEach(function(id) {
+      var el = document.getElementById(id);
+      if (el) el.disabled = busy || !CALENDAR.ready;
+    });
   document.getElementById('calendar-note-date').disabled = busy || !CALENDAR.ready || !!CALENDAR.editing;
   document.getElementById('calendar-delete').disabled = busy || !CALENDAR.ready || !CALENDAR.editing;
   document.querySelectorAll('.calendar-empty-add').forEach(function(el){el.disabled=busy||!CALENDAR.ready;});
@@ -970,10 +883,17 @@ function calendarOpenPendingDay() {
   calendarOpenEditor();
 }
 
-var ADMIN_CAL_DATA_ = null;
-var ADMIN_CAL_SEARCH_TIMER_ = 0;
 var CAL_PARTICIPANTS_CACHE_ = null;
 var CAL_SELECTED_PARTICIPANTS_ = [];
+
+function calendarEscape(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 function isCalendarAdmin_() {
   return !!(typeof CURRENT_USER !== 'undefined' && CURRENT_USER && String(CURRENT_USER.role || '').toLowerCase() === 'admin');
@@ -1035,21 +955,11 @@ function toggleCalendarParticipant_(cb) {
   updateCalendarAssignCount_();
 }
 
-function onAdminCalSearchInput_() {
-  clearTimeout(ADMIN_CAL_SEARCH_TIMER_);
-  ADMIN_CAL_SEARCH_TIMER_ = setTimeout(function () {
-    if (ADMIN_CAL_DATA_) renderAdminCalendarOverview_();
-    else loadAdminCalendarOverview_();
-  }, 300);
-}
-
 function setAdminCalendarMode_(enabled) {
   var title = document.getElementById('calendar-page-title');
   var sub = document.getElementById('calendar-page-subtitle');
-  if (title) title.textContent = enabled ? 'Calendar' : 'Calendar';
-  if (sub) sub.textContent = enabled
-    ? 'Manage your schedule, assign shared reminders, and track team follow-ups'
-    : 'Your daily notes, follow-ups, and appointments';
+  if (title) title.textContent = 'Calendar';
+  if (sub) sub.textContent = 'Manage your schedule, reminders, and tasks';
   var agentBtns = document.getElementById('calendar-agent-header-btns');
   if (agentBtns) {
     agentBtns.hidden = false;
@@ -1063,113 +973,14 @@ function setAdminCalendarMode_(enabled) {
   }
   var layout = document.querySelector('#page-calendar .calendar-layout');
   if (layout) layout.style.display = '';
-  var adminWrap = document.getElementById('admin-calendar-overview');
-  if (adminWrap) adminWrap.hidden = !enabled;
   var assignWrap = document.getElementById('calendar-assign-wrap');
   if (assignWrap) assignWrap.hidden = !enabled;
-}
-
-function loadAdminCalendarOverview_() {
-  var ticket = beginLoad('adminCalendar');
-  setAdminCalendarMode_(true);
-  ['acal-with-today', 'acal-without-today', 'acal-today-total', 'acal-upcoming', 'acal-overdue'].forEach(function (id) {
-    var el = document.getElementById(id);
-    if (el) el.textContent = '…';
-  });
-  var body = document.getElementById('admin-calendar-body');
-  if (body) body.innerHTML = '<div class="empty-state">Loading team calendar notes…</div>';
-  var params = {
-    agentEmail: (document.getElementById('acal-filter-agent') || {}).value || '',
-    startDate: (document.getElementById('acal-start-date') || {}).value || '',
-    endDate: (document.getElementById('acal-end-date') || {}).value || ''
-  };
-  google.script.run.withSuccessHandler(function (res) {
-    if (isStale(ticket)) return;
-    if (!res || !res.ok) {
-      if (body) body.innerHTML = '<div class="empty-state" style="color:var(--danger);">' + calendarEscape((res && res.error) || 'Unable to load admin calendar.') + '</div>';
-      return;
-    }
-    ADMIN_CAL_DATA_ = res;
-    var sEl = document.getElementById('acal-start-date');
-    var eEl = document.getElementById('acal-end-date');
-    if (sEl && !sEl.value) sEl.value = res.startDate || '';
-    if (eEl && !eEl.value) eEl.value = res.endDate || '';
-    var aSel = document.getElementById('acal-filter-agent');
-    if (aSel && res.agentOptions) {
-      var cur = aSel.value;
-      aSel.innerHTML = '<option value="">All Agents</option>' + res.agentOptions.map(function (a) {
-        return '<option value="' + calendarEscape(a.email) + '">' + calendarEscape(a.name) + '</option>';
-      }).join('');
-      aSel.value = cur;
-    }
-    renderAdminCalendarOverview_();
-  }).withFailureHandler(function (err) {
-    if (isStale(ticket)) return;
-    if (body) body.innerHTML = '<div class="empty-state" style="color:var(--danger);">' + calendarEscape((err && err.message) || 'Unable to load admin calendar.') + '</div>';
-  }).getAdminCalendarOverview(CURRENT_USER.calendarToken, params);
-}
-
-function renderAdminCalendarOverview_() {
-  var res = ADMIN_CAL_DATA_;
-  if (!res) return;
-  var sum = res.summary || {};
-  document.getElementById('acal-with-today').textContent = sum.agentsWithNotesToday || 0;
-  document.getElementById('acal-without-today').textContent = sum.agentsWithoutNotesToday || 0;
-  document.getElementById('acal-today-total').textContent = sum.totalFollowUpsToday || 0;
-  document.getElementById('acal-upcoming').textContent = sum.upcomingFollowUps || 0;
-  document.getElementById('acal-overdue').textContent = sum.overdueCount || 0;
-
-  var q = String((document.getElementById('acal-search') || {}).value || '').trim().toLowerCase();
-  var mode = (document.getElementById('acal-view-mode') || {}).value || 'per-agent';
-  var body = document.getElementById('admin-calendar-body');
-  if (!body) return;
-
-  var rows = (res.chronological || []).filter(function (r) {
-    return !q || r.text.toLowerCase().indexOf(q) > -1 || r.agentName.toLowerCase().indexOf(q) > -1 || String(r.email || '').toLowerCase().indexOf(q) > -1;
-  });
-
-  if (mode === 'chronological') {
-    body.innerHTML = rows.length
-      ? '<div class="card"><div class="table-wrap"><table><thead><tr><th>Date</th><th>Time</th><th>Agent</th><th>Note</th><th>Status</th></tr></thead><tbody>' +
-        rows.map(function (r) {
-          return '<tr><td>' + calendarEscape(r.date) + '</td><td>' + calendarEscape(r.time || '—') + '</td><td><strong>' + calendarEscape(r.agentName) + '</strong></td><td>' + calendarEscape(r.text) + '</td><td>' + calendarEscape(r.status) + '</td></tr>';
-        }).join('') + '</tbody></table></div></div>'
-      : '<div class="empty-state">No calendar notes match the selected filters.</div>';
-    return;
-  }
-
-  var byAgent = {};
-  rows.forEach(function (r) {
-    if (!byAgent[r.email]) byAgent[r.email] = { email: r.email, agentName: r.agentName, total: 0, byDate: {} };
-    byAgent[r.email].total++;
-    if (!byAgent[r.email].byDate[r.date]) byAgent[r.email].byDate[r.date] = [];
-    byAgent[r.email].byDate[r.date].push(r);
-  });
-  var agents = Object.keys(byAgent).map(function (k) { return byAgent[k]; }).sort(function (a, b) {
-    return b.total - a.total || a.agentName.localeCompare(b.agentName);
-  });
-  body.innerHTML = agents.length
-    ? agents.map(function (ag) {
-        var dates = Object.keys(ag.byDate || {}).sort();
-        var dateHtml = dates.map(function (d) {
-          var notesHtml = (ag.byDate[d] || []).map(function (n) {
-            return '<li style="margin:4px 0;">' + (n.time ? '<strong>' + calendarEscape(n.time) + '</strong> · ' : '') +
-              calendarEscape(n.text) + ' <small style="color:#64748b;">(' + calendarEscape(n.status) + ')</small></li>';
-          }).join('');
-          return '<div style="margin-top:8px;"><strong style="font-size:13px;color:#334155;">' + calendarEscape(d) + '</strong><ul style="margin:4px 0 0 18px;padding:0;">' + notesHtml + '</ul></div>';
-        }).join('');
-        return '<details class="card" open style="padding:14px 16px;margin-bottom:10px;"><summary style="cursor:pointer;font-weight:700;">' +
-          calendarEscape(ag.agentName) + ' <span style="font-weight:400;color:#64748b;">(' + ag.total + ' notes)</span></summary>' +
-          '<div style="margin-top:8px;">' + dateHtml + '</div></details>';
-      }).join('')
-    : '<div class="empty-state">No calendar notes match the selected filters.</div>';
 }
 
 function loadCalendarPage() {
   var admin = isCalendarAdmin_();
   setAdminCalendarMode_(admin);
   if (admin) {
-    loadAdminCalendarOverview_();
     loadCalendarParticipantOptions_();
   }
   if (
@@ -1559,6 +1370,13 @@ function calendarRenderNotes() {
       text.appendChild(added);
     }
 
+    if (!note.activity && note.title) {
+      var titleEl = document.createElement('strong');
+      titleEl.style.display = 'block';
+      titleEl.textContent = note.title;
+      text.insertBefore(titleEl, text.firstChild);
+    }
+
     if (!note.activity && note.isShared) {
       var sharedMeta = document.createElement('span');
       sharedMeta.className = 'calendar-list-time';
@@ -1593,6 +1411,8 @@ function calendarRenderNotes() {
           renderCalendarParticipants_();
           document.getElementById('calendar-note-time').value = note.time || '';
           document.getElementById('calendar-note-date').value = CALENDAR.selected;
+          var titleInput = document.getElementById('calendar-note-title');
+          if (titleInput) titleInput.value = note.title || '';
           document.getElementById('calendar-note').value = note.text;
           document.getElementById('calendar-compose-label').textContent = isCalendarAdmin_() ? 'Edit task / reminder' : 'Edit note';
           document.getElementById('calendar-save').textContent = 'Save changes';
@@ -1643,11 +1463,23 @@ function calendarCancelEdit() {
   document.getElementById('calendar-new').focus();
 }
 function calendarNewNote() {
-  if (CALENDAR.busy || !CALENDAR.ready || !calendarCanLeave()) return;
-  CAL_SELECTED_PARTICIPANTS_ = [];
-  loadCalendarParticipantOptions_();
-  renderCalendarParticipants_();
-  calendarShowNote(); calendarShowCompose(true); document.getElementById('calendar-cancel').hidden=false; calendarOpenEditor(); document.getElementById('calendar-note').focus();
+  try {
+    if (CALENDAR.busy) { calendarToast('Calendar is still loading. Please wait a moment.', true); return; }
+    if (!CALENDAR.ready) { calendarToast('Calendar is not ready yet. Please try again.', true); return; }
+    if (!calendarCanLeave()) return;
+    CAL_SELECTED_PARTICIPANTS_ = [];
+    loadCalendarParticipantOptions_();
+    renderCalendarParticipants_();
+    calendarShowNote();
+    var titleInput = document.getElementById('calendar-note-title');
+    if (titleInput) titleInput.value = '';
+    calendarShowCompose(true);
+    document.getElementById('calendar-cancel').hidden = false;
+    calendarOpenEditor();
+    (titleInput || document.getElementById('calendar-note')).focus();
+  } catch (err) {
+    calendarToast('Unable to open note editor: ' + ((err && err.message) || String(err)), true);
+  }
 }
 function calendarOpenEditor() { var dialog = document.getElementById('calendar-editor'); if (!dialog.open) dialog.showModal(); }
 function calendarCloseEditor() { if (CALENDAR.busy || !calendarCanLeave()) return; calendarShowNote(); document.getElementById('calendar-editor').close(); }
@@ -1684,6 +1516,7 @@ function saveCalendarNote(remove) {
   if (CALENDAR.busy || !CALENDAR.ready) return;
   if (remove && (!CALENDAR.editing || !confirm('Delete this note? Other notes on this date will stay.'))) return;
   var noteId = CALENDAR.editing;
+  var titleValue = String((document.getElementById('calendar-note-title') || {}).value || '').trim();
   var note = remove ? '' : document.getElementById('calendar-note').value.trim();
   var timeValue = document.getElementById('calendar-note-time').value;
   var pickedDate = document.getElementById('calendar-note-date').value || CALENDAR.selected;
@@ -1691,7 +1524,7 @@ function saveCalendarNote(remove) {
   var date = noteId ? CALENDAR.selected : pickedDate;
   var originalSelected = CALENDAR.selected;
 
-  if (!remove && !note) { calendarToast('Write a note before saving.', true); return; }
+  if (!remove && !note && !titleValue) { calendarToast('Write a title or note before saving.', true); return; }
   if (!remove && timeValue && !/^([01]\d|2[0-3]):[0-5]\d$/.test(timeValue)) { calendarToast('Choose a valid time.', true); return; }
   if (!remove && !noteId && timeValue && pickedDate < calendarKey(new Date())) {
     calendarToast('Select today or a future date for the reminder.', true); return;
@@ -1729,7 +1562,7 @@ function saveCalendarNote(remove) {
     calendarSummaryStale();
     calendarToast(remove ? 'Note Deleted' : (noteId ? 'Note Updated' : 'Note Added'));
   }).withFailureHandler(function(err) { failed(err.message || 'Unable to save note.'); })
-    .saveAgentCalendarNote(CURRENT_USER.calendarToken, date, note, noteId, !!remove, remove ? '' : timeValue, isCalendarAdmin_() ? CAL_SELECTED_PARTICIPANTS_ : undefined);
+    .saveAgentCalendarNote(CURRENT_USER.calendarToken, date, note, noteId, !!remove, remove ? '' : timeValue, isCalendarAdmin_() ? CAL_SELECTED_PARTICIPANTS_ : undefined, remove ? '' : titleValue);
 }
 // Horizontal touch swipes navigate months; vertical gestures keep scrolling.
 var calendarSwipeStart = null;
