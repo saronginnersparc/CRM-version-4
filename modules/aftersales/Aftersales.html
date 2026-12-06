@@ -30,12 +30,12 @@
       type="text"
       id="as-search"
       placeholder="Search buyer, project, or agent..."
-      oninput="renderAftersalesCases()"
+      oninput="onAftersalesSearchInput_()"
     >
 
     <select
       id="as-filter-project"
-      onchange="renderAftersalesCases()"
+      onchange="onAftersalesFilterChange_()"
     >
       <option value="">All Projects</option>
 
@@ -73,7 +73,7 @@
 
     <select
       id="as-filter-stage"
-      onchange="renderAftersalesCases()"
+      onchange="onAftersalesFilterChange_()"
     >
       <option value="">All Stages</option>
       <option value="requirements-submission">Requirements</option>
@@ -87,7 +87,7 @@
 
     <select
       id="as-filter-status"
-      onchange="renderAftersalesCases()"
+      onchange="onAftersalesFilterChange_()"
     >
       <option value="">All Statuses</option>
       <option value="ACTIVE">Active</option>
@@ -112,6 +112,7 @@
       <tbody id="as-tbody"><tr><td colspan="7" class="empty-state">Loading Aftersales cases…</td></tr></tbody>
     </table>
   </div>
+  <div id="aftersales-pagination" class="leads-pagination" hidden></div>
 </div>
 
 <!-- ---------------- MODAL: START NEW AFTERSALES CASE ---------------- -->

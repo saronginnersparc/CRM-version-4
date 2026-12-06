@@ -22,14 +22,14 @@
     </div>
   </div>
   <style>
-    #page-leads .page-header { margin-bottom: 22px; }
-    #admin-leads-overview { margin-bottom: 28px; }
+    #page-leads .page-header { margin-bottom: 18px; }
+    #admin-leads-overview { margin-bottom: 24px; }
     .admin-leads-filter-row {
       display: flex;
       align-items: center;
       flex-wrap: wrap;
       gap: 12px;
-      margin-bottom: 20px;
+      margin-bottom: 12px;
       padding: 14px 18px;
       background: #ffffff;
       border: 1px solid #e2e8f0;
@@ -100,8 +100,8 @@
   <div id="admin-leads-overview" hidden>
     <div id="admin-roster-error" hidden style="padding:12px 16px;margin-bottom:16px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;font-size:13px;"></div>
     <div class="search-bar admin-leads-filter-row">
-      <select id="admin-leads-filter-agent" onchange="renderAdminLeadsOverview_()"><option value="">All Agents</option></select>
-      <select id="admin-leads-filter-stage" onchange="loadAdminLeadsOverview_()">
+      <select id="admin-leads-filter-agent" onchange="onAdminLeadsFilterChange_()"><option value="">All Agents</option></select>
+      <select id="admin-leads-filter-stage" onchange="onAdminLeadsFilterChange_()">
         <option value="">All Stages</option>
         <option value="Closed Sales">Closed Sales</option>
         <option value="Site Tour">Site Tour</option>
@@ -109,25 +109,22 @@
         <option value="Qualifying Stage">Qualifying Stage</option>
         <option value="Inquiry Stage">Inquiry Stage</option>
       </select>
-      <select id="admin-leads-filter-source" onchange="loadAdminLeadsOverview_()"><option value="">All Sources</option></select>
-      <select id="admin-leads-sort" onchange="renderAdminLeadsOverview_()" aria-label="Sort agents">
+      <select id="admin-leads-filter-source" onchange="onAdminLeadsFilterChange_()"><option value="">All Sources</option></select>
+      <select id="admin-leads-sort" onchange="onAdminLeadsFilterChange_()" aria-label="Sort agents">
         <option value="most-leads" selected>Most Leads</option>
         <option value="fewest-leads">Fewest Leads</option>
       </select>
       <button type="button" id="admin-leads-clear-filters" class="btn btn-outline admin-clear-filters-btn" onclick="clearAdminLeadsFilters_()">Clear Filters</button>
     </div>
     <div class="card admin-dist-card">
-      <div class="card-header admin-dist-card-header">
-        <h3>Lead Distribution</h3>
-        <small>Click any row to inspect an agent's assigned leads</small>
-      </div>
       <div class="table-wrap">
         <table class="admin-dist-table">
           <thead><tr><th>Agent</th><th>Class</th><th>Team</th><th>Assigned Leads</th><th>Closed Sales</th><th>Active Pipeline</th></tr></thead>
-          <tbody id="admin-lead-dist-body"><tr><td colspan="6" style="text-align:center;color:#64748b;padding:20px;">Loading distribution…</td></tr></tbody>
+          <tbody id="admin-lead-dist-body"><tr><td colspan="6" style="text-align:center;color:#64748b;padding:20px;">Loading…</td></tr></tbody>
         </table>
       </div>
     </div>
+    <div id="admin-leads-pagination" class="leads-pagination" hidden></div>
   </div>
   <div id="admin-agent-view-bar" class="admin-agent-view-bar" hidden>
     <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">

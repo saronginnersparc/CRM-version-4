@@ -571,6 +571,23 @@
 
   <div
     class="nav-item"
+    id="nav-it-raffle"
+    data-page="it-raffle"
+    role="button"
+    tabindex="0"
+    style="display:none;"
+  >
+    <span class="ic">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M8 21h8M12 17v4M7 4h10v6a5 5 0 0 1-10 0V4Z"/>
+        <path d="M7 6H4v2a3 3 0 0 0 3 3M17 6h3v2a3 3 0 0 1-3 3"/>
+      </svg>
+    </span>
+    Agent Activity &amp; Raffle Rank
+  </div>
+
+  <div
+    class="nav-item"
     data-page="leads"
     role="button"
     tabindex="0"
@@ -668,14 +685,6 @@
       </svg>
     </span>
     Reports
-  </div>
-
-  <div
-    class="sidebar-section-title"
-    id="admin-only-label"
-    style="display:none;"
-  >
-    ADMIN ONLY
   </div>
 
   <div
@@ -786,23 +795,6 @@
       </svg>
     </span>
     System Monitor
-  </div>
-
-  <div
-    class="nav-item"
-    id="nav-it-raffle"
-    data-page="it-raffle"
-    role="button"
-    tabindex="0"
-    style="display:none;"
-  >
-    <span class="ic">
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M8 21h8M12 17v4M7 4h10v6a5 5 0 0 1-10 0V4Z"/>
-        <path d="M7 6H4v2a3 3 0 0 0 3 3M17 6h3v2a3 3 0 0 1-3 3"/>
-      </svg>
-    </span>
-    Agent Activity &amp; Raffle Rank
   </div>
 
   <div class="crm-sidebar-bottom">
@@ -1127,8 +1119,8 @@
           </div>
         </div>
         <div class="search-bar">
-          <input type="text" id="agents-search" placeholder="Search by name, team, or email..." oninput="renderAgents()">
-          <select id="agents-filter-status" onchange="renderAgents()">
+          <input type="text" id="agents-search" placeholder="Search by name, team, or email..." oninput="onAgentsSearchInput_()">
+          <select id="agents-filter-status" onchange="onAgentsFilterChange_()">
             <option value="">All Agent Statuses</option>
           </select>
         </div>
@@ -1148,6 +1140,7 @@
             <tbody id="agents-tbody"></tbody>
           </table>
         </div>
+        <div id="agents-pagination" class="leads-pagination" hidden></div>
       </div>
 
             <!-- ---------------- ADMIN ACCOUNTS ---------------- -->

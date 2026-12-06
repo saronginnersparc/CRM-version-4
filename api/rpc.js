@@ -786,15 +786,33 @@ async function getAdminLeadsSummaryForSession(token, filters = {}) {
     else if (funnel === 'Inquiry Stage') { rec.inquiry++; rec.activePipeline++; }
   }
 
-  const agents = Array.from(byAgent.values()).sort((a, b) => b.total - a.total || a.agent.localeCompare(b.agent));
+  const fAgent = String(filters.agent || '').trim();
+  const fSort = String(filters.sort || 'most-leads').trim();
+  let agents = Array.from(byAgent.values());
+  agents.sort((a, b) => {
+    if (fSort === 'fewest-leads') return a.total - b.total || a.agent.localeCompare(b.agent);
+    return b.total - a.total || a.agent.localeCompare(b.agent);
+  });
+  const agentOptions = agents.map(a => ({ agent: a.agent, total: a.total }));
+  if (fAgent) agents = agents.filter(a => a.agent === fAgent);
+
+  const pageSize = Math.max(1, Math.min(50, Number(filters.pageSize) || 10));
+  const total = agents.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const hasPage = filters.page !== undefined && filters.page !== null && filters.page !== '';
+  const page = hasPage ? Math.min(Math.max(1, Number(filters.page) || 1), totalPages) : 1;
+  const pagedAgents = hasPage ? agents.slice((page - 1) * pageSize, page * pageSize) : agents;
+
   return {
     ok: true,
-    agents,
+    agents: pagedAgents,
+    agentOptions,
     unassignedCount,
     totalLeads,
     rosterOk: rosterRes.ok,
     rosterError: rosterRes.error || '',
-    sources: Array.from(sourceSet).sort((a, b) => a.localeCompare(b))
+    sources: Array.from(sourceSet).sort((a, b) => a.localeCompare(b)),
+    pagination: { page, pageSize, total, totalPages }
   };
 }
 
@@ -2142,13 +2160,20 @@ const BP_STAGE_LABELS = {
   'house-turnover': 'House Turnover'
 };
 
-async function getMyAftersalesCases(userEmail, userRole, refreshPortal) {
+const AFTERSALES_LIST_SELECT = 'select=id,leadId,buyerName,project,houseModel,agent,clientReferenceCode,portalStageId,portalStageLabel,overallStatus,currentStep,step1Status,step2Status,step3Status,step4Status,step5Status,step6Status,buyerPortalDeleted,_sheet_row';
+
+async function getMyAftersalesCases(userEmail, userRole, refreshOrOpts) {
+  const opts = (refreshOrOpts && typeof refreshOrOpts === 'object') ? refreshOrOpts : { refreshPortal: refreshOrOpts === true };
+  const refreshPortal = opts.refreshPortal === true;
   const role = String(userRole || '').trim().toLowerCase();
   const emailLower = String(userEmail || '').trim().toLowerCase();
   if (role !== 'admin' && role !== 'agent') {
     return { ok: false, error: 'Not authorized.' };
   }
-  if (refreshPortal === true) invalidateMemo('bpTab:');
+  if (refreshPortal) {
+    invalidateMemo('bpTab:');
+    invalidateMemo('aftersales:list:');
+  }
 
   let agentName = '';
   if (role === 'admin') {
@@ -2166,94 +2191,124 @@ async function getMyAftersalesCases(userEmail, userRole, refreshPortal) {
     );
     if (!found) return { ok: false, error: 'Not authorized.' };
     agentName = String(found.name || '').trim().toLowerCase();
-    if (!agentName) return { ok: true, data: [] };
+    if (!agentName) return { ok: true, data: [], pagination: { page: 1, pageSize: 10, total: 0, totalPages: 1 } };
   }
 
-  let buyersByRef = {};
-  let milestonesByRef = {};
-  let portalSyncOk = true;
+  const listKey = `aftersales:list:${role === 'admin' ? 'admin' : agentName}`;
+  const allMerged = await memoRead(listKey, 15000, async () => {
+    let buyersByRef = {};
+    let milestonesByRef = {};
+    let portalSyncOk = true;
 
-  const [allCases, bpData] = await Promise.all([
-    sbSelectAll('Aftersales_Tracker', 'select=*&order=_sheet_row.desc'),
-    BUYER_PORTAL_SHEET_ID
-      ? Promise.all([readBuyerPortalTab('Buyers'), readBuyerPortalTab('MilestoneStatus')])
-          .then(([buyers, milestoneRows]) => ({ ok: true, buyers, milestoneRows }))
-          .catch(() => ({ ok: false }))
-      : Promise.resolve({ ok: true, buyers: [], milestoneRows: [] })
-  ]);
+    const agentQuery = role === 'admin' ? '' : `&agent=ilike.${encodeURIComponent(agentName)}`;
+    const [allCases, bpData] = await Promise.all([
+      sbSelectAll('Aftersales_Tracker', `${AFTERSALES_LIST_SELECT}${agentQuery}&order=_sheet_row.desc`),
+      BUYER_PORTAL_SHEET_ID
+        ? Promise.all([readBuyerPortalTab('Buyers'), readBuyerPortalTab('MilestoneStatus')])
+            .then(([buyers, milestoneRows]) => ({ ok: true, buyers, milestoneRows }))
+            .catch(() => ({ ok: false }))
+        : Promise.resolve({ ok: true, buyers: [], milestoneRows: [] })
+    ]);
 
-  let cases = allCases;
-  if (role !== 'admin') {
-    cases = cases.filter(c => String(c.agent || '').trim().toLowerCase() === agentName);
-  }
-  cases = cases.filter(c => c.buyerPortalDeleted !== true && String(c.buyerPortalDeleted || '').toLowerCase() !== 'true');
-
-  if (!bpData.ok) {
-    portalSyncOk = false;
-  } else {
-    (bpData.buyers || []).forEach(b => {
-      const ref = String(b.ClientReferenceCode || '').trim().toUpperCase();
-      if (ref) buyersByRef[ref] = b;
-    });
-    (bpData.milestoneRows || []).forEach(m => {
-      const ref = String(m.ClientReferenceCode || '').trim().toUpperCase();
-      if (!ref) return;
-      if (!milestonesByRef[ref]) milestonesByRef[ref] = [];
-      milestonesByRef[ref].push({
-        id: String(m.MilestoneId || '').trim(),
-        status: String(m.Status || '').trim().toUpperCase(),
-        title: String(m.Title || '').trim()
-      });
-    });
-  }
-
-  cases = cases.map(c => {
-    const ref = String(c.clientReferenceCode || '').trim().toUpperCase();
-    if (!ref) {
-      c.portalStageId = '';
-      c.portalStageLabel = 'Not linked';
-      c.accountStatus = 'INACTIVE';
-      return c;
+    let cases = allCases;
+    if (role !== 'admin') {
+      cases = cases.filter(c => String(c.agent || '').trim().toLowerCase() === agentName);
     }
+    cases = cases.filter(c => c.buyerPortalDeleted !== true && String(c.buyerPortalDeleted || '').toLowerCase() !== 'true');
 
-    if (!portalSyncOk) {
-      c.portalStageId = c.portalStageId || '';
-      c.portalStageLabel = c.portalStageLabel || 'Requirements';
-      c.accountStatus = 'UNKNOWN';
-      c.portalSyncFailed = true;
-      return c;
-    }
-
-    const buyer = buyersByRef[ref];
-    if (!buyer) {
-      c.portalStageId = '';
-      c.portalStageLabel = c.portalStageLabel || 'Requirements';
-      c.accountStatus = 'INACTIVE';
-      return c;
-    }
-
-    if (buyer.Project) c.project = buyer.Project;
-    if (buyer.AgentInCharge) c.agent = buyer.AgentInCharge;
-    c.accountStatus = String(buyer.AccountStatus || 'ACTIVE').toUpperCase();
-
-    const ms = milestonesByRef[ref] || [];
-    const currentMilestone = ms.find(m => m.status !== 'APPROVED' && m.status !== 'COMPLETED');
-    if (!currentMilestone && ms.length > 0) {
-      c.portalStageId = 'completed';
-      c.portalStageLabel = 'Completed';
-    } else if (currentMilestone) {
-      c.portalStageId = currentMilestone.id || '';
-      c.portalStageLabel = BP_STAGE_LABELS[currentMilestone.id] || currentMilestone.title || 'Requirements';
+    if (!bpData.ok) {
+      portalSyncOk = false;
     } else {
-      c.portalStageId = 'requirements-submission';
-      c.portalStageLabel = 'Requirements';
+      (bpData.buyers || []).forEach(b => {
+        const ref = String(b.ClientReferenceCode || '').trim().toUpperCase();
+        if (ref) buyersByRef[ref] = b;
+      });
+      (bpData.milestoneRows || []).forEach(m => {
+        const ref = String(m.ClientReferenceCode || '').trim().toUpperCase();
+        if (!ref) return;
+        if (!milestonesByRef[ref]) milestonesByRef[ref] = [];
+        milestonesByRef[ref].push({
+          id: String(m.MilestoneId || '').trim(),
+          status: String(m.Status || '').trim().toUpperCase(),
+          title: String(m.Title || '').trim()
+        });
+      });
     }
-    return c;
+
+    cases = cases.map(c => {
+      const ref = String(c.clientReferenceCode || '').trim().toUpperCase();
+      if (!ref) {
+        c.portalStageId = '';
+        c.portalStageLabel = 'Not linked';
+        c.accountStatus = 'INACTIVE';
+        return c;
+      }
+
+      if (!portalSyncOk) {
+        c.portalStageId = c.portalStageId || '';
+        c.portalStageLabel = c.portalStageLabel || 'Requirements';
+        c.accountStatus = 'UNKNOWN';
+        c.portalSyncFailed = true;
+        return c;
+      }
+
+      const buyer = buyersByRef[ref];
+      if (!buyer) {
+        c.portalStageId = '';
+        c.portalStageLabel = c.portalStageLabel || 'Requirements';
+        c.accountStatus = 'INACTIVE';
+        return c;
+      }
+
+      if (buyer.Project) c.project = buyer.Project;
+      if (buyer.AgentInCharge) c.agent = buyer.AgentInCharge;
+      c.accountStatus = String(buyer.AccountStatus || 'ACTIVE').toUpperCase();
+
+      const ms = milestonesByRef[ref] || [];
+      const currentMilestone = ms.find(m => m.status !== 'APPROVED' && m.status !== 'COMPLETED');
+      if (!currentMilestone && ms.length > 0) {
+        c.portalStageId = 'completed';
+        c.portalStageLabel = 'Completed';
+      } else if (currentMilestone) {
+        c.portalStageId = currentMilestone.id || '';
+        c.portalStageLabel = BP_STAGE_LABELS[currentMilestone.id] || currentMilestone.title || 'Requirements';
+      } else {
+        c.portalStageId = 'requirements-submission';
+        c.portalStageLabel = 'Requirements';
+      }
+      return c;
+    });
+
+    return cases.filter(c => String(c.accountStatus || 'INACTIVE').toUpperCase() !== 'INACTIVE');
   });
 
-  cases = cases.filter(c => String(c.accountStatus || 'INACTIVE').toUpperCase() !== 'INACTIVE');
+  const search = String(opts.search || '').trim().toLowerCase();
+  const projectFilter = String(opts.project || '').trim();
+  const stageFilter = String(opts.stage || '').trim();
+  const statusFilter = String(opts.status || '').trim();
 
-  return { ok: true, data: cases };
+  const filtered = allMerged.filter(c => {
+    const matchesSearch = !search || [c.buyerName, c.project, c.houseModel, c.agent, c.portalStageLabel].join(' ').toLowerCase().includes(search);
+    const matchesProject = !projectFilter || String(c.project || '') === projectFilter;
+    const matchesStage = !stageFilter || String(c.portalStageId || '') === stageFilter;
+    const matchesStatus = !statusFilter
+      ? String(c.accountStatus || 'INACTIVE').toUpperCase() !== 'INACTIVE'
+      : String(c.accountStatus || '').toUpperCase() === statusFilter.toUpperCase();
+    return matchesSearch && matchesProject && matchesStage && matchesStatus;
+  });
+
+  const hasPage = opts.page !== undefined && opts.page !== null && opts.page !== '';
+  const pageSize = Math.max(1, Math.min(50, Number(opts.pageSize) || 10));
+  const total = filtered.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const page = hasPage ? Math.min(Math.max(1, Number(opts.page) || 1), totalPages) : 1;
+  const paged = hasPage ? filtered.slice((page - 1) * pageSize, page * pageSize) : filtered;
+
+  return {
+    ok: true,
+    data: paged,
+    pagination: { page, pageSize, total, totalPages }
+  };
 }
 
 async function getEligibleLeadsForAftersales(userEmail) {
@@ -5867,10 +5922,13 @@ async function getMessengerSharedVideo(token, id, conversation, url) {
 const ALL_AGENTS_SHEET_ID = '1iW7QBTdePbT05Id-Dk7scd5vDKe0pO29x7702E7Vtjk';
 const ALL_AGENTS_SHEET_URL = `https://docs.google.com/spreadsheets/d/${ALL_AGENTS_SHEET_ID}/edit?gid=0#gid=0`;
 
-async function getAllAgents(forceRefresh) {
+async function getAllAgents(forceRefreshOrOpts) {
+  const opts = (forceRefreshOrOpts && typeof forceRefreshOrOpts === 'object')
+    ? forceRefreshOrOpts
+    : { forceRefresh: forceRefreshOrOpts === true };
   try {
-    if (forceRefresh === true) invalidateMemo('allAgents:');
-    return await memoRead('allAgents:sheet', 120000, async () => {
+    if (opts.forceRefresh === true) invalidateMemo('allAgents:');
+    const base = await memoRead('allAgents:sheet', 120000, async () => {
       try {
         const url = `https://docs.google.com/spreadsheets/d/${ALL_AGENTS_SHEET_ID}/gviz/tq?tqx=out:json&headers=1&gid=0`;
         const res = await fetch(url);
@@ -5917,10 +5975,37 @@ async function getAllAgents(forceRefresh) {
 
         return { ok: true, tabName: 'All Agents', spreadsheetUrl: ALL_AGENTS_SHEET_URL, data: agents, agents };
       } catch (gvizErr) {
-        const rows = await sbSelectAll('Agents', 'select=*&order=_sheet_row.asc');
+        const rows = await sbSelectAll('Agents', 'select=name,email,contact,status,team,role&_sheet_row.asc'.replace('&_sheet_row.asc', '&order=_sheet_row.asc'));
         return { ok: true, tabName: 'All Agents', spreadsheetUrl: ALL_AGENTS_SHEET_URL, data: rows, agents: rows };
       }
     });
+
+    if (!base || !base.ok) return base;
+    const all = base.agents || [];
+    const statuses = Array.from(new Set(all.map(a => String(a.status || '').trim()).filter(Boolean))).sort();
+    const search = String(opts.search || '').trim().toLowerCase();
+    const statusFilter = String(opts.status || '').trim();
+    const filtered = all.filter(a =>
+      (!statusFilter || String(a.status || '').trim() === statusFilter) &&
+      (!search || [a.name, a.team, a.email].join(' ').toLowerCase().includes(search))
+    );
+
+    const hasPage = opts.page !== undefined && opts.page !== null && opts.page !== '';
+    const pageSize = Math.max(1, Math.min(50, Number(opts.pageSize) || 10));
+    const total = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const page = hasPage ? Math.min(Math.max(1, Number(opts.page) || 1), totalPages) : 1;
+    const paged = hasPage ? filtered.slice((page - 1) * pageSize, page * pageSize) : filtered;
+
+    return {
+      ok: true,
+      tabName: 'All Agents',
+      spreadsheetUrl: ALL_AGENTS_SHEET_URL,
+      data: paged,
+      agents: paged,
+      statuses,
+      pagination: { page, pageSize, total, totalPages }
+    };
   } catch (e) {
     return { ok: false, error: e.message };
   }

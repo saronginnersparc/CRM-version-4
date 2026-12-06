@@ -379,9 +379,6 @@
     if (navTechReports) navTechReports.style.display = itRole ? 'flex' : 'none';
     if (itRole) setTimeout(function () { if (typeof refreshTechReportsBadge_ === 'function') refreshTechReportsBadge_(); }, 2000);
 
-    var adminOnlyLabel = document.getElementById('admin-only-label');
-    if (adminOnlyLabel) adminOnlyLabel.style.display = adminRole ? 'block' : 'none';
-
     var itOnlyLabel = document.getElementById('it-only-label');
     if (itOnlyLabel) itOnlyLabel.style.display = itRole ? 'block' : 'none';
     var navItMonitor = document.getElementById('nav-it-monitor');
@@ -2090,42 +2087,153 @@
   }
 
   /* ===================== AGENTS ===================== */
-  function populateAgentStatusFilter_() {
+  var AGENTS_PAGE_ = 1;
+  var AGENTS_SEARCH_TIMER_ = 0;
+
+  function renderServerPagination_(containerId, meta, onPage) {
+    var box = document.getElementById(containerId);
+    if (!box) return;
+    if (!meta || !meta.total) {
+      box.hidden = true;
+      box.innerHTML = '';
+      return;
+    }
+    var page = Math.max(1, Number(meta.page) || 1);
+    var pageSize = Math.max(1, Number(meta.pageSize) || 10);
+    var total = Math.max(0, Number(meta.total) || 0);
+    var totalPages = Math.max(1, Number(meta.totalPages) || 1);
+    var start = (page - 1) * pageSize + 1;
+    var end = Math.min(total, page * pageSize);
+
+    var pages = [];
+    if (totalPages <= 7) {
+      for (var i = 1; i <= totalPages; i++) pages.push(i);
+    } else {
+      pages.push(1);
+      if (page > 3) pages.push('…');
+      for (var p = Math.max(2, page - 1); p <= Math.min(totalPages - 1, page + 1); p++) pages.push(p);
+      if (page < totalPages - 2) pages.push('…');
+      pages.push(totalPages);
+    }
+
+    box.hidden = false;
+    box.innerHTML = '';
+
+    var info = document.createElement('span');
+    info.className = 'leads-page-info';
+    info.textContent = 'Showing ' + start + '–' + end + ' of ' + total;
+    box.appendChild(info);
+
+    var controls = document.createElement('div');
+    controls.className = 'leads-page-controls';
+    controls.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;';
+
+    var prevBtn = document.createElement('button');
+    prevBtn.type = 'button';
+    prevBtn.className = 'btn btn-outline';
+    prevBtn.textContent = '← Previous';
+    prevBtn.disabled = page <= 1;
+    prevBtn.onclick = function () { if (page > 1) onPage(page - 1); };
+    controls.appendChild(prevBtn);
+
+    pages.forEach(function (item) {
+      if (item === '…') {
+        var dots = document.createElement('span');
+        dots.textContent = '…';
+        dots.style.cssText = 'padding:0 4px;color:#64748b;';
+        controls.appendChild(dots);
+        return;
+      }
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = item === page ? 'btn btn-primary' : 'btn btn-outline';
+      btn.textContent = String(item);
+      btn.setAttribute('aria-current', item === page ? 'page' : 'false');
+      btn.onclick = (function (target) { return function () { if (target !== page) onPage(target); }; })(item);
+      controls.appendChild(btn);
+    });
+
+    var nextBtn = document.createElement('button');
+    nextBtn.type = 'button';
+    nextBtn.className = 'btn btn-outline';
+    nextBtn.textContent = 'Next →';
+    nextBtn.disabled = page >= totalPages;
+    nextBtn.onclick = function () { if (page < totalPages) onPage(page + 1); };
+    controls.appendChild(nextBtn);
+
+    box.appendChild(controls);
+  }
+
+  function onAgentsSearchInput_() {
+    clearTimeout(AGENTS_SEARCH_TIMER_);
+    AGENTS_SEARCH_TIMER_ = setTimeout(function () {
+      AGENTS_PAGE_ = 1;
+      loadAgentsPage(false, 1);
+    }, 300);
+  }
+
+  function onAgentsFilterChange_() {
+    AGENTS_PAGE_ = 1;
+    loadAgentsPage(false, 1);
+  }
+
+  function goToAgentsPage_(page) {
+    AGENTS_PAGE_ = Math.max(1, Number(page) || 1);
+    loadAgentsPage(false, AGENTS_PAGE_);
+  }
+
+  function populateAgentStatusFilter_(statusesList) {
     var sel = document.getElementById('agents-filter-status');
     if (!sel) return;
     var prev = sel.value;
     var seen = {};
     var vals = [];
-    (AGENTS_FULL || []).forEach(function (a) {
-      var st = String((a && a.status) || '').trim();
-      if (st && !seen[st.toLowerCase()]) {
-        seen[st.toLowerCase()] = true;
-        vals.push(st);
-      }
-    });
-    vals.sort(function (a, b) { return a.localeCompare(b); });
+    if (Array.isArray(statusesList) && statusesList.length) {
+      vals = statusesList.slice();
+    } else {
+      (AGENTS_FULL || []).forEach(function (a) {
+        var st = String((a && a.status) || '').trim();
+        if (st && !seen[st.toLowerCase()]) {
+          seen[st.toLowerCase()] = true;
+          vals.push(st);
+        }
+      });
+      vals.sort(function (a, b) { return a.localeCompare(b); });
+    }
     sel.innerHTML = '<option value="">All Agent Statuses</option>' +
       vals.map(function (v) { return '<option value="' + escapeHtml(v) + '">' + escapeHtml(v) + '</option>'; }).join('');
     if (prev && vals.indexOf(prev) >= 0) sel.value = prev;
   }
 
-  function loadAgentsPage(forceRefresh) {
+  function loadAgentsPage(forceRefresh, pageOverride) {
+    if (forceRefresh === true) AGENTS_PAGE_ = 1;
+    else if (typeof pageOverride === 'number' && pageOverride >= 1) AGENTS_PAGE_ = pageOverride;
     var fbCol = document.getElementById('agents-fb-col');
     if (fbCol) fbCol.style.display = isAdmin() ? '' : 'none';
     var ticket = beginLoad('agents');
     var cols = isAdmin() ? 7 : 6;
     document.getElementById('agents-tbody').innerHTML = '<tr><td colspan="' + cols + '" class="empty-state">Loading…</td></tr>';
+    var search = String((document.getElementById('agents-search') || {}).value || '').trim();
+    var status = String((document.getElementById('agents-filter-status') || {}).value || '').trim();
     google.script.run.withSuccessHandler(function (res) {
       if (isStale(ticket)) return;
       if (!res || !res.ok) { onError(res); showLoadError('agents-tbody', res, cols); return; }
       AGENTS_FULL = res.data || res.agents || [];
-      populateAgentStatusFilter_();
+      if (res.pagination && res.pagination.page) AGENTS_PAGE_ = res.pagination.page;
+      populateAgentStatusFilter_(res.statuses);
       renderAgents();
+      renderServerPagination_('agents-pagination', res.pagination, goToAgentsPage_);
       if (isAdmin()) loadFbPageAccessCounts_();
     }).withFailureHandler(function (err) {
       if (isStale(ticket)) return;
       onError(err); showLoadError('agents-tbody', err, cols);
-    }).getAllAgents(forceRefresh === true);
+    }).getAllAgents({
+      forceRefresh: forceRefresh === true,
+      page: AGENTS_PAGE_,
+      pageSize: 10,
+      search: search,
+      status: status
+    });
   }
 
   var FB_ACCESS_STATE_ = { loaded: false, tableReady: true, pages: [], map: {}, activeEmail: '', activeName: '', selected: new Set() };

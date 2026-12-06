@@ -1398,3 +1398,143 @@ test('Profile RPCs: crmGetMyProfile, crmSaveMyProfile, crmChangeMyPin, crmGetMyP
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
   }
 });
+
+test('Admin 10-row server-side pagination, sidebar cleanup, and Leads Overview UI cleanup', async () => {
+  const indexHtml = fs.readFileSync(path.join(__dirname, '../Index.html'), 'utf8');
+  assert.doesNotMatch(indexHtml, /ADMIN ONLY|id="admin-only-label"/);
+  const raffleMatches = indexHtml.match(/id="nav-it-raffle"/g) || [];
+  assert.equal(raffleMatches.length, 1, 'Agent Activity & Raffle Rank must not be duplicated');
+  assert.ok(indexHtml.indexOf('data-page="dashboard"') < indexHtml.indexOf('id="nav-it-raffle"'));
+  assert.ok(indexHtml.indexOf('id="nav-it-raffle"') < indexHtml.indexOf('data-page="leads"'));
+  assert.match(indexHtml, /id="agents-pagination"/);
+  assert.match(indexHtml, /oninput="onAgentsSearchInput_\(\)"/);
+
+  const leadsHtml = fs.readFileSync(path.join(__dirname, '../modules/leads/Leads.html'), 'utf8');
+  assert.doesNotMatch(leadsHtml, /<h3>Lead Distribution<\/h3>/);
+  assert.doesNotMatch(leadsHtml, /Click any row to inspect an agent's assigned leads/);
+  assert.match(leadsHtml, /id="admin-leads-pagination"/);
+
+  const asHtml = fs.readFileSync(path.join(__dirname, '../modules/aftersales/Aftersales.html'), 'utf8');
+  assert.match(asHtml, /id="aftersales-pagination"/);
+  assert.match(asHtml, /oninput="onAftersalesSearchInput_\(\)"/);
+
+  const oldEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    BACKUP_MIRROR_DISABLED: process.env.BACKUP_MIRROR_DISABLED,
+    BUYER_PORTAL_SHEET_ID: process.env.BUYER_PORTAL_SHEET_ID
+  };
+  process.env.SUPABASE_URL = 'https://example.supabase.co';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb_secret_test_key';
+  process.env.BACKUP_MIRROR_DISABLED = '1';
+  process.env.BUYER_PORTAL_SHEET_ID = '';
+
+  let sheetFetches = 0;
+  const queries = [];
+  const rosterRows = Array.from({ length: 15 }, (_, i) => ({
+    c: [
+      { v: `agent${i + 1}@test.com` },
+      { v: `Agent ${String(i + 1).padStart(2, '0')}` },
+      { v: 'Alpha' },
+      { v: 'Hired' },
+      { v: '' },
+      { v: i < 12 ? 'Class A' : 'Class B' }
+    ]
+  }));
+  const asRows = Array.from({ length: 14 }, (_, i) => ({
+    id: `AS${i + 1}`,
+    leadId: `L${i + 1}`,
+    buyerName: `Buyer ${String(i + 1).padStart(2, '0')}`,
+    project: i < 11 ? 'Lancaster New City' : 'Elisa Homes',
+    houseModel: 'Alice',
+    agent: 'Agent 01',
+    clientReferenceCode: `REF-${i + 1}`,
+    portalStageId: 'downpayment',
+    portalStageLabel: 'Downpayment',
+    overallStatus: 'In Progress',
+    currentStep: 2,
+    buyerPortalDeleted: false,
+    _sheet_row: 100 - i
+  }));
+
+  const prevFetch = global.fetch;
+  global.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('docs.google.com/spreadsheets/d/1iW7QBTdePbT05Id-Dk7scd5vDKe0pO29x7702E7Vtjk')) {
+      sheetFetches++;
+      const payload = {
+        status: 'ok',
+        table: {
+          cols: [
+            { label: 'Email Address' },
+            { label: 'Full Name' },
+            { label: 'Team' },
+            { label: 'Application Status' },
+            { label: 'Agent Image' },
+            { label: 'Agent Status' }
+          ],
+          rows: rosterRows
+        }
+      };
+      return { ok: true, status: 200, text: async () => `google.visualization.Query.setResponse(${JSON.stringify(payload)});` };
+    }
+    const rel = u.split('/rest/v1/')[1] || u;
+    queries.push(rel);
+    if (rel.startsWith('Admin_Accounts')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify([{ email: 'admin@test.com', name: 'Admin', role: 'Admin', status: 'active' }]), headers: new Map([['content-range', '0-1/1']]) };
+    }
+    if (rel.startsWith('Aftersales_Tracker')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify(asRows), headers: new Map([['content-range', `0-${asRows.length}/${asRows.length}`]]) };
+    }
+    return { ok: true, status: 200, text: async () => '[]', headers: new Map([['content-range', '0-0/0']]) };
+  };
+
+  const rpcPath = require.resolve('../api/rpc.js');
+  const prevRpc = require.cache[rpcPath];
+  delete require.cache[rpcPath];
+  try {
+    const rpc = require('../api/rpc.js');
+    const mkToken = (role, email) => {
+      const p = Buffer.from(JSON.stringify({ role, email, exp: Date.now() + 60000 })).toString('base64url');
+      return p + '.' + crypto.createHmac('sha256', process.env.SUPABASE_SERVICE_ROLE_KEY).update(p).digest('base64url');
+    };
+    const adminTok = mkToken('admin', 'admin@test.com');
+    const invoke = (method, ...args) => new Promise(resolve => {
+      rpc({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+
+    // All Agents: Page 1 = 10 rows, Page 2 = 5 rows, filtered Class B = 3 rows, sheet fetched once
+    const agP1 = await invoke('getAllAgents', { page: 1, pageSize: 10 });
+    assert.equal(agP1.ok, true);
+    assert.equal(agP1.data.length, 10);
+    assert.deepEqual(agP1.pagination, { page: 1, pageSize: 10, total: 15, totalPages: 2 });
+    const agP2 = await invoke('getAllAgents', { page: 2, pageSize: 10 });
+    assert.equal(agP2.data.length, 5);
+    const agClassB = await invoke('getAllAgents', { page: 2, pageSize: 10, status: 'Class B' });
+    assert.equal(agClassB.data.length, 3);
+    assert.equal(agClassB.pagination.page, 1);
+    assert.equal(sheetFetches, 1, 'External Google Sheet must be cached across pages/filters');
+
+    // Leads Overview: Page 1 = 10 agents, Page 2 = 5 agents
+    const loP1 = await invoke('getAdminLeadsSummaryForSession', adminTok, { page: 1, pageSize: 10 });
+    assert.equal(loP1.ok, true);
+    assert.equal(loP1.agents.length, 10);
+    assert.deepEqual(loP1.pagination, { page: 1, pageSize: 10, total: 15, totalPages: 2 });
+    const loP2 = await invoke('getAdminLeadsSummaryForSession', adminTok, { page: 2, pageSize: 10 });
+    assert.equal(loP2.agents.length, 5);
+
+    // Aftersales: explicit column select (no select=*), Page 1 = 10 cases, Page 2 = 4 cases
+    const asP1 = await invoke('getMyAftersalesCases', 'admin@test.com', 'Admin', { page: 1, pageSize: 10 });
+    assert.equal(asP1.ok, true);
+    assert.equal(asP1.data.length, 10);
+    assert.deepEqual(asP1.pagination, { page: 1, pageSize: 10, total: 14, totalPages: 2 });
+    const asP2 = await invoke('getMyAftersalesCases', 'admin@test.com', 'Admin', { page: 2, pageSize: 10 });
+    assert.equal(asP2.data.length, 4);
+    assert.ok(queries.some(q => q.startsWith('Aftersales_Tracker?select=id,leadId,buyerName')));
+    assert.equal(queries.some(q => q.startsWith('Aftersales_Tracker?select=*')), false);
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});

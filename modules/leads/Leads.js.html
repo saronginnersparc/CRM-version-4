@@ -762,6 +762,18 @@
     if (unassBtn) unassBtn.style.display = mode ? 'none' : '';
   }
 
+  var ADMIN_LEADS_PAGE_ = 1;
+
+  function onAdminLeadsFilterChange_() {
+    ADMIN_LEADS_PAGE_ = 1;
+    loadAdminLeadsOverview_();
+  }
+
+  function goToAdminLeadsPage_(page) {
+    ADMIN_LEADS_PAGE_ = Math.max(1, Number(page) || 1);
+    loadAdminLeadsOverview_();
+  }
+
   function clearAdminLeadsFilters_() {
     var agentSel = document.getElementById('admin-leads-filter-agent');
     var stageSel = document.getElementById('admin-leads-filter-stage');
@@ -771,6 +783,7 @@
     if (stageSel) stageSel.value = '';
     if (srcSel) srcSel.value = '';
     if (sortSel) sortSel.value = 'most-leads';
+    ADMIN_LEADS_PAGE_ = 1;
     ADMIN_SELECTED_AGENT_ = null;
     loadAdminLeadsOverview_();
   }
@@ -808,14 +821,21 @@
     var ticket = beginLoad('leads');
     ADMIN_SELECTED_AGENT_ = null;
     setAdminLeadsMode_('overview');
+    var distBody = document.getElementById('admin-lead-dist-body');
+    if (distBody) distBody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#64748b;padding:20px;">Loading…</td></tr>';
     var filters = {
+      agent: (document.getElementById('admin-leads-filter-agent') || {}).value || '',
       stage: (document.getElementById('admin-leads-filter-stage') || {}).value || '',
-      source: (document.getElementById('admin-leads-filter-source') || {}).value || ''
+      source: (document.getElementById('admin-leads-filter-source') || {}).value || '',
+      sort: (document.getElementById('admin-leads-sort') || {}).value || 'most-leads',
+      page: ADMIN_LEADS_PAGE_,
+      pageSize: 10
     };
     google.script.run.withSuccessHandler(function (res) {
       if (isStale(ticket) || ADMIN_SELECTED_AGENT_) return;
       if (!res || !res.ok) { onError(res); return; }
       ADMIN_LEADS_SUMMARY_ = res;
+      if (res.pagination && res.pagination.page) ADMIN_LEADS_PAGE_ = res.pagination.page;
       var errEl = document.getElementById('admin-roster-error');
       if (errEl) {
         errEl.hidden = !res.rosterError;
@@ -824,7 +844,8 @@
       var agentSel = document.getElementById('admin-leads-filter-agent');
       if (agentSel) {
         var cur = agentSel.value;
-        agentSel.innerHTML = '<option value="">All Agents</option>' + (res.agents || []).map(function (a) {
+        var optsList = res.agentOptions || res.agents || [];
+        agentSel.innerHTML = '<option value="">All Agents</option>' + optsList.map(function (a) {
           return '<option value="' + escapeHtml(a.agent) + '">' + escapeHtml(a.agent) + ' (' + a.total + ')</option>';
         }).join('');
         agentSel.value = cur;
@@ -838,6 +859,9 @@
         srcSel.value = curSrc;
       }
       renderAdminLeadsOverview_();
+      if (typeof renderServerPagination_ === 'function') {
+        renderServerPagination_('admin-leads-pagination', res.pagination, goToAdminLeadsPage_);
+      }
       if (typeof callback === 'function') callback();
     }).withFailureHandler(function (err) {
       if (!isStale(ticket)) onError(err);
@@ -847,14 +871,7 @@
   function renderAdminLeadsOverview_() {
     var data = ADMIN_LEADS_SUMMARY_;
     if (!data) return;
-    var sortBy = (document.getElementById('admin-leads-sort') || {}).value || 'most-leads';
-    var selectedAgent = (document.getElementById('admin-leads-filter-agent') || {}).value || '';
     var list = (data.agents || []).slice();
-    if (selectedAgent) list = list.filter(function (a) { return a.agent === selectedAgent; });
-    list.sort(function (a, b) {
-      if (sortBy === 'fewest-leads') return a.total - b.total || a.agent.localeCompare(b.agent);
-      return b.total - a.total || a.agent.localeCompare(b.agent);
-    });
 
     var distBody = document.getElementById('admin-lead-dist-body');
     if (distBody) {

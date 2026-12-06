@@ -65,6 +65,11 @@
       if (typeof onDone === 'function') onDone(ok);
     }
 
+    var search = String((document.getElementById('as-search') || {}).value || '').trim();
+    var project = String((document.getElementById('as-filter-project') || {}).value || '').trim();
+    var stage = String((document.getElementById('as-filter-stage') || {}).value || '').trim();
+    var status = String((document.getElementById('as-filter-status') || {}).value || '').trim();
+
     google.script.run.withSuccessHandler(function (res) {
       if (isStale(ticket)) { finish_(false); return; }
       if (!res || !res.ok) {
@@ -74,7 +79,11 @@
         return;
       }
       AFTERSALES_CASES = res.data || [];
+      if (res.pagination && res.pagination.page) AS_PAGE_ = res.pagination.page;
       renderAftersalesCases();
+      if (typeof renderServerPagination_ === 'function') {
+        renderServerPagination_('aftersales-pagination', res.pagination, goToAftersalesPage_);
+      }
       finish_(true);
     }).withFailureHandler(function (err) {
       if (isStale(ticket)) { finish_(false); return; }
@@ -84,8 +93,37 @@
     }).getMyAftersalesCases(
       CURRENT_USER.email,
       CURRENT_USER.role,
-      refreshPortal === true
+      {
+        refreshPortal: refreshPortal === true,
+        page: AS_PAGE_,
+        pageSize: 10,
+        search: search,
+        project: project,
+        stage: stage,
+        status: status
+      }
     );
+  }
+
+  var AS_PAGE_ = 1;
+  var AS_SEARCH_TIMER_ = 0;
+
+  function onAftersalesSearchInput_() {
+    clearTimeout(AS_SEARCH_TIMER_);
+    AS_SEARCH_TIMER_ = setTimeout(function () {
+      AS_PAGE_ = 1;
+      loadAftersalesCases(false);
+    }, 300);
+  }
+
+  function onAftersalesFilterChange_() {
+    AS_PAGE_ = 1;
+    loadAftersalesCases(false);
+  }
+
+  function goToAftersalesPage_(page) {
+    AS_PAGE_ = Math.max(1, Number(page) || 1);
+    loadAftersalesCases(false);
   }
 
   // Manual refresh: forces a live read from the spreadsheet/Buyer Portal.
