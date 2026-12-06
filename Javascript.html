@@ -1342,13 +1342,32 @@
         : '<tr><td colspan="4" style="text-align:center;color:#64748b;padding:20px;">No recent system activity recorded yet.</td></tr>';
     }
 
-    // Collapsible Technical Details
+    // Collapsible Technical Details (Run ID & timestamps live here, not in main progress card)
+    var techRun = activeRun || manRun || autoRun;
     var techLines = [
       'Verified checkpoint: ' + (res.lastSyncedAt || 'none'),
+      techRun ? ('Active/Latest Run: runId=' + (techRun.runId || '-') + ' | startedAt=' + (techRun.startedAt || '-') + ' | lastProgressAt=' + (techRun.timestamp || '-')) : 'Active/Latest Run: none',
       autoRun ? ('Automatic raw: status=' + autoRun.status + ' | mode=' + (autoRun.mode || '-') + ' | runId=' + (autoRun.runId || '-') + ' | destination=' + (autoRun.destination || '-') + (autoRun.error ? ' | error=' + autoRun.error : '')) : 'Automatic raw: none',
       manRun ? ('Manual raw: status=' + manRun.status + ' | mode=' + (manRun.mode || '-') + ' | runId=' + (manRun.runId || '-') + ' | destination=' + (manRun.destination || '-') + (manRun.error ? ' | error=' + manRun.error : '')) : 'Manual raw: none'
     ];
     setText('it-tech-details-body', techLines.join('\n'));
+
+    // Active Run Recovery & Completion Persistence
+    var cfgEnabled = (res.mirrorTablesConfig && res.mirrorTablesConfig.enabled) || [];
+    if (activeRun) {
+      var syncBtn = document.getElementById('it-btn-sync');
+      if (syncBtn) { syncBtn.disabled = true; syncBtn.textContent = 'Syncing…'; }
+      if (typeof renderItSyncProgress_ === 'function') {
+        renderItSyncProgress_(report, cfgEnabled, { run: activeRun });
+      }
+      if (!IT_SYNC_LOOP_ACTIVE_ && !IT_SYNC_POLL_TIMER_ && typeof startItSyncStatusPolling_ === 'function') {
+        startItSyncStatusPolling_();
+      }
+    } else if (IT_SYNC_KEEP_SUMMARY_ && (manRun || autoRun)) {
+      if (typeof renderItSyncProgress_ === 'function') {
+        renderItSyncProgress_(report, cfgEnabled, { run: manRun || autoRun });
+      }
+    }
 
     var topBody = document.getElementById('it-raffle-top15-body');
     if (topBody) {
@@ -1383,6 +1402,152 @@
       renderServerPagination_('it-activity-pagination', res.activityPagination, goToItActivityPage_);
     }
   }
+  var IT_SYNC_LOOP_ACTIVE_ = false;
+  var IT_SYNC_POLL_TIMER_ = null;
+  var IT_SYNC_KEEP_SUMMARY_ = false;
+  var IT_SYNC_RETRY_WAIT_SEC_ = 0;
+
+  function renderItSyncProgress_(report, enabledTables, opts) {
+    var card = document.getElementById('it-sync-progress-card');
+    if (!card || !card.classList) return;
+    opts = opts || {};
+    var tables = (enabledTables && enabledTables.length) ? enabledTables : [
+      { name: 'GMerged_Leads' }, { name: 'Admin_Accounts' }, { name: 'Agent_Accounts' },
+      { name: 'Agents' }, { name: 'Landing_Page_Leads' }
+    ];
+    var run = opts.run || (report && (report.manual || report.automatic)) || {};
+    var status = String(opts.terminalError ? 'FAILED' : (run.status || '')).toUpperCase();
+    var isBusy = status === 'BUSY' || !!opts.busy;
+    var isDone = status === 'SUCCESS' && !opts.terminalError;
+    var isFail = (status === 'FAILED' || status === 'PARTIAL' || !!opts.terminalError) && !isBusy && !opts.retrying;
+
+    var tableReports = (report && report.tableReports) || {};
+    var completedSet = {};
+    if (Array.isArray(run.completedTables)) {
+      run.completedTables.forEach(function (n) { completedSet[n] = true; });
+    }
+    var completedCount = 0;
+    tables.forEach(function (t) {
+      if (isDone || completedSet[t.name] || (tableReports[t.name] && tableReports[t.name].status === 'SUCCESS' && !isDone && !run.completedTables)) {
+        completedCount++;
+      }
+    });
+    if (isDone) completedCount = tables.length;
+
+    var totalCount = tables.length || 1;
+    var pct = isDone ? 100 : Math.min(99, Math.round((completedCount / totalCount) * 100));
+    var currentTable = run.currentTable || '';
+    if (!currentTable && !isDone) {
+      for (var ti = 0; ti < tables.length; ti++) {
+        if (!completedSet[tables[ti].name]) { currentTable = tables[ti].name; break; }
+      }
+    }
+    var currentOrdinal = Math.min(totalCount, completedCount + (isDone ? 0 : 1));
+
+    card.hidden = false;
+    card.classList.remove('is-complete', 'is-error');
+    if (isDone) card.classList.add('is-complete');
+    else if (isFail) card.classList.add('is-error');
+
+    var titleText = isDone ? '✓ Sync completed successfully'
+      : isFail ? 'Sync needs attention'
+      : 'Syncing Supabase → Google Sheets';
+    var subText = isDone ? (totalCount + ' of ' + totalCount + ' tables completed')
+      : isFail ? ('Failed: ' + ((run.failedTables && run.failedTables[0]) || currentTable || 'Mirror sync'))
+      : ('Syncing table ' + currentOrdinal + ' of ' + totalCount + (currentTable ? ' — ' + currentTable : ''));
+
+    setText('it-sync-progress-title', titleText);
+    setText('it-sync-progress-sub', subText);
+    setText('it-sync-progress-pct', pct + '%');
+    var fill = document.getElementById('it-sync-progress-fill');
+    if (fill && fill.style) fill.style.width = pct + '%';
+    var barWrap = document.getElementById('it-sync-progress-bar-wrap');
+    if (barWrap && barWrap.setAttribute) barWrap.setAttribute('aria-valuenow', String(pct));
+
+    var curLine = '';
+    if (isDone) {
+      curLine = totalCount + '/' + totalCount + ' tables synchronized cleanly.';
+    } else if (isBusy || opts.retrying) {
+      curLine = 'Waiting for current mirror operation to finish…' +
+        (IT_SYNC_RETRY_WAIT_SEC_ > 0 ? ' Retrying in ' + IT_SYNC_RETRY_WAIT_SEC_ + ' seconds' : '');
+    } else if (isFail) {
+      var safeErr = String(opts.terminalError || run.error || 'Sync stopped due to an error.').replace(/pin|secret|token|key/gi, '[protected]');
+      curLine = 'Stopped at ' + ((run.failedTables && run.failedTables[0]) || currentTable || 'table') + ': ' + safeErr;
+    } else {
+      curLine = 'Currently syncing: ' + (currentTable || 'Preparing…') + ' · In progress';
+    }
+    setText('it-sync-current-table', curLine);
+
+    var tc = (run.tableCounts && currentTable && run.tableCounts[currentTable]) || run.counts || {};
+    var ins = Number(tc.inserted || 0);
+    var upd = Number(tc.updated || 0);
+    var unch = Number(tc.unchanged || 0);
+    var rej = Number(tc.rejected || 0);
+    var proc = ins + upd + unch + rej;
+    if (isDone) {
+      var oc = run.counts || {};
+      ins = Number(oc.inserted || 0); upd = Number(oc.updated || 0); unch = Number(oc.unchanged || 0); rej = Number(oc.rejected || 0);
+      proc = ins + upd + unch + rej;
+    }
+    setText('it-sync-live-counts', 'Processed: ' + proc.toLocaleString() + ' | Inserted: ' + ins.toLocaleString() +
+      ' | Updated: ' + upd.toLocaleString() + ' | Unchanged: ' + unch.toLocaleString() + ' | Rejected: ' + rej.toLocaleString());
+
+    var listEl = document.getElementById('it-sync-table-list');
+    if (listEl) {
+      listEl.innerHTML = tables.map(function (t) {
+        var name = t.name;
+        var cls = 'st-wait', icon = '○', label = 'Waiting';
+        var failedHere = isFail && ((run.failedTables && run.failedTables.indexOf(name) >= 0) || (!run.failedTables?.length && currentTable === name));
+        if (isDone || completedSet[name]) {
+          cls = 'st-done'; icon = '✓'; label = 'Completed';
+        } else if (failedHere) {
+          cls = 'st-fail'; icon = '✕'; label = 'Failed';
+        } else if (currentTable === name) {
+          if (isBusy || opts.retrying) { cls = 'st-busy'; icon = '⏳'; label = 'Retry Waiting'; }
+          else { cls = 'st-active'; icon = '●'; label = 'Syncing'; }
+        }
+        return '<div class="it-sync-tbl-item ' + cls + '">' +
+          '<span class="it-sync-tbl-name">' + escIt_(icon + ' ' + name) + '</span>' +
+          '<span class="it-sync-tbl-state">' + escIt_(label) + '</span>' +
+        '</div>';
+      }).join('');
+    }
+  }
+
+  function stopItSyncStatusPolling_() {
+    if (IT_SYNC_POLL_TIMER_) {
+      clearInterval(IT_SYNC_POLL_TIMER_);
+      IT_SYNC_POLL_TIMER_ = null;
+    }
+  }
+
+  function startItSyncStatusPolling_() {
+    stopItSyncStatusPolling_();
+    IT_SYNC_POLL_TIMER_ = setInterval(function () {
+      if (!CURRENT_USER || !CURRENT_USER.calendarToken) { stopItSyncStatusPolling_(); return; }
+      google.script.run.withSuccessHandler(function (sRes) {
+        if (!sRes || !sRes.ok || !sRes.mirrorReport) return;
+        var rep = sRes.mirrorReport;
+        var run = (rep.manual && (rep.manual.status === 'STARTED' || rep.manual.status === 'BUSY')) ? rep.manual
+          : (rep.automatic && (rep.automatic.status === 'STARTED' || rep.automatic.status === 'BUSY')) ? rep.automatic
+          : (rep.manual || rep.automatic);
+        if (!run) return;
+        renderItSyncProgress_(rep, sRes.enabledTables, { run: run, retrying: IT_SYNC_RETRY_WAIT_SEC_ > 0 });
+        var st = String(run.status || '').toUpperCase();
+        if (st === 'SUCCESS' || (!IT_SYNC_LOOP_ACTIVE_ && (st === 'FAILED' || st === 'PARTIAL'))) {
+          stopItSyncStatusPolling_();
+          var btn = document.getElementById('it-btn-sync');
+          if (btn) { btn.disabled = false; btn.textContent = 'Sync Now'; }
+          if (st === 'SUCCESS') {
+            IT_SYNC_KEEP_SUMMARY_ = true;
+            loadItMonitorAndRaffle(true);
+            triggerItVerifyAllTables();
+          }
+        }
+      }).getMirrorSyncStatus(CURRENT_USER.calendarToken);
+    }, 2500);
+  }
+
   function triggerItVerifyAllTables() {
     var btn = document.getElementById('it-btn-verify');
     if (btn) { btn.disabled = true; btn.textContent = 'Verifying…'; }
@@ -1398,21 +1563,62 @@
     }).verifyMirrorTables(CURRENT_USER.calendarToken);
   }
   function triggerItManualSync() {
+    if (IT_SYNC_LOOP_ACTIVE_) return;
+    IT_SYNC_LOOP_ACTIVE_ = true;
+    IT_SYNC_KEEP_SUMMARY_ = true;
+    IT_SYNC_RETRY_WAIT_SEC_ = 0;
+    var retryStreak = 0;
     var btn = document.getElementById('it-btn-sync');
     if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
-    function finish() {
+
+    var enabledTables = (IT_REPORT_CACHE_ && IT_REPORT_CACHE_.mirrorTablesConfig && IT_REPORT_CACHE_.mirrorTablesConfig.enabled) || [];
+    renderItSyncProgress_((IT_REPORT_CACHE_ && IT_REPORT_CACHE_.mirrorReport) || {}, enabledTables, { run: { status: 'STARTED', completedTables: [] } });
+    startItSyncStatusPolling_();
+
+    function finish(isSuccess, runObj, errMsg) {
+      IT_SYNC_LOOP_ACTIVE_ = false;
+      IT_SYNC_RETRY_WAIT_SEC_ = 0;
+      stopItSyncStatusPolling_();
       if (btn) { btn.disabled = false; btn.textContent = 'Sync Now'; }
-      IT_VERIFY_CACHE_ = null;
-      loadItMonitorAndRaffle(true);
+      renderItSyncProgress_((IT_REPORT_CACHE_ && IT_REPORT_CACHE_.mirrorReport) || {}, enabledTables, {
+        run: runObj || {},
+        terminalError: isSuccess ? '' : errMsg
+      });
+      if (isSuccess) {
+        IT_VERIFY_CACHE_ = null;
+        loadItMonitorAndRaffle(true);
+        triggerItVerifyAllTables();
+      }
     }
+
     function step() {
       google.script.run.withSuccessHandler(function (r) {
-        if (r && r.ok && !r.done) { step(); return; }
-        finish();
-        if (!r || !r.ok) { showToast((r && r.error) || 'Incremental sync failed.', true); return; }
-        showToast('Sync complete · ' + r.counts.inserted + ' inserted · ' + r.counts.updated +
-          ' updated · ' + r.counts.unchanged + ' unchanged · ' + r.counts.rejected + ' rejected');
-      }).withFailureHandler(function(err) { finish(); onError(err); }).runItManualSync(CURRENT_USER.calendarToken);
+        var isRetryable = r && !r.ok && (r.status === 'BUSY' || r.retryable === true);
+        if (isRetryable && retryStreak < 15) {
+          retryStreak++;
+          var waitMs = Math.min(10000, 3000 + (retryStreak - 1) * 2000);
+          IT_SYNC_RETRY_WAIT_SEC_ = Math.round(waitMs / 1000);
+          renderItSyncProgress_((IT_REPORT_CACHE_ && IT_REPORT_CACHE_.mirrorReport) || {}, enabledTables, { run: r, busy: true, retrying: true });
+          setTimeout(function () { IT_SYNC_RETRY_WAIT_SEC_ = 0; step(); }, waitMs);
+          return;
+        }
+        retryStreak = 0;
+        IT_SYNC_RETRY_WAIT_SEC_ = 0;
+        if (r && r.ok) {
+          renderItSyncProgress_((IT_REPORT_CACHE_ && IT_REPORT_CACHE_.mirrorReport) || {}, enabledTables, { run: r });
+          if (!r.done) { step(); return; }
+          finish(true, r, '');
+          showToast('Sync complete · ' + r.counts.inserted + ' inserted · ' + r.counts.updated +
+            ' updated · ' + r.counts.unchanged + ' unchanged · ' + r.counts.rejected + ' rejected');
+          return;
+        }
+        var errText = (r && r.error) || 'Incremental sync failed.';
+        finish(false, r, errText);
+        showToast(errText, true);
+      }).withFailureHandler(function (err) {
+        finish(false, {}, (err && err.message) || 'Incremental sync failed.');
+        onError(err);
+      }).runItManualSync(CURRENT_USER.calendarToken);
     }
     step();
   }

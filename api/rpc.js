@@ -6943,6 +6943,25 @@ async function getItSystemAndRaffleReport(paramsOrToken, periodOpt, forceRefresh
   }
 }
 
+async function getMirrorSyncStatus(token) {
+  try {
+    const s = verifySession(token);
+    if (s.role !== 'it' && s.role !== 'admin') {
+      return { ok: false, error: 'Restricted to IT and Admin accounts.' };
+    }
+    const mirrorReport = await mirror.bridge('mirrorControl', { op: 'status', backupSpreadsheetId: mirrorDestination() })
+      .then(r => mirror.monitor(r.state)).catch(() => ({ unavailable: true }));
+    return {
+      ok: true,
+      destination: mirrorDestination() || null,
+      enabledTables: mirror.TABLES.map(t => ({ name: t.name, pk: t.pk })),
+      mirrorReport
+    };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
 async function runItManualSync(token) {
   const s = verifySession(token);
   if (s.role !== 'it') {
@@ -8136,6 +8155,7 @@ const HANDLERS = {
   saveBulkPageAccessMatrix,
   saveAgentPageAccess,
   getItSystemAndRaffleReport,
+  getMirrorSyncStatus,
   runItManualSync,
   verifyMirrorTables,
   runItManualAutoCapture,
