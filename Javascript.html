@@ -1656,12 +1656,11 @@
   }
 
   function lpStatusBadge_(row) {
-    if (row.excluded || row.family === 'RECRUITMENT') return '<span class="badge" style="background:#f1f5f9;color:#475569;">Recruitment Excluded</span>';
-    if (row.errors > 0) return '<span class="badge" style="background:#fee2e2;color:#991b1b;">Source Error</span>';
-    if (row.status === 'NEEDS_MAPPING') return '<span class="badge" style="background:#fef3c7;color:#92400e;">Needs Mapping</span>';
-    if (!row.enabled) return '<span class="badge" style="background:#fef9c3;color:#854d0e;">' + escapeHtml(row.status || 'Disabled') + '</span>';
-    if (row.lastSuccessAt) return '<span class="badge" style="background:#dcfce7;color:#166534;">Healthy</span>';
-    return '<span class="badge" style="background:#dbeafe;color:#1e40af;">Enabled</span>';
+    if (row.excluded || row.family === 'RECRUITMENT') return '<span class="lp-badge lp-badge-recruit">Recruitment Excluded</span>';
+    if (row.errors > 0) return '<span class="lp-badge lp-badge-error">Source Error</span>';
+    if (row.status === 'NEEDS_MAPPING') return '<span class="lp-badge lp-badge-mapping">Needs Mapping</span>';
+    if (!row.enabled) return '<span class="lp-badge lp-badge-disabled">Disabled</span>';
+    return '<span class="lp-badge lp-badge-active">Active</span>';
   }
 
   function showItLpSourceDetails_(key) {
@@ -1744,29 +1743,72 @@
       }
     }
 
-    var tbody = document.getElementById('it-lp-sources-body');
-    if (tbody && reg.length) {
-      tbody.innerHTML = reg.map(function (r) {
-        var safeKey = escapeHtml(r.key).replace(/'/g, '');
-        var tabTxt = (r.tabName || '—') + (r.gid !== '' ? ' (' + escapeHtml(String(r.gid)) + ')' : '');
-        var syncTxt = r.lastSuccessAt ? new Date(r.lastSuccessAt).toLocaleString() : '—';
-        var rowsTxt = r.processed ? (r.processed + ' (' + r.inserted + ' new)') : '0';
-        var syncBtn = r.enabled
-          ? '<button type="button" class="btn btn-primary btn-sm" onclick="triggerItLandingPageSync(\'' + safeKey + '\')">Sync Source</button> '
-          : '';
-        return '<tr>' +
-          '<td><strong>' + escapeHtml(r.agentLabel || '—') + '</strong></td>' +
-          '<td><code>' + escapeHtml(r.family || '') + '</code></td>' +
-          '<td>' + escapeHtml(r.label || r.key) + '</td>' +
-          '<td><small>' + tabTxt + '</small></td>' +
-          '<td>' + lpStatusBadge_(r) + '</td>' +
-          '<td><small>' + escapeHtml(syncTxt) + '</small></td>' +
-          '<td>' + escapeHtml(rowsTxt) + '</td>' +
-          '<td style="white-space:nowrap;">' + syncBtn +
-            '<button type="button" class="btn btn-outline btn-sm" onclick="refreshItLandingPageSyncStatus()">Refresh</button> ' +
-            '<button type="button" class="btn btn-outline btn-sm" onclick="showItLpSourceDetails_(\'' + safeKey + '\')">Details</button>' +
-          '</td>' +
-        '</tr>';
+    var container = document.getElementById('it-lp-grouped-sections');
+    if (container) {
+      var groups = [
+        { family: 'LEADS_LANDING_PAGE', title: 'Personal Branding / Leads Landing Pages', recruit: false },
+        { family: 'ALARA', title: 'ALARA', recruit: false },
+        { family: 'SAVIA', title: 'SAVIA', recruit: false },
+        { family: 'RECRUITMENT', title: 'Recruitment', recruit: true }
+      ];
+      container.innerHTML = groups.map(function (g) {
+        var rows = reg.filter(function (r) { return String(r.family || '') === g.family; });
+        var configured = rows.length;
+        var activeCount = rows.filter(function (r) { return r.enabled && !r.excluded && r.status !== 'NEEDS_MAPPING'; }).length;
+        var needsMapCount = rows.filter(function (r) { return !r.excluded && (r.status === 'NEEDS_MAPPING' || !r.spreadsheetId || r.gid === ''); }).length;
+
+        var countsHtml = g.recruit
+          ? '<span>Configured: ' + configured + '</span><span style="background:#e2e8f0;color:#334155;">Excluded from CRM Leads</span>'
+          : '<span>Configured: ' + configured + '</span><span>Active: ' + activeCount + '</span><span>Needs Mapping: ' + needsMapCount + '</span>';
+
+        var bodyRowsHtml = rows.length ? rows.map(function (r) {
+          var safeKey = escapeHtml(r.key).replace(/'/g, '');
+          var tabTxt = (r.tabName || '—') + (r.gid !== '' ? ' (' + escapeHtml(String(r.gid)) + ')' : '');
+          var syncTxt = r.lastSuccessAt ? new Date(r.lastSuccessAt).toLocaleString() : '—';
+          var rowsTxt = r.processed ? (r.processed + ' (' + r.inserted + ' new)') : '0';
+
+          var actions = [];
+          if (g.recruit) {
+            actions.push('<button type="button" class="btn btn-outline btn-sm" onclick="showItLpSourceDetails_(\'' + safeKey + '\')">Details</button>');
+          } else if (r.status === 'NEEDS_MAPPING' || !r.spreadsheetId || r.gid === '') {
+            actions.push('<button type="button" class="btn btn-primary btn-sm" onclick="openItLpSourceModal_(\'' + safeKey + '\')">Fix Mapping</button>');
+            actions.push('<button type="button" class="btn btn-outline btn-sm" onclick="showItLpSourceDetails_(\'' + safeKey + '\')">Details</button>');
+          } else if (r.enabled) {
+            actions.push('<button type="button" class="btn btn-primary btn-sm" onclick="triggerItLandingPageSync(\'' + safeKey + '\')">Sync Source</button>');
+            actions.push('<button type="button" class="btn btn-outline btn-sm" onclick="openItLpSourceModal_(\'' + safeKey + '\')">Edit</button>');
+            actions.push('<button type="button" class="btn btn-outline btn-sm" onclick="showItLpSourceDetails_(\'' + safeKey + '\')">Details</button>');
+          } else {
+            actions.push('<button type="button" class="btn btn-outline btn-sm" onclick="openItLpSourceModal_(\'' + safeKey + '\')">Enable / Edit</button>');
+            actions.push('<button type="button" class="btn btn-outline btn-sm" onclick="showItLpSourceDetails_(\'' + safeKey + '\')">Details</button>');
+          }
+
+          return '<tr>' +
+            '<td><strong>' + escapeHtml(r.agentLabel || '—') + '</strong></td>' +
+            '<td>' + escapeHtml(r.label || r.key) + '</td>' +
+            '<td><small>' + tabTxt + '</small></td>' +
+            '<td>' + lpStatusBadge_(r) + '</td>' +
+            '<td><small>' + escapeHtml(syncTxt) + '</small></td>' +
+            '<td>' + escapeHtml(rowsTxt) + '</td>' +
+            '<td><div class="lp-actions">' + actions.join('') + '</div></td>' +
+          '</tr>';
+        }).join('') : '<tr><td colspan="7" style="text-align:center;padding:14px;color:#64748b;">No sources configured in this group.</td></tr>';
+
+        var tableHtml = '<div class="table-wrap"><table><thead><tr>' +
+          '<th>Agent</th><th>Source</th><th>Tab</th><th>Status</th><th>Last Sync</th><th>Rows</th><th>Actions</th>' +
+          '</tr></thead><tbody>' + bodyRowsHtml + '</tbody></table></div>';
+
+        if (g.recruit) {
+          return '<details class="card lp-group-card">' +
+            '<summary class="lp-group-head" style="cursor:pointer;list-style:none;">' +
+              '<h3 style="margin:0;">' + escapeHtml(g.title) + '</h3>' +
+              '<div class="lp-group-counts">' + countsHtml + '</div>' +
+            '</summary>' + tableHtml + '</details>';
+        }
+        return '<div class="card lp-group-card">' +
+          '<div class="lp-group-head">' +
+            '<h3 style="margin:0;">' + escapeHtml(g.title) + '</h3>' +
+            '<div class="lp-group-counts">' + countsHtml + '</div>' +
+          '</div>' + tableHtml + '</div>';
       }).join('');
     }
   }
@@ -1836,32 +1878,125 @@
     }).runLandingPageSync(CURRENT_USER.calendarToken, opts);
   }
 
+  var IT_LP_DETECTED_HEADERS_ = [];
+  var IT_LP_DETECTED_TABS_ = [];
+
+  function renderItLpMappingControls_(headers, currentMap) {
+    var hm = currentMap || {};
+    var fields = [
+      { key: 'name', placeholder: 'Name', required: true },
+      { key: 'email', placeholder: 'Email', required: true },
+      { key: 'contact', placeholder: 'Phone / Mobile', required: false },
+      { key: 'createdAt', placeholder: 'Timestamp / FirstSeenDate', required: false },
+      { key: 'budget', placeholder: 'Budget', required: false },
+      { key: 'location', placeholder: 'Location', required: false },
+      { key: 'property', placeholder: 'Property', required: false }
+    ];
+    fields.forEach(function (f) {
+      var wrap = document.getElementById('it-lp-map-' + f.key + '-wrap');
+      if (!wrap) return;
+      var cur = hm[f.key] != null ? String(hm[f.key]) : '';
+      if (headers && headers.length) {
+        var opts = '<option value="">' + (f.required ? '— Select column —' : '— None / Auto —') + '</option>';
+        var matched = '';
+        headers.forEach(function (h) {
+          if (!matched && cur && h.toLowerCase() === cur.toLowerCase()) matched = h;
+        });
+        if (!matched && f.key === 'name') matched = headers.find(function (h) { return /^(full\s*name|name|customer\s*name|client\s*name|buyer\s*name|first\s*name)$/i.test(h); }) || '';
+        if (!matched && f.key === 'email') matched = headers.find(function (h) { return /^(email|email\s*address)$/i.test(h); }) || '';
+        if (!matched && f.key === 'contact') matched = headers.find(function (h) { return /^(phone|mobile|mobile\s*number|contact\s*number|contact\s*no\.?)$/i.test(h); }) || '';
+        if (!matched && f.key === 'createdAt') matched = headers.find(function (h) { return /^(timestamp|firstseendate|first\s*seen\s*date|date\s*submitted|created\s*at)$/i.test(h); }) || '';
+        if (!matched && f.key === 'budget') matched = headers.find(function (h) { return /^budget$/i.test(h); }) || '';
+        if (!matched && f.key === 'location') matched = headers.find(function (h) { return /^(location|preferred\s*location|preferred\s*area)$/i.test(h); }) || '';
+        if (!matched && f.key === 'property') matched = headers.find(function (h) { return /^(property|property\s*type|property\s*interest)$/i.test(h); }) || '';
+        headers.forEach(function (h) {
+          var sel = (h === matched) ? ' selected' : '';
+          opts += '<option value="' + escapeHtml(h) + '"' + sel + '>' + escapeHtml(h) + '</option>';
+        });
+        wrap.innerHTML = '<select id="it-lp-map-' + f.key + '" class="input">' + opts + '</select>';
+      } else {
+        wrap.innerHTML = '<input type="text" id="it-lp-map-' + f.key + '" class="input" value="' + escapeHtml(cur) + '" placeholder="' + escapeHtml(f.placeholder) + '" />';
+      }
+    });
+  }
+
   function openItLpAddSourceModal() {
-    var modal = document.getElementById('it-lp-add-modal');
+    openItLpSourceModal_('');
+  }
+
+  function openItLpSourceModal_(key) {
+    var modal = document.getElementById('it-lp-source-modal');
+    var titleEl = document.getElementById('it-lp-modal-title');
     var err = document.getElementById('it-lp-add-error');
+    var prevBox = document.getElementById('it-lp-preview-box');
+    var tabWrap = document.getElementById('it-lp-tab-select-wrap');
+    var enWrap = document.getElementById('it-lp-edit-enabled-wrap');
+    var enChk = document.getElementById('it-lp-edit-enabled');
+    var hintEl = document.getElementById('it-lp-inspect-hint');
+
+    IT_LP_DETECTED_HEADERS_ = [];
+    IT_LP_DETECTED_TABS_ = [];
     if (err) { err.hidden = true; err.textContent = ''; }
-    if (modal) modal.hidden = false;
+    if (prevBox) { prevBox.hidden = true; prevBox.innerHTML = ''; }
+    if (tabWrap) tabWrap.hidden = true;
+    if (hintEl) hintEl.textContent = 'Run Inspect Source to populate header dropdowns, or enter column names.';
+
+    var reg = (IT_LP_STATUS_CACHE_ && IT_LP_STATUS_CACHE_.registry) || [];
+    var row = key ? reg.find(function (r) { return r.key === key; }) : null;
+
+    document.getElementById('it-lp-edit-key').value = row ? row.key : '';
+    document.getElementById('it-lp-add-agent').value = row ? (row.agentLabel || '') : '';
+    document.getElementById('it-lp-add-family').value = row ? (row.family || 'LEADS_LANDING_PAGE') : 'LEADS_LANDING_PAGE';
+    document.getElementById('it-lp-add-label').value = row ? (row.label || '') : '';
+    document.getElementById('it-lp-add-url').value = row ? (row.spreadsheetId || '') : '';
+    document.getElementById('it-lp-add-gid').value = row && row.gid !== '' ? String(row.gid) : '';
+    document.getElementById('it-lp-add-tab').value = row ? (row.tabName || '') : '';
+
+    if (enWrap && enChk) {
+      enWrap.hidden = !row;
+      enChk.checked = !!(row && row.enabled);
+    }
+    if (titleEl) {
+      titleEl.textContent = row
+        ? ((row.status === 'NEEDS_MAPPING' || !row.spreadsheetId) ? 'Fix Mapping: ' + (row.label || row.agentLabel) : 'Edit Source: ' + (row.label || row.agentLabel))
+        : 'Add Landing Page Source';
+    }
+    renderItLpMappingControls_([], row && row.headerMap ? row.headerMap : { name: 'Name', email: 'Email' });
+    if (modal) modal.classList.add('active');
+  }
+
+  function closeItLpSourceModal() {
+    var modal = document.getElementById('it-lp-source-modal');
+    if (modal) modal.classList.remove('active');
   }
 
   function closeItLpAddSourceModal() {
-    var modal = document.getElementById('it-lp-add-modal');
-    if (modal) modal.hidden = true;
+    closeItLpSourceModal();
   }
 
-  function submitItLpAddSource() {
-    if (!isItRole() || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
-    var val = function (id) { var el = document.getElementById(id); return el ? String(el.value || '').trim() : ''; };
-    var errEl = document.getElementById('it-lp-add-error');
-    var btn = document.getElementById('it-lp-add-save-btn');
-    if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
+  function onItLpTabSelected_() {
+    var sel = document.getElementById('it-lp-tab-select');
+    if (!sel || !sel.value) return;
+    var gidEl = document.getElementById('it-lp-add-gid');
+    var tabEl = document.getElementById('it-lp-add-tab');
+    var tab = IT_LP_DETECTED_TABS_.find(function (t) { return String(t.gid) === String(sel.value); });
+    if (gidEl) gidEl.value = String(sel.value);
+    if (tabEl && tab) tabEl.value = tab.name || '';
+    inspectItLpSource();
+  }
 
-    var payload = {
+  function collectItLpModalPayload_() {
+    var val = function (id) { var el = document.getElementById(id); return el ? String(el.value || '').trim() : ''; };
+    var enChk = document.getElementById('it-lp-edit-enabled');
+    return {
+      key: val('it-lp-edit-key'),
       agentLabel: val('it-lp-add-agent'),
       family: val('it-lp-add-family'),
       label: val('it-lp-add-label'),
       spreadsheetUrlOrId: val('it-lp-add-url'),
       gid: val('it-lp-add-gid'),
       tabName: val('it-lp-add-tab'),
+      enabled: !!(enChk && enChk.checked),
       headerMap: {
         name: val('it-lp-map-name'),
         email: val('it-lp-map-email'),
@@ -1872,21 +2007,121 @@
         property: val('it-lp-map-property')
       }
     };
+  }
 
-    if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+  function inspectItLpSource() {
+    if (!isItRole() || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    var btn = document.getElementById('it-lp-inspect-btn');
+    var errEl = document.getElementById('it-lp-add-error');
+    var hintEl = document.getElementById('it-lp-inspect-hint');
+    var payload = collectItLpModalPayload_();
+    if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
+    if (btn) { btn.disabled = true; btn.textContent = 'Inspecting…'; }
+
     google.script.run.withSuccessHandler(function (res) {
-      if (btn) { btn.disabled = false; btn.textContent = 'Save Source'; }
+      if (btn) { btn.disabled = false; btn.textContent = 'Inspect Source'; }
       if (!res || !res.ok) {
-        if (errEl) { errEl.hidden = false; errEl.textContent = (res && res.error) || 'Failed to save source.'; }
+        if (errEl) { errEl.hidden = false; errEl.textContent = sanitizeItLpError_(res && res.error); }
         return;
       }
-      closeItLpAddSourceModal();
-      showToast('Landing Page source added.');
+      if (res.gid !== undefined && res.gid !== null) document.getElementById('it-lp-add-gid').value = String(res.gid);
+      if (res.tabName) document.getElementById('it-lp-add-tab').value = res.tabName;
+
+      IT_LP_DETECTED_TABS_ = Array.isArray(res.tabs) ? res.tabs : [];
+      var tabWrap = document.getElementById('it-lp-tab-select-wrap');
+      var tabSel = document.getElementById('it-lp-tab-select');
+      if (tabWrap && tabSel && IT_LP_DETECTED_TABS_.length) {
+        tabWrap.hidden = false;
+        tabSel.innerHTML = IT_LP_DETECTED_TABS_.map(function (t) {
+          var sel = Number(t.gid) === Number(res.gid) ? ' selected' : '';
+          return '<option value="' + escapeHtml(String(t.gid)) + '"' + sel + '>' + escapeHtml(t.name) + ' (gid=' + escapeHtml(String(t.gid)) + ')</option>';
+        }).join('');
+      }
+      IT_LP_DETECTED_HEADERS_ = Array.isArray(res.headers) ? res.headers : [];
+      renderItLpMappingControls_(IT_LP_DETECTED_HEADERS_, payload.headerMap);
+      if (hintEl) hintEl.textContent = 'Detected ' + IT_LP_DETECTED_HEADERS_.length + ' headers · ' + Number(res.rowCount || 0) + ' non-empty rows.';
+    }).withFailureHandler(function (err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Inspect Source'; }
+      if (errEl) { errEl.hidden = false; errEl.textContent = sanitizeItLpError_(err); }
+    }).inspectLandingPageSource(CURRENT_USER.calendarToken, {
+      spreadsheetUrlOrId: payload.spreadsheetUrlOrId,
+      gid: payload.gid
+    });
+  }
+
+  function previewItLpSource() {
+    if (!isItRole() || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    var btn = document.getElementById('it-lp-preview-btn');
+    var errEl = document.getElementById('it-lp-add-error');
+    var box = document.getElementById('it-lp-preview-box');
+    var payload = collectItLpModalPayload_();
+    if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
+    if (box) { box.hidden = true; box.innerHTML = ''; }
+    if (btn) { btn.disabled = true; btn.textContent = 'Previewing…'; }
+
+    google.script.run.withSuccessHandler(function (res) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Preview Source'; }
+      if (!res || !res.ok) {
+        if (errEl) { errEl.hidden = false; errEl.textContent = sanitizeItLpError_(res && res.error); }
+        return;
+      }
+      if (!box) return;
+      box.hidden = false;
+      var c = res.counts || {};
+      var samplesHtml = (res.samples || []).map(function (s) {
+        return '<tr>' +
+          '<td>' + escapeHtml(s.name || '—') + '</td>' +
+          '<td>' + escapeHtml(s.email || '—') + '</td>' +
+          '<td>' + escapeHtml(s.contact || '—') + '</td>' +
+          '<td><span class="lp-badge ' + (s.queueStatus === 'READY' ? 'lp-badge-active' : (s.queueStatus === 'TEST' ? 'lp-badge-disabled' : 'lp-badge-mapping')) + '">' + escapeHtml(s.queueStatus) + '</span></td>' +
+        '</tr>';
+      }).join('');
+      box.innerHTML =
+        '<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:6px;">' +
+          '<span><strong>Agent:</strong> ' + escapeHtml(res.agentOwner || '—') + (res.agentResolved ? '' : ' <em style="color:#b45309;">(Unresolved in Agent_Accounts)</em>') + '</span>' +
+          '<span><strong>Tab:</strong> ' + escapeHtml(res.tabName || '') + ' (' + escapeHtml(String(res.gid)) + ')</span>' +
+        '</div>' +
+        '<div style="margin-bottom:8px;">' +
+          '<strong>Rows:</strong> ' + Number(res.detectedRows || 0) +
+          ' · <strong>READY:</strong> ' + Number(c.ready || 0) +
+          ' · <strong>INCOMPLETE:</strong> ' + Number(c.incomplete || 0) +
+          ' · <strong>TEST:</strong> ' + Number(c.test || 0) +
+          (!res.headersValid ? (' <span style="color:#991b1b;">(' + escapeHtml(res.headerError) + ')</span>') : '') +
+        '</div>' +
+        (samplesHtml ? ('<div class="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Phone</th><th>Queue</th></tr></thead><tbody>' + samplesHtml + '</tbody></table></div>') : '<div>No sample rows found.</div>');
+    }).withFailureHandler(function (err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Preview Source'; }
+      if (errEl) { errEl.hidden = false; errEl.textContent = sanitizeItLpError_(err); }
+    }).previewLandingPageSource(CURRENT_USER.calendarToken, payload);
+  }
+
+  function saveItLpSource(mode) {
+    if (!isItRole() || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    var errEl = document.getElementById('it-lp-add-error');
+    var saveBtn = document.getElementById('it-lp-save-btn');
+    var enBtn = document.getElementById('it-lp-save-enable-btn');
+    if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
+
+    var payload = collectItLpModalPayload_();
+    payload.mode = mode || 'save';
+    if (saveBtn) saveBtn.disabled = true;
+    if (enBtn) enBtn.disabled = true;
+
+    google.script.run.withSuccessHandler(function (res) {
+      if (saveBtn) saveBtn.disabled = false;
+      if (enBtn) enBtn.disabled = false;
+      if (!res || !res.ok) {
+        if (errEl) { errEl.hidden = false; errEl.textContent = sanitizeItLpError_(res && res.error); }
+        return;
+      }
+      closeItLpSourceModal();
+      showToast(mode === 'save_and_enable' ? 'Landing Page source saved and enabled.' : 'Landing Page source saved.');
       refreshItLandingPageSyncStatus();
     }).withFailureHandler(function (err) {
-      if (btn) { btn.disabled = false; btn.textContent = 'Save Source'; }
+      if (saveBtn) saveBtn.disabled = false;
+      if (enBtn) enBtn.disabled = false;
       if (errEl) { errEl.hidden = false; errEl.textContent = sanitizeItLpError_(err); }
-    }).addLandingPageSource(CURRENT_USER.calendarToken, payload);
+    }).saveLandingPageSource(CURRENT_USER.calendarToken, payload);
   }
 
   function triggerItManualCapture() {

@@ -9038,8 +9038,7 @@ async function getLandingPageSyncStatus(token) {
     } catch {}
   }
   const srcStates = state.sources || {};
-  const baseKeys = new Set(landingPages.LANDING_PAGE_SOURCE_REGISTRY.map(s => s.key));
-  const combinedRegistry = landingPages.LANDING_PAGE_SOURCE_REGISTRY.concat(customSources.filter(cs => !baseKeys.has(cs.key)));
+  const combinedRegistry = landingPages.mergeLandingSourceRegistry(landingPages.LANDING_PAGE_SOURCE_REGISTRY, customSources);
   const registry = combinedRegistry.map(s => {
     const st = srcStates[s.key] || {};
     return {
@@ -9051,6 +9050,7 @@ async function getLandingPageSyncStatus(token) {
       tabName: s.tabName || '',
       spreadsheetId: s.spreadsheetId || '',
       gid: s.gid === null || s.gid === undefined ? '' : s.gid,
+      headerMap: s.headerMap || null,
       enabled: !!s.enabled,
       excluded: !!s.excluded,
       status: s.status || (s.enabled ? 'ENABLED' : 'DISABLED'),
@@ -9075,10 +9075,36 @@ async function getLandingPageSyncStatus(token) {
   return { ok: true, summary, lastSync: state.updatedAt || '', sources: srcStates, registry };
 }
 
-async function addLandingPageSource(token, data = {}) {
+async function inspectLandingPageSource(token, data = {}) {
+  const user = verifyItRoleForFbPages_(token);
+  if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
+  try {
+    return await landingPages.inspectLandingPageSourceReadOnly(
+      data && (data.spreadsheetUrlOrId || data.spreadsheetId),
+      data && data.gid
+    );
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+async function previewLandingPageSource(token, data = {}) {
+  const user = verifyItRoleForFbPages_(token);
+  if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
+  try {
+    const agentAccounts = await sbSelectAll('Agent_Accounts', 'select=id,name,email,status');
+    return await landingPages.previewLandingPageSourceReadOnly(data || {}, agentAccounts);
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+async function saveLandingPageSource(token, data = {}) {
   const user = verifyItRoleForFbPages_(token);
   if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
 
+  const existingKey = String((data && data.key) || '').trim();
+  const mode = String((data && data.mode) || 'save').trim();
   const agentLabel = String((data && data.agentLabel) || '').trim();
   const label = String((data && data.label) || '').trim();
   const family = String((data && data.family) || 'LEADS_LANDING_PAGE').trim().toUpperCase();
@@ -9090,25 +9116,55 @@ async function addLandingPageSource(token, data = {}) {
 
   if (!agentLabel) return { ok: false, error: 'Agent is required.' };
   if (!label) return { ok: false, error: 'Landing Page Name is required.' };
-  if (!parsedRef.spreadsheetId) return { ok: false, error: 'Valid Google Spreadsheet URL or ID is required.' };
-  if (parsedRef.gid === null) return { ok: false, error: 'Valid numeric Tab / gid is required.' };
-  if (!landingPages.BUYER_FAMILIES.has(family)) return { ok: false, error: 'Invalid Source Family (RECRUITMENT is excluded).' };
-  if (!nameHeader || !emailHeader) return { ok: false, error: 'Required header mappings: Name and Email.' };
+
+  const isRecruitment = family === 'RECRUITMENT';
+  if (!isRecruitment && !landingPages.BUYER_FAMILIES.has(family)) {
+    return { ok: false, error: 'Invalid Source Family.' };
+  }
+
+  const hasRequiredMapping = !!(parsedRef.spreadsheetId && parsedRef.gid !== null && nameHeader && emailHeader);
+  if (mode === 'save_and_enable') {
+    if (isRecruitment) return { ok: false, error: 'Recruitment sources are permanently excluded from CRM buyer sync.' };
+    if (!hasRequiredMapping) {
+      return { ok: false, error: 'Complete Spreadsheet URL/ID, numeric gid, Name column, and Email column before enabling.' };
+    }
+  }
+
+  let enabled = false;
+  let excluded = isRecruitment;
+  let status = 'NEEDS_MAPPING';
+  let reason = '';
+  if (isRecruitment) {
+    enabled = false;
+    excluded = true;
+    status = 'EXCLUDED_RECRUITMENT';
+    reason = 'Recruitment excluded from CRM buyer Leads';
+  } else if (!hasRequiredMapping) {
+    enabled = false;
+    status = 'NEEDS_MAPPING';
+    reason = 'Incomplete source URL, gid, or Name/Email mapping';
+  } else if (mode === 'save_and_enable' || data.enabled === true) {
+    enabled = true;
+    status = 'VERIFIED_ENABLED';
+  } else {
+    enabled = false;
+    status = 'DISABLED';
+  }
 
   const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 28) || 'source';
-  const key = `custom-${slug}-${parsedRef.gid}-${Date.now().toString(36)}`;
+  const key = existingKey || `custom-${slug}-${parsedRef.gid !== null ? parsedRef.gid : '0'}-${Date.now().toString(36)}`;
   const source = {
     __type: 'landing-page-custom-source',
     archivedAt: '__config__',
     key,
     family,
-    sourceType: 'BUYER_LEAD',
+    sourceType: isRecruitment ? 'RECRUITMENT' : 'BUYER_LEAD',
     agentLabel,
     canonicalAgentEmail: '',
     agentAccountId: '',
-    spreadsheetId: parsedRef.spreadsheetId,
+    spreadsheetId: parsedRef.spreadsheetId || '',
     gid: parsedRef.gid,
-    tabName: tabName || `gid_${parsedRef.gid}`,
+    tabName: tabName || (parsedRef.gid !== null ? `gid_${parsedRef.gid}` : ''),
     label,
     headerMap: {
       name: nameHeader,
@@ -9119,17 +9175,41 @@ async function addLandingPageSource(token, data = {}) {
       location: String(hm.location || '').trim(),
       property: String(hm.property || '').trim()
     },
-    enabled: true,
-    status: 'VERIFIED_ENABLED',
-    createdBy: user.email,
-    createdAt: new Date().toISOString()
+    enabled,
+    excluded,
+    status,
+    reason,
+    updatedBy: user.email,
+    updatedAt: new Date().toISOString()
   };
 
-  await sbFetch('Facebook_Post_Log', {
-    method: 'POST',
-    body: [{ _sheet_row: Date.now(), submission: JSON.stringify(source) }]
+  const existingRows = await sbSelectAll(
+    'Facebook_Post_Log',
+    `select=submission,_sheet_row&submission=like.*${encodeURIComponent('"__type":"landing-page-custom-source"')}*&order=_sheet_row.desc`
+  ).catch(() => []);
+  const matchRow = existingRows.find(r => {
+    try {
+      const p = JSON.parse(r.submission || '{}');
+      return p && p.__type === 'landing-page-custom-source' && p.key === key;
+    } catch { return false; }
   });
+
+  if (matchRow && matchRow._sheet_row) {
+    await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(matchRow._sheet_row))}`, {
+      method: 'PATCH',
+      body: { submission: JSON.stringify(source), db_updated_at: source.updatedAt }
+    });
+  } else {
+    await sbFetch('Facebook_Post_Log', {
+      method: 'POST',
+      body: [{ _sheet_row: Date.now(), submission: JSON.stringify(source) }]
+    });
+  }
   return { ok: true, source };
+}
+
+async function addLandingPageSource(token, data = {}) {
+  return saveLandingPageSource(token, Object.assign({}, data || {}, { mode: 'save_and_enable', key: '' }));
 }
 
 const FB_PAGE_REQUEST_STATUSES = new Set(['Pending', 'In Review', 'Access Granted', 'Connected', 'Rejected']);
@@ -9376,7 +9456,10 @@ const HANDLERS = {
   registerPushSubscription,
   removePushSubscription,
   getPushSubscriptionStatus,
-  addLandingPageSource
+  addLandingPageSource,
+  inspectLandingPageSource,
+  previewLandingPageSource,
+  saveLandingPageSource
 };
 
 module.exports = async function handler(req, res) {

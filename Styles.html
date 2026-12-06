@@ -3490,8 +3490,25 @@ body:has(#page-leads.active){height:auto;min-height:100%;overflow:visible;}
   .gfb-add-menu-wrap { width: 100%; }
   .gfb-add-menu-wrap > button { width: 100%; }
   .gfb-add-menu { left: 0; right: 0; width: 100%; }
-  #modal-gfb-single, #modal-gfb-bulk { padding: 12px; }
+  #modal-gfb-single, #modal-gfb-bulk, #it-lp-source-modal { padding: 12px; }
   .modal.gfb-modal-sm, .modal.gfb-modal-lg { width: calc(100vw - 24px); max-width: calc(100vw - 24px); padding: 18px 16px; }
   .gfb-form-grid { grid-template-columns: 1fr; }
+  .lp-actions { flex-direction: column; align-items: stretch; }
 }
+.lp-badge { display: inline-block; white-space: nowrap; padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 700; line-height: 1.2; }
+.lp-badge-active { background: #dcfce7; color: #166534; }
+.lp-badge-disabled { background: #f1f5f9; color: #475569; }
+.lp-badge-mapping { background: #fef3c7; color: #92400e; }
+.lp-badge-error { background: #fee2e2; color: #991b1b; }
+.lp-badge-recruit { background: #e2e8f0; color: #334155; }
+.lp-group-card { margin-bottom: 14px; }
+.lp-group-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.lp-group-counts { display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px; color: #475569; }
+.lp-group-counts span { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 999px; padding: 2px 9px; white-space: nowrap; }
+.lp-actions { display: flex; gap: 6px; flex-wrap: nowrap; align-items: center; }
+.lp-preview-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; font-size: 12px; color: #334155; }
+.lp-modal-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; }
+.lp-modal-head h2 { margin: 0; }
+.lp-modal-close { background: transparent; border: 0; font-size: 22px; line-height: 1; color: #64748b; cursor: pointer; padding: 4px 8px; border-radius: 6px; }
+.lp-modal-close:hover { background: #f1f5f9; color: var(--navy-dark); }
 </style>
