@@ -3715,6 +3715,7 @@ async function loadAllFacebookPages() {
           name: String(cfg.name).trim(),
           version: String(cfg.version || defaultVersion).trim() || defaultVersion,
           accessToken: String(cfg.accessToken || '').trim(),
+          status: String(cfg.status || 'active').trim().toLowerCase() === 'inactive' ? 'inactive' : 'active',
           agentEmails: Array.isArray(cfg.agentEmails)
             ? cfg.agentEmails.map(e => String(e || '').trim().toLowerCase()).filter(Boolean)
             : [],
@@ -4030,14 +4031,113 @@ async function getPostAssignmentAgents(token) {
   }
 }
 
+async function verifyFacebookPageReadiness_(page) {
+  const id = String((page && page.id) || '').trim();
+  const version = String((page && page.version) || process.env.FACEBOOK_API_VERSION || 'v26.0').trim() || 'v26.0';
+  const accessToken = String((page && page.accessToken) || '').trim();
+  const isActive = String((page && page.status) || 'active').trim().toLowerCase() !== 'inactive';
+
+  if (!accessToken) {
+    return {
+      tokenStatus: 'Missing Token',
+      permissionsOk: false,
+      webhookStatus: 'Not Checked',
+      readiness: isActive ? 'Token Invalid' : 'Inactive',
+      readyForAutoCapture: false
+    };
+  }
+
+  const graphGet = async (path) => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    try {
+      const res = await fetch(`https://graph.facebook.com/${version}/${path}`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: ctrl.signal
+      });
+      const body = await res.json().catch(() => ({}));
+      return { ok: res.ok && !body.error, status: res.status, body };
+    } catch (e) {
+      return { ok: false, status: 0, body: { error: { message: e && e.message } } };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const pageCheck = await graphGet(`${encodeURIComponent(id)}?fields=id,name`);
+  if (!pageCheck.ok || String(pageCheck.body && pageCheck.body.id) !== id) {
+    const code = pageCheck.body && pageCheck.body.error && pageCheck.body.error.code;
+    const isPerm = code === 10 || code === 200;
+    return {
+      tokenStatus: isPerm ? 'Connected' : 'Token Invalid',
+      permissionsOk: !isPerm,
+      webhookStatus: 'Not Checked',
+      readiness: isPerm ? 'Permissions Missing' : 'Token Invalid',
+      readyForAutoCapture: false
+    };
+  }
+
+  const subCheck = await graphGet(`${encodeURIComponent(id)}/subscribed_apps`);
+  let permissionsOk = true;
+  let webhookStatus = 'Webhook Not Subscribed';
+  if (!subCheck.ok) {
+    const code = subCheck.body && subCheck.body.error && subCheck.body.error.code;
+    if (code === 10 || code === 200) permissionsOk = false;
+  } else if (Array.isArray(subCheck.body && subCheck.body.data) && subCheck.body.data.length > 0) {
+    const hasMessages = subCheck.body.data.some(app =>
+      !Array.isArray(app.subscribed_fields) || app.subscribed_fields.length === 0 || app.subscribed_fields.includes('messages')
+    );
+    if (hasMessages) webhookStatus = 'Subscribed';
+  }
+
+  const readyForAutoCapture = isActive && permissionsOk && webhookStatus === 'Subscribed';
+  const readiness = !isActive ? 'Inactive'
+    : !permissionsOk ? 'Permissions Missing'
+    : webhookStatus !== 'Subscribed' ? 'Webhook Not Subscribed'
+    : 'Ready for Auto-Capture';
+
+  return {
+    tokenStatus: 'Connected',
+    permissionsOk,
+    webhookStatus,
+    readiness,
+    readyForAutoCapture,
+    resolvedName: String((pageCheck.body && pageCheck.body.name) || '')
+  };
+}
+
+async function syncFbPageAccessRow_(pageId, pageName, updatedBy) {
+  try {
+    const accessState = await loadFbPageAccessMap();
+    if (accessState && accessState.missingTable) return;
+    const prev = accessState && accessState.map ? accessState.map.get(pageId) : null;
+    const nowIso = new Date().toISOString();
+    const row = {
+      page_id: pageId,
+      page_name: pageName,
+      assigned_agents: prev ? prev.assigned_agents : [],
+      updated_at: nowIso,
+      updated_by: String(updatedBy || '').trim().toLowerCase()
+    };
+    await sbFetch('FB_Page_Access?on_conflict=page_id', {
+      method: 'POST',
+      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+      body: [row]
+    });
+    invalidateMemo('fbPageAccess:');
+  } catch (ignore) {}
+}
+
 async function connectFacebookPage(token, data) {
   try {
     const user = await inboxVerifyUser(token);
     if (!user.admin) return { ok: false, error: 'Only an admin can connect Facebook Pages.' };
     const input = data || {};
     const id = String(input.id || '').trim();
+    const inputName = String(input.name || '').trim();
+    const status = String(input.status || 'active').trim().toLowerCase() === 'inactive' ? 'inactive' : 'active';
     let accessToken = String(input.accessToken || '').trim();
-    const version = String(input.version || '').trim();
+    const version = String(input.version || 'v26.0').trim() || 'v26.0';
     const editingId = String(input.editingId || '').trim();
     if (editingId && editingId !== id) {
       return { ok: false, error: 'Facebook Page ID cannot change during an edit. Connect another Page instead.' };
@@ -4060,18 +4160,20 @@ async function connectFacebookPage(token, data) {
     try { body = await res.json(); } catch (e) {
       return { ok: false, error: 'Unable to connect Page. Facebook could not verify this Page. Check the API version and token.' };
     }
-    if (!res.ok || !body || String(body.id) !== id || !body.name) {
+    if (!res.ok || !body || String(body.id) !== id || !(body.name || inputName)) {
       return { ok: false, error: 'Unable to connect Page. Facebook could not verify this Page. Check the Page ID, API version, and Page token.' };
     }
 
+    const pageName = String(body.name || inputName).trim();
     const nowIso = new Date().toISOString();
     const cfgObj = {
       __type: 'facebook-page-config',
       archivedAt: '__config__',
       id,
-      name: String(body.name),
+      name: pageName,
       accessToken,
       version,
+      status,
       agentEmails: prev && Array.isArray(prev.agentEmails) ? prev.agentEmails : [],
       verifiedAt: nowIso,
       connectedAt: (prev && (prev.connectedAt || prev.verifiedAt)) || nowIso
@@ -4088,8 +4190,25 @@ async function connectFacebookPage(token, data) {
         body: [{ _sheet_row: Date.now(), submission: JSON.stringify(cfgObj) }]
       });
     }
+    await syncFbPageAccessRow_(id, pageName, user.email);
     invalidateMemo('fbPages:');
-    return { ok: true, page: { id, name: String(body.name) } };
+
+    const readiness = await verifyFacebookPageReadiness_({ id, version, accessToken, status });
+    return {
+      ok: true,
+      action: prev ? 'updated' : 'added',
+      page: {
+        id,
+        name: pageName,
+        status,
+        version,
+        hasToken: true,
+        tokenStatus: readiness.tokenStatus,
+        webhookStatus: readiness.webhookStatus,
+        readiness: readiness.readiness,
+        readyForAutoCapture: readiness.readyForAutoCapture
+      }
+    };
   } catch (e) {
     return { ok: false, error: 'Unable to connect Page. ' + String(e.message || e) };
   }
@@ -4181,21 +4300,36 @@ async function bulkImportFacebookPages(token, rawJson, versionInput) {
 
     const existing = await loadAllFacebookPages();
     const byId = new Map(existing.map(p => [p.id, p]));
+    const seenBatch = new Set();
     const nowIso = new Date().toISOString();
     let imported = 0;
     let updated = 0;
     let skipped = 0;
+    let failed = 0;
     const toInsert = [];
+    const results = [];
 
     for (let i = 0; i < list.length; i++) {
       const item = list[i] || {};
       const id = String(item.id || '').trim();
       const name = String(item.name || '').trim();
       const accessToken = String(item.access_token || item.accessToken || '').trim();
-      if (!/^\d{1,30}$/.test(id) || !name || !accessToken) {
+      const status = String(item.status || 'active').trim().toLowerCase() === 'inactive' ? 'inactive' : 'active';
+      if (!/^\d{1,30}$/.test(id) || !name || !accessToken || seenBatch.has(id)) {
         skipped++;
+        results.push({
+          id: id || '(missing)',
+          name: name || '(invalid row)',
+          action: 'Skipped',
+          tokenStatus: accessToken ? 'Unchecked' : 'Missing Token',
+          webhookStatus: 'Not Checked',
+          readiness: 'Skipped',
+          readyForAutoCapture: false,
+          error: seenBatch.has(id) ? 'Duplicate page_id in batch' : 'Missing valid id, name, or access_token'
+        });
         continue;
       }
+      seenBatch.add(id);
       const prev = byId.get(id);
       const cfgObj = {
         __type: 'facebook-page-config',
@@ -4204,19 +4338,46 @@ async function bulkImportFacebookPages(token, rawJson, versionInput) {
         name,
         accessToken,
         version,
+        status,
         agentEmails: prev && Array.isArray(prev.agentEmails) ? prev.agentEmails : [],
         verifiedAt: nowIso,
         connectedAt: (prev && (prev.connectedAt || prev.verifiedAt)) || nowIso
       };
-      if (prev && prev._sheet_row) {
-        await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(prev._sheet_row))}`, {
-          method: 'PATCH',
-          body: { submission: JSON.stringify(cfgObj), db_updated_at: nowIso }
+      try {
+        if (prev && prev._sheet_row) {
+          await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(prev._sheet_row))}`, {
+            method: 'PATCH',
+            body: { submission: JSON.stringify(cfgObj), db_updated_at: nowIso }
+          });
+          updated++;
+        } else {
+          toInsert.push({ _sheet_row: Date.now() + i, submission: JSON.stringify(cfgObj) });
+          imported++;
+        }
+        await syncFbPageAccessRow_(id, name, user.email);
+        const readiness = await verifyFacebookPageReadiness_({ id, version, accessToken, status });
+        results.push({
+          id,
+          name,
+          action: prev ? 'Updated' : 'Added',
+          tokenStatus: readiness.tokenStatus,
+          webhookStatus: readiness.webhookStatus,
+          readiness: readiness.readiness,
+          readyForAutoCapture: readiness.readyForAutoCapture,
+          error: ''
         });
-        updated++;
-      } else {
-        toInsert.push({ _sheet_row: Date.now() + i, submission: JSON.stringify(cfgObj) });
-        imported++;
+      } catch (rowErr) {
+        failed++;
+        results.push({
+          id,
+          name,
+          action: 'Failed',
+          tokenStatus: 'Error',
+          webhookStatus: 'Error',
+          readiness: 'Failed',
+          readyForAutoCapture: false,
+          error: String((rowErr && rowErr.message) || rowErr)
+        });
       }
     }
 
@@ -4224,9 +4385,63 @@ async function bulkImportFacebookPages(token, rawJson, versionInput) {
       await sbFetch('Facebook_Post_Log', { method: 'POST', body: toInsert });
     }
     invalidateMemo('fbPages:');
-    return { ok: true, imported, updated, skipped };
+    return { ok: true, imported, updated, skipped, failed, results };
   } catch (e) {
     return { ok: false, error: e.message };
+  }
+}
+
+async function getFacebookPagesDirectory(token, verifyLive) {
+  try {
+    const user = await inboxVerifyUser(token);
+    if (!user.admin) return { ok: false, error: 'Only admins can manage Facebook Pages.' };
+    const pages = await loadAllFacebookPages();
+    const out = [];
+    for (let i = 0; i < pages.length; i++) {
+      const p = pages[i];
+      let readiness = {
+        tokenStatus: p.accessToken ? 'Connected' : 'Missing Token',
+        webhookStatus: 'Unchecked',
+        readiness: p.accessToken ? (p.status === 'inactive' ? 'Inactive' : 'Connected') : 'Token Invalid',
+        readyForAutoCapture: false
+      };
+      if (verifyLive) {
+        readiness = await verifyFacebookPageReadiness_(p);
+      }
+      out.push({
+        id: p.id,
+        name: p.name,
+        version: p.version || 'v26.0',
+        status: p.status || 'active',
+        hasToken: !!p.accessToken,
+        tokenStatus: readiness.tokenStatus,
+        webhookStatus: readiness.webhookStatus,
+        readiness: readiness.readiness,
+        readyForAutoCapture: !!readiness.readyForAutoCapture,
+        assignedAgentsCount: Array.isArray(p.agentEmails) ? p.agentEmails.length : 0,
+        assignedAgents: Array.isArray(p.agentEmails) ? p.agentEmails.slice() : [],
+        verifiedAt: p.verifiedAt || '',
+        connectedAt: p.connectedAt || ''
+      });
+    }
+    return { ok: true, pages: out };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+async function verifySingleFacebookPage(token, pageId) {
+  try {
+    const user = await inboxVerifyUser(token);
+    if (!user.admin) return { ok: false, error: 'Only admins can verify Facebook Pages.' };
+    const id = String(pageId || '').trim();
+    const pages = await loadAllFacebookPages();
+    const p = pages.find(x => x.id === id);
+    if (!p) return { ok: false, error: 'Facebook Page not found.' };
+    const readiness = await verifyFacebookPageReadiness_(p);
+    return { ok: true, id, name: p.name, ...readiness };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
   }
 }
 
@@ -5656,7 +5871,7 @@ async function autoCaptureMessengerContactsBatch(options) {
   try {
     const opts = options && typeof options === 'object' ? options : {};
     const pages = await inboxGetConfiguredPages();
-    const withToken = pages.filter(p => p && p.accessToken);
+    const withToken = pages.filter(p => p && p.accessToken && String(p.status || 'active').toLowerCase() !== 'inactive');
     if (!withToken.length) {
       const msg = 'No Facebook Pages with an accessToken found in FB_Page_Access.';
       await logSystemExecution('SYS_MSG_AUTOCAPTURE', 'ERROR', msg, { pagesTotal: pages.length }).catch(() => {});
@@ -8141,6 +8356,8 @@ const HANDLERS = {
   disconnectFacebookPage,
   saveFacebookPageAssignments,
   bulkImportFacebookPages,
+  getFacebookPagesDirectory,
+  verifySingleFacebookPage,
   publishFacebookPost,
   deleteFacebookPost,
   archiveFacebookPostHistory,

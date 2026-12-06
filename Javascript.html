@@ -2695,6 +2695,8 @@
     var cols = admin ? 7 : 6;
     var fbCol = document.getElementById('agents-fb-col');
     if (fbCol) fbCol.style.display = admin ? '' : 'none';
+    var manageFbBtn = document.getElementById('btn-manage-fb-pages');
+    if (manageFbBtn) manageFbBtn.style.display = admin ? '' : 'none';
     var searchEl = document.getElementById('agents-search');
     var search = (searchEl ? searchEl.value : '').toLowerCase();
     var statusFilter = document.getElementById('agents-filter-status').value;
@@ -2736,6 +2738,220 @@
         accessCell +
         '</tr>';
     }).join('');
+  }
+
+  /* ===================== GLOBAL FACEBOOK PAGE MANAGER ===================== */
+  var GLOBAL_FB_PAGES_ = [];
+
+  function openGlobalFbPagesModal() {
+    if (!isAdmin()) return;
+    document.getElementById('modal-global-fb-pages').classList.add('active');
+    toggleGlobalFbSingleForm_(false);
+    loadGlobalFbPages_(false);
+  }
+
+  function toggleGlobalFbSingleForm_(show, pageObj) {
+    var panel = document.getElementById('gfb-single-panel');
+    if (!panel) return;
+    panel.hidden = !show;
+    var editEl = document.getElementById('gfb-editing-id');
+    var nameEl = document.getElementById('gfb-page-name');
+    var idEl = document.getElementById('gfb-page-id');
+    var tokEl = document.getElementById('gfb-page-token');
+    var verEl = document.getElementById('gfb-page-version');
+    var stEl = document.getElementById('gfb-page-status');
+    var statusTxt = document.getElementById('gfb-single-status');
+    if (statusTxt) statusTxt.textContent = '';
+    if (pageObj) {
+      if (editEl) editEl.value = pageObj.id || '';
+      if (nameEl) nameEl.value = pageObj.name || '';
+      if (idEl) { idEl.value = pageObj.id || ''; idEl.readOnly = true; }
+      if (tokEl) { tokEl.value = ''; tokEl.placeholder = 'Leave blank to keep saved token'; }
+      if (verEl) verEl.value = pageObj.version || 'v26.0';
+      if (stEl) stEl.value = pageObj.status || 'active';
+      setText('gfb-single-title', 'Edit Facebook Page (' + (pageObj.name || pageObj.id) + ')');
+    } else {
+      if (editEl) editEl.value = '';
+      if (nameEl) nameEl.value = '';
+      if (idEl) { idEl.value = ''; idEl.readOnly = false; }
+      if (tokEl) { tokEl.value = ''; tokEl.placeholder = 'Paste Page access token'; }
+      if (verEl) verEl.value = 'v26.0';
+      if (stEl) stEl.value = 'active';
+      setText('gfb-single-title', 'Add Facebook Page');
+    }
+  }
+
+  function loadGlobalFbPages_(verifyLive) {
+    var btn = document.getElementById('gfb-verify-all-btn');
+    var body = document.getElementById('gfb-dir-body');
+    if (btn) { btn.disabled = true; btn.textContent = verifyLive ? 'Verifying…' : 'Loading…'; }
+    if (body && !GLOBAL_FB_PAGES_.length) {
+      body.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:18px;color:var(--text-soft);">Loading Facebook Pages…</td></tr>';
+    }
+    google.script.run.withSuccessHandler(function (res) {
+      if (btn) { btn.disabled = false; btn.textContent = '↻ Verify All Pages'; }
+      if (!res || !res.ok) {
+        if (body) body.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:18px;color:#b91c1c;">' + escapeHtml((res && res.error) || 'Failed to load pages.') + '</td></tr>';
+        return;
+      }
+      GLOBAL_FB_PAGES_ = res.pages || [];
+      renderGlobalFbPagesDirectory_();
+    }).withFailureHandler(function (err) {
+      if (btn) { btn.disabled = false; btn.textContent = '↻ Verify All Pages'; }
+      onError(err);
+    }).getFacebookPagesDirectory(CURRENT_USER && CURRENT_USER.calendarToken, !!verifyLive);
+  }
+
+  function gfbBadge_(label, tone) {
+    var map = {
+      green: 'background:#dcfce7;color:#166534;',
+      yellow: 'background:#fef9c3;color:#854d0e;',
+      red: 'background:#fee2e2;color:#991b1b;',
+      gray: 'background:#f1f5f9;color:#475569;'
+    };
+    return '<span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;white-space:nowrap;' +
+      (map[tone] || map.gray) + '">' + escapeHtml(label) + '</span>';
+  }
+
+  function renderGlobalFbPagesDirectory_() {
+    var body = document.getElementById('gfb-dir-body');
+    var sum = document.getElementById('gfb-dir-summary');
+    if (!body) return;
+    var qEl = document.getElementById('gfb-dir-search');
+    var q = (qEl ? qEl.value : '').toLowerCase().trim();
+    var list = q ? GLOBAL_FB_PAGES_.filter(function (p) {
+      return (String(p.name || '') + ' ' + String(p.id || '')).toLowerCase().indexOf(q) >= 0;
+    }) : GLOBAL_FB_PAGES_;
+    if (sum) sum.textContent = list.length + ' of ' + GLOBAL_FB_PAGES_.length + ' Page(s)';
+    if (!list.length) {
+      body.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:18px;color:var(--text-soft);">No Facebook Pages found.</td></tr>';
+      return;
+    }
+    body.innerHTML = list.map(function (p) {
+      var tokTone = p.tokenStatus === 'Connected' ? 'green' : 'red';
+      var whTone = p.webhookStatus === 'Subscribed' ? 'green' : (p.webhookStatus === 'Unchecked' ? 'gray' : 'yellow');
+      var rdTone = p.readiness === 'Ready for Auto-Capture' ? 'green'
+        : (p.readiness === 'Connected' ? 'gray'
+        : (p.readiness === 'Token Invalid' || p.readiness === 'Permissions Missing' ? 'red' : 'yellow'));
+      var safeId = escapeHtml(p.id).replace(/'/g, '&#39;');
+      var safeName = escapeHtml(p.name).replace(/'/g, '&#39;');
+      return '<tr>' +
+        '<td><strong>' + escapeHtml(p.name) + '</strong></td>' +
+        '<td><code>' + escapeHtml(p.id) + '</code></td>' +
+        '<td>' + gfbBadge_(p.tokenStatus || 'Unchecked', tokTone) + '</td>' +
+        '<td>' + gfbBadge_(p.webhookStatus || 'Unchecked', whTone) + '</td>' +
+        '<td>' + Number(p.assignedAgentsCount || 0) + ' agent(s)</td>' +
+        '<td>' + gfbBadge_(p.readiness || p.status || 'Active', rdTone) + '</td>' +
+        '<td style="white-space:nowrap;display:flex;gap:4px;">' +
+          '<button type="button" class="btn btn-outline btn-sm" onclick="verifyGlobalFbPage(\'' + safeId + '\')">Verify</button>' +
+          '<button type="button" class="btn btn-outline btn-sm" onclick="editGlobalFbPage(\'' + safeId + '\')">Edit</button>' +
+          '<button type="button" class="btn btn-outline btn-sm" style="color:#b91c1c;" onclick="disconnectGlobalFbPage(\'' + safeId + '\',\'' + safeName + '\')">Remove</button>' +
+        '</td>' +
+      '</tr>';
+    }).join('');
+  }
+
+  function editGlobalFbPage(pageId) {
+    var p = GLOBAL_FB_PAGES_.find(function (x) { return String(x.id) === String(pageId); });
+    if (p) toggleGlobalFbSingleForm_(true, p);
+  }
+
+  function verifyGlobalFbPage(pageId) {
+    google.script.run.withSuccessHandler(function (res) {
+      if (!res || !res.ok) { showToast((res && res.error) || 'Verification failed.', true); return; }
+      var idx = GLOBAL_FB_PAGES_.findIndex(function (x) { return String(x.id) === String(pageId); });
+      if (idx >= 0) {
+        GLOBAL_FB_PAGES_[idx].tokenStatus = res.tokenStatus;
+        GLOBAL_FB_PAGES_[idx].webhookStatus = res.webhookStatus;
+        GLOBAL_FB_PAGES_[idx].readiness = res.readiness;
+        GLOBAL_FB_PAGES_[idx].readyForAutoCapture = !!res.readyForAutoCapture;
+        renderGlobalFbPagesDirectory_();
+      }
+      showToast((res.name || pageId) + ': ' + res.readiness);
+    }).withFailureHandler(onError).verifySingleFacebookPage(CURRENT_USER && CURRENT_USER.calendarToken, pageId);
+  }
+
+  function submitGlobalFbSinglePage() {
+    var btn = document.getElementById('gfb-single-save-btn');
+    var st = document.getElementById('gfb-single-status');
+    var data = {
+      editingId: (document.getElementById('gfb-editing-id').value || '').trim(),
+      name: (document.getElementById('gfb-page-name').value || '').trim(),
+      id: (document.getElementById('gfb-page-id').value || '').trim(),
+      accessToken: (document.getElementById('gfb-page-token').value || '').trim(),
+      version: (document.getElementById('gfb-page-version').value || 'v26.0').trim(),
+      status: (document.getElementById('gfb-page-status').value || 'active').trim()
+    };
+    if (btn) btn.disabled = true;
+    if (st) st.textContent = 'Verifying Page with Meta…';
+    google.script.run.withSuccessHandler(function (res) {
+      if (btn) btn.disabled = false;
+      document.getElementById('gfb-page-token').value = '';
+      if (!res || !res.ok) {
+        if (st) st.textContent = (res && res.error) || 'Could not save Page.';
+        return;
+      }
+      toggleGlobalFbSingleForm_(false);
+      showToast((res.page && res.page.name ? res.page.name : data.id) + ' saved (' + (res.page && res.page.readiness ? res.page.readiness : 'Connected') + ').');
+      FB_ACCESS_STATE_.loaded = false;
+      loadFbPageAccessCounts_();
+      loadGlobalFbPages_(false);
+    }).withFailureHandler(function (err) {
+      if (btn) btn.disabled = false;
+      document.getElementById('gfb-page-token').value = '';
+      if (st) st.textContent = (err && err.message) || 'Save failed.';
+    }).connectFacebookPage(CURRENT_USER && CURRENT_USER.calendarToken, data);
+  }
+
+  function submitGlobalFbBulkImport() {
+    var btn = document.getElementById('gfb-bulk-btn');
+    var st = document.getElementById('gfb-bulk-status');
+    var raw = (document.getElementById('gfb-bulk-json').value || '').trim();
+    var ver = (document.getElementById('gfb-bulk-version').value || 'v26.0').trim() || 'v26.0';
+    if (!raw) { if (st) st.textContent = 'Paste the JSON from Meta Graph API Explorer first.'; return; }
+    if (btn) btn.disabled = true;
+    if (st) st.textContent = 'Importing & verifying Pages…';
+    google.script.run.withSuccessHandler(function (res) {
+      if (btn) btn.disabled = false;
+      if (!res || !res.ok) {
+        if (st) st.textContent = (res && res.error) || 'Bulk import failed.';
+        return;
+      }
+      document.getElementById('gfb-bulk-json').value = '';
+      if (st) st.textContent = 'Added: ' + (res.imported || 0) + ' · Updated: ' + (res.updated || 0) +
+        ' · Skipped: ' + (res.skipped || 0) + ' · Failed: ' + (res.failed || 0);
+      var repWrap = document.getElementById('gfb-bulk-report');
+      var repBody = document.getElementById('gfb-bulk-report-body');
+      if (repWrap && repBody && Array.isArray(res.results)) {
+        repWrap.hidden = false;
+        repBody.innerHTML = res.results.map(function (r) {
+          return '<tr>' +
+            '<td><strong>' + escapeHtml(r.name || '') + '</strong><br><small><code>' + escapeHtml(r.id || '') + '</code></small></td>' +
+            '<td>' + escapeHtml(r.action || '') + '</td>' +
+            '<td>' + escapeHtml(r.tokenStatus || '') + '</td>' +
+            '<td>' + escapeHtml(r.webhookStatus || '') + '</td>' +
+            '<td>' + escapeHtml(r.readiness || '') + '</td>' +
+          '</tr>';
+        }).join('');
+      }
+      FB_ACCESS_STATE_.loaded = false;
+      loadFbPageAccessCounts_();
+      loadGlobalFbPages_(false);
+    }).withFailureHandler(function (err) {
+      if (btn) btn.disabled = false;
+      if (st) st.textContent = (err && err.message) || 'Bulk import failed.';
+    }).bulkImportFacebookPages(CURRENT_USER && CURRENT_USER.calendarToken, raw, ver);
+  }
+
+  function disconnectGlobalFbPage(pageId, pageName) {
+    if (!confirm('Disconnect ' + (pageName || pageId) + ' from the CRM?')) return;
+    google.script.run.withSuccessHandler(function (res) {
+      if (!res || !res.ok) { showToast((res && res.error) || 'Failed to disconnect.', true); return; }
+      showToast((pageName || pageId) + ' disconnected.');
+      FB_ACCESS_STATE_.loaded = false;
+      loadFbPageAccessCounts_();
+      loadGlobalFbPages_(false);
+    }).withFailureHandler(onError).disconnectFacebookPage(CURRENT_USER && CURRENT_USER.calendarToken, pageId);
   }
 
   /* ===================== ADD AGENT CONTROLLER ===================== */
