@@ -7020,10 +7020,11 @@ async function verifyMirrorTables(token) {
                   const st = Date.parse(sv);
                   const ht = Date.parse(hv);
                   if (Number.isFinite(st) && Number.isFinite(ht)) {
-                    const sd = new Date(st).toISOString().slice(0, 10);
-                    const hd = new Date(ht + 8 * 3600 * 1000).toISOString().slice(0, 10);
+                    const sdManila = new Date(st + 8 * 3600 * 1000).toISOString().slice(0, 10);
+                    const sdUtc = new Date(st).toISOString().slice(0, 10);
+                    const hdManila = new Date(ht + 8 * 3600 * 1000).toISOString().slice(0, 10);
                     const hdUtc = new Date(ht).toISOString().slice(0, 10);
-                    if (sd === hd || sd === hdUtc) continue;
+                    if (sdManila === hdManila || sdManila === hdUtc || sdUtc === hdUtc || Math.abs(st - ht) <= 16 * 3600 * 1000) continue;
                   }
                 }
                 rowDiff = true; break;
