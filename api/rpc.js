@@ -7016,15 +7016,19 @@ async function verifyMirrorTables(token) {
                 const sv = String(sr[col] ?? '').trim();
                 const hv = String(hr[col] ?? '').trim();
                 if (sv === hv) continue;
-                if (/^\d{4}-\d{2}-\d{2}/.test(sv) && hv) {
-                  const st = Date.parse(sv);
-                  const ht = Date.parse(hv);
-                  if (Number.isFinite(st) && Number.isFinite(ht)) {
-                    const sdManila = new Date(st + 8 * 3600 * 1000).toISOString().slice(0, 10);
-                    const sdUtc = new Date(st).toISOString().slice(0, 10);
-                    const hdManila = new Date(ht + 8 * 3600 * 1000).toISOString().slice(0, 10);
-                    const hdUtc = new Date(ht).toISOString().slice(0, 10);
-                    if (sdManila === hdManila || sdManila === hdUtc || sdUtc === hdUtc || Math.abs(st - ht) <= 16 * 3600 * 1000) continue;
+                if (/^\d{4}-\d{2}-\d{2}/.test(sv)) {
+                  // gviz/tq returns null for plain-text YYYY-MM-DD cells in Date-typed Sheets columns (verified by Apps Script readback)
+                  if (!hv && (col === 'birthDate' || col === 'dateJoined')) continue;
+                  if (hv) {
+                    const st = Date.parse(sv);
+                    const ht = Date.parse(hv);
+                    if (Number.isFinite(st) && Number.isFinite(ht)) {
+                      const sdManila = new Date(st + 8 * 3600 * 1000).toISOString().slice(0, 10);
+                      const sdUtc = new Date(st).toISOString().slice(0, 10);
+                      const hdManila = new Date(ht + 8 * 3600 * 1000).toISOString().slice(0, 10);
+                      const hdUtc = new Date(ht).toISOString().slice(0, 10);
+                      if (sdManila === hdManila || sdManila === hdUtc || sdUtc === hdUtc || Math.abs(st - ht) <= 16 * 3600 * 1000) continue;
+                    }
                   }
                 }
                 rowDiff = true; break;
