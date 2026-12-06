@@ -1988,6 +1988,8 @@ test('Phase 2 PWA Web Push: VAPID/RFC8291 dispatch, multi-device, 410 revoke, de
   const js = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
   assert.match(js, /crmEnableDevicePush_/);
   assert.match(js, /crmDisableDevicePush_/);
+  assert.match(js, /en\.style\.display = showEnable \? 'inline-flex' : 'none'/);
+  assert.match(js, /dis\.style\.display = showDisable \? 'inline-block' : 'none'/);
   assert.match(js, /CRM_NOTIFICATION_NAV/);
 
   // Generate ephemeral P-256 VAPID keypair + client subscription keypair

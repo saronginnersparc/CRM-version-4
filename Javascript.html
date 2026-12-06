@@ -3050,7 +3050,10 @@ function crmNotificationsChanged_() {
   var items = crmNotificationItems_();
   crmSetNotificationBadge_(CRM_PERSISTENT_UNREAD + items.length);
   var markAllBtn = document.getElementById('crm-notif-mark-all');
-  if (markAllBtn) markAllBtn.hidden = CRM_PERSISTENT_UNREAD <= 0;
+  if (markAllBtn) {
+    markAllBtn.hidden = CRM_PERSISTENT_UNREAD <= 0;
+    markAllBtn.style.display = CRM_PERSISTENT_UNREAD > 0 ? 'inline-flex' : 'none';
+  }
   var sig = CRM_PERSISTENT_UNREAD + ':' + CRM_PERSISTENT_NOTIFS.map(function (n) { return n.id + (n.read_at ? '1' : '0'); }).join(',') + '|' + items.map(function (i) { return i.key; }).join('|');
   if (sig === CRM_NOTIFICATION_SIG) return;
   CRM_NOTIFICATION_SIG = sig;
@@ -3328,17 +3331,29 @@ function crmUrlBase64ToUint8Array_(base64String) {
 }
 
 function crmSetPushBarState_(text, showEnable, showDisable) {
+  var bar = document.getElementById('crm-push-bar');
   var txt = document.getElementById('crm-push-status-text');
   var en = document.getElementById('crm-push-enable-btn');
   var dis = document.getElementById('crm-push-disable-btn');
   if (txt) txt.textContent = text || '';
-  if (en) { en.hidden = !showEnable; en.disabled = false; }
-  if (dis) { dis.hidden = !showDisable; dis.disabled = false; }
+  if (en) { en.hidden = !showEnable; en.style.display = showEnable ? 'inline-flex' : 'none'; en.disabled = false; }
+  if (dis) { dis.hidden = !showDisable; dis.style.display = showDisable ? 'inline-block' : 'none'; dis.disabled = false; }
+  if (bar) {
+    if (showDisable && !showEnable) {
+      bar.style.background = 'transparent';
+      bar.style.borderColor = 'transparent';
+      bar.style.padding = '2px 2px 6px';
+    } else {
+      bar.style.background = '#f8fafc';
+      bar.style.borderColor = '#e2e8f0';
+      bar.style.padding = '6px 10px';
+    }
+  }
 }
 
 function crmRefreshPushUi_() {
   if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
-    crmSetPushBarState_('Push notifications are not supported on this browser.', false, false);
+    crmSetPushBarState_('Push notifications are not supported on this device/browser.', false, false);
     return;
   }
   if (Notification.permission === 'denied') {
@@ -3350,20 +3365,21 @@ function crmRefreshPushUi_() {
     return;
   }
   navigator.serviceWorker.ready.then(function (reg) {
+    if (reg && reg.update) reg.update().catch(function () {});
     return reg.pushManager.getSubscription();
   }).then(function (sub) {
     if (!sub) {
-      crmSetPushBarState_('Permission granted. Enable push on this device.', true, false);
+      crmSetPushBarState_('Get alerts on this device.', true, false);
       return;
     }
     google.script.run.withSuccessHandler(function (res) {
       if (res && res.ok && res.subscribed) {
-        crmSetPushBarState_('Device notifications enabled', false, true);
+        crmSetPushBarState_('✓ Device notifications on', false, true);
       } else {
-        crmSetPushBarState_('Finish enabling notifications on this device.', true, false);
+        crmSetPushBarState_('Enable alerts on this device.', true, false);
       }
     }).withFailureHandler(function () {
-      crmSetPushBarState_('Device notifications enabled', false, true);
+      crmSetPushBarState_('Enable alerts on this device.', true, false);
     }).getPushSubscriptionStatus(CURRENT_USER && CURRENT_USER.calendarToken, sub.endpoint);
   }).catch(function () {
     crmSetPushBarState_('Push notifications are not available right now.', false, false);
@@ -3398,7 +3414,7 @@ function crmEnableDevicePush_() {
         var subJson = sub.toJSON ? sub.toJSON() : JSON.parse(JSON.stringify(sub));
         google.script.run.withSuccessHandler(function (saveRes) {
           if (saveRes && saveRes.ok) {
-            crmSetPushBarState_('Device notifications enabled', false, true);
+            crmSetPushBarState_('✓ Device notifications on', false, true);
             if (typeof showToast === 'function') showToast('Device notifications enabled.');
           } else {
             crmRefreshPushUi_();
@@ -3409,6 +3425,7 @@ function crmEnableDevicePush_() {
         }).registerPushSubscription(CURRENT_USER.calendarToken, subJson, {
           userAgent: navigator.userAgent || '',
           platform: navigator.platform || '',
+          deviceLabel: (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches ? 'PWA ' : '') + (/Android/i.test(navigator.userAgent || '') ? 'Android' : (/iPhone|iPad|iPod/i.test(navigator.userAgent || '') ? 'iOS' : 'Desktop')),
           permissionState: Notification.permission
         });
       }).catch(function (err) {

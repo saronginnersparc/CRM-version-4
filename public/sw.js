@@ -6,7 +6,7 @@
  * - Holds updates in waiting state when an active worker exists until
  *   the user clicks "Update Now" (SKIP_WAITING message)
  */
-const CACHE_NAME = 'innersparc-crm-v3';
+const CACHE_NAME = 'innersparc-crm-v4';
 const STATIC_ASSETS = ['/manifest.json', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png'];
 
 self.addEventListener('install', (event) => {

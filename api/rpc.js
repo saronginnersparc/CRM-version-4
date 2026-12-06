@@ -7464,20 +7464,27 @@ async function dispatchPushNotificationHook_(row) {
     if (!vapid || !row || !row.recipient_email) return { skipped: true };
     const email = String(row.recipient_email).trim().toLowerCase();
     const subs = await sbFetch(
-      `Push_Subscriptions?select=id,endpoint,p256dh,auth&user_email=eq.${encodeURIComponent(email)}&revoked_at=is.null&limit=20`
+      `Push_Subscriptions?select=id,endpoint,p256dh,auth,platform,device_label&user_email=eq.${encodeURIComponent(email)}&revoked_at=is.null&limit=20`
     ).catch(err => {
       if (!notifIsMissingTableErr_(err)) console.warn('[WebPush] subscription lookup failed:', err && err.message);
       return [];
     });
-    if (!Array.isArray(subs) || !subs.length) return { sent: 0 };
+    if (!Array.isArray(subs) || !subs.length) {
+      console.log('[WebPush]', JSON.stringify({ notificationId: row.id, recipient: email, activeSubCount: 0, sent: 0 }));
+      return { sent: 0 };
+    }
 
     const payloadJson = buildConcisePushPayload_(row);
     const nowIso = new Date().toISOString();
     let sent = 0;
+    const deliveryLogs = [];
     await Promise.allSettled(subs.map(async (sub) => {
+      const devSummary = sub.device_label || sub.platform || 'unknown';
       try {
         const res = await sendWebPushToSub_(sub, payloadJson, vapid);
+        let revoked = false;
         if (res.status === 404 || res.status === 410) {
+          revoked = true;
           await sbFetch(`Push_Subscriptions?id=eq.${encodeURIComponent(sub.id)}`, {
             method: 'PATCH',
             body: { revoked_at: nowIso, updated_at: nowIso }
@@ -7488,14 +7495,20 @@ async function dispatchPushNotificationHook_(row) {
             method: 'PATCH',
             body: { last_used_at: nowIso, updated_at: nowIso }
           }).catch(() => {});
-        } else {
-          console.warn('[WebPush] transient HTTP', res.status, 'for endpoint');
         }
+        deliveryLogs.push({ device: devSummary, status: res.status, ok: res.ok, revoked });
       } catch (e) {
-        console.warn('[WebPush] delivery error:', e && e.message);
+        deliveryLogs.push({ device: devSummary, status: 0, ok: false, revoked: false, error: e && e.message });
       }
     }));
-    return { sent, total: subs.length };
+    console.log('[WebPush]', JSON.stringify({
+      notificationId: row.id,
+      recipient: email,
+      activeSubCount: subs.length,
+      sent,
+      deliveries: deliveryLogs
+    }));
+    return { sent, total: subs.length, deliveries: deliveryLogs };
   } catch (e) {
     console.warn('[WebPush] dispatch failed:', e && e.message);
     return { sent: 0 };
