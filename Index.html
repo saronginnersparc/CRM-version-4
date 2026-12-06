@@ -1359,6 +1359,7 @@
             <p class="subtitle"><span style="display:inline-block;padding:2px 8px;border-radius:999px;background:#dcfce7;color:#166534;font-weight:700;font-size:11.5px;margin-right:6px;">Source Sheets: READ ONLY</span> Read-only ingestion into Supabase <code>Landing_Page_Leads</code> &amp; <code>GMerged_Leads</code></p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="btn btn-outline" onclick="openItLpAddSourceModal()">+ Add Source</button>
             <button type="button" class="btn btn-outline" id="it-lp-refresh-btn" onclick="refreshItLandingPageSyncStatus()">&#8635; Refresh Status</button>
             <button type="button" class="btn btn-primary" id="it-lp-run-btn" onclick="triggerItLandingPageSync()">Run Landing Page Sync</button>
           </div>
@@ -1402,6 +1403,89 @@
                 <tr><td colspan="8" style="text-align:center;padding:18px;color:#64748b;">Loading landing page sources&hellip;</td></tr>
               </tbody>
             </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Modal: Add Landing Page Source (IT ONLY, Minimum Header Mapping) -->
+      <div class="modal-backdrop" id="it-lp-add-modal" hidden>
+        <div class="modal" style="max-width:560px;">
+          <div class="modal-head">
+            <h3>Add Landing Page Source</h3>
+            <button type="button" class="modal-close" onclick="closeItLpAddSourceModal()">&times;</button>
+          </div>
+          <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+              <div>
+                <label class="field-label">Agent *</label>
+                <input type="text" id="it-lp-add-agent" class="input" placeholder="e.g. Cynthia Mabilin Martin" />
+              </div>
+              <div>
+                <label class="field-label">Source Family *</label>
+                <select id="it-lp-add-family" class="input">
+                  <option value="LEADS_LANDING_PAGE">LEADS_LANDING_PAGE</option>
+                  <option value="ALARA">ALARA</option>
+                  <option value="SAVIA">SAVIA</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label class="field-label">Landing Page Name *</label>
+              <input type="text" id="it-lp-add-label" class="input" placeholder="e.g. MPF Landing Page" />
+            </div>
+            <div>
+              <label class="field-label">Google Spreadsheet URL / ID *</label>
+              <input type="text" id="it-lp-add-url" class="input" placeholder="https://docs.google.com/spreadsheets/d/.../edit#gid=0" />
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+              <div>
+                <label class="field-label">Tab / gid *</label>
+                <input type="text" id="it-lp-add-gid" class="input" placeholder="e.g. 70694963" />
+              </div>
+              <div>
+                <label class="field-label">Tab Name (optional)</label>
+                <input type="text" id="it-lp-add-tab" class="input" placeholder="e.g. EmailList" />
+              </div>
+            </div>
+            <div style="border-top:1px solid #e2e8f0;padding-top:10px;">
+              <div style="font-size:12.5px;font-weight:700;color:var(--navy-dark);margin-bottom:6px;">Minimum Header Mapping</div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+                <div>
+                  <label class="field-label">Name Column * (Required)</label>
+                  <input type="text" id="it-lp-map-name" class="input" value="Name" />
+                </div>
+                <div>
+                  <label class="field-label">Email Column * (Required)</label>
+                  <input type="text" id="it-lp-map-email" class="input" value="Email" />
+                </div>
+                <div>
+                  <label class="field-label">Phone / Contact (Optional)</label>
+                  <input type="text" id="it-lp-map-contact" class="input" placeholder="Phone / Mobile" />
+                </div>
+                <div>
+                  <label class="field-label">Timestamp (Optional)</label>
+                  <input type="text" id="it-lp-map-createdAt" class="input" placeholder="Timestamp / FirstSeenDate" />
+                </div>
+                <div>
+                  <label class="field-label">Budget (Optional)</label>
+                  <input type="text" id="it-lp-map-budget" class="input" placeholder="Budget" />
+                </div>
+                <div>
+                  <label class="field-label">Location (Optional)</label>
+                  <input type="text" id="it-lp-map-location" class="input" placeholder="Location" />
+                </div>
+                <div>
+                  <label class="field-label">Property (Optional)</label>
+                  <input type="text" id="it-lp-map-property" class="input" placeholder="Property" />
+                </div>
+              </div>
+              <p style="font-size:11.5px;color:#64748b;margin:8px 0 0;">Auto-derived: <code>agent</code>, <code>originalAgent</code>, <code>source</code> (Landing Page), <code>stage</code> (Inquiry Stage), <code>temperature</code> (Cold), <code>createRequestId</code>, <code>leadSourcePage</code>, and <code>sourcesheet</code>.</p>
+            </div>
+            <div id="it-lp-add-error" hidden style="color:#991b1b;font-size:12.5px;font-weight:600;"></div>
+          </div>
+          <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:8px;">
+            <button type="button" class="btn btn-outline" onclick="closeItLpAddSourceModal()">Cancel</button>
+            <button type="button" class="btn btn-primary" id="it-lp-add-save-btn" onclick="submitItLpAddSource()">Save Source</button>
           </div>
         </div>
       </div>

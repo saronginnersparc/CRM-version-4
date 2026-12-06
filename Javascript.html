@@ -1836,6 +1836,59 @@
     }).runLandingPageSync(CURRENT_USER.calendarToken, opts);
   }
 
+  function openItLpAddSourceModal() {
+    var modal = document.getElementById('it-lp-add-modal');
+    var err = document.getElementById('it-lp-add-error');
+    if (err) { err.hidden = true; err.textContent = ''; }
+    if (modal) modal.hidden = false;
+  }
+
+  function closeItLpAddSourceModal() {
+    var modal = document.getElementById('it-lp-add-modal');
+    if (modal) modal.hidden = true;
+  }
+
+  function submitItLpAddSource() {
+    if (!isItRole() || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    var val = function (id) { var el = document.getElementById(id); return el ? String(el.value || '').trim() : ''; };
+    var errEl = document.getElementById('it-lp-add-error');
+    var btn = document.getElementById('it-lp-add-save-btn');
+    if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
+
+    var payload = {
+      agentLabel: val('it-lp-add-agent'),
+      family: val('it-lp-add-family'),
+      label: val('it-lp-add-label'),
+      spreadsheetUrlOrId: val('it-lp-add-url'),
+      gid: val('it-lp-add-gid'),
+      tabName: val('it-lp-add-tab'),
+      headerMap: {
+        name: val('it-lp-map-name'),
+        email: val('it-lp-map-email'),
+        contact: val('it-lp-map-contact'),
+        createdAt: val('it-lp-map-createdAt'),
+        budget: val('it-lp-map-budget'),
+        location: val('it-lp-map-location'),
+        property: val('it-lp-map-property')
+      }
+    };
+
+    if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+    google.script.run.withSuccessHandler(function (res) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Save Source'; }
+      if (!res || !res.ok) {
+        if (errEl) { errEl.hidden = false; errEl.textContent = (res && res.error) || 'Failed to save source.'; }
+        return;
+      }
+      closeItLpAddSourceModal();
+      showToast('Landing Page source added.');
+      refreshItLandingPageSyncStatus();
+    }).withFailureHandler(function (err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Save Source'; }
+      if (errEl) { errEl.hidden = false; errEl.textContent = sanitizeItLpError_(err); }
+    }).addLandingPageSource(CURRENT_USER.calendarToken, payload);
+  }
+
   function triggerItManualCapture() {
     var btn = document.getElementById('it-btn-capture');
     if (btn) { btn.disabled = true; btn.textContent = 'Scanning…'; }

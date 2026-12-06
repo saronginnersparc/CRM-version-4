@@ -9026,17 +9026,21 @@ async function getLandingPageSyncStatus(token) {
   if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
   const rows = await sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.desc').catch(() => []);
   let state = { updatedAt: '', sources: {} };
+  const customSources = [];
   for (const r of rows) {
     try {
       const p = JSON.parse(r.submission || '{}');
-      if (p && p.__type === 'landing-page-sync-state') {
+      if (p && p.__type === 'landing-page-sync-state' && !state.updatedAt) {
         state = p;
-        break;
+      } else if (p && p.__type === 'landing-page-custom-source' && p.key) {
+        customSources.push(p);
       }
     } catch {}
   }
   const srcStates = state.sources || {};
-  const registry = landingPages.LANDING_PAGE_SOURCE_REGISTRY.map(s => {
+  const baseKeys = new Set(landingPages.LANDING_PAGE_SOURCE_REGISTRY.map(s => s.key));
+  const combinedRegistry = landingPages.LANDING_PAGE_SOURCE_REGISTRY.concat(customSources.filter(cs => !baseKeys.has(cs.key)));
+  const registry = combinedRegistry.map(s => {
     const st = srcStates[s.key] || {};
     return {
       key: s.key,
@@ -9069,6 +9073,63 @@ async function getLandingPageSyncStatus(token) {
     errors: totalErrors
   };
   return { ok: true, summary, lastSync: state.updatedAt || '', sources: srcStates, registry };
+}
+
+async function addLandingPageSource(token, data = {}) {
+  const user = verifyItRoleForFbPages_(token);
+  if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
+
+  const agentLabel = String((data && data.agentLabel) || '').trim();
+  const label = String((data && data.label) || '').trim();
+  const family = String((data && data.family) || 'LEADS_LANDING_PAGE').trim().toUpperCase();
+  const tabName = String((data && data.tabName) || '').trim();
+  const parsedRef = landingPages.parseGoogleSpreadsheetRef(data && (data.spreadsheetUrlOrId || data.spreadsheetId), data && data.gid);
+  const hm = (data && data.headerMap && typeof data.headerMap === 'object') ? data.headerMap : {};
+  const nameHeader = String(hm.name || '').trim();
+  const emailHeader = String(hm.email || '').trim();
+
+  if (!agentLabel) return { ok: false, error: 'Agent is required.' };
+  if (!label) return { ok: false, error: 'Landing Page Name is required.' };
+  if (!parsedRef.spreadsheetId) return { ok: false, error: 'Valid Google Spreadsheet URL or ID is required.' };
+  if (parsedRef.gid === null) return { ok: false, error: 'Valid numeric Tab / gid is required.' };
+  if (!landingPages.BUYER_FAMILIES.has(family)) return { ok: false, error: 'Invalid Source Family (RECRUITMENT is excluded).' };
+  if (!nameHeader || !emailHeader) return { ok: false, error: 'Required header mappings: Name and Email.' };
+
+  const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 28) || 'source';
+  const key = `custom-${slug}-${parsedRef.gid}-${Date.now().toString(36)}`;
+  const source = {
+    __type: 'landing-page-custom-source',
+    archivedAt: '__config__',
+    key,
+    family,
+    sourceType: 'BUYER_LEAD',
+    agentLabel,
+    canonicalAgentEmail: '',
+    agentAccountId: '',
+    spreadsheetId: parsedRef.spreadsheetId,
+    gid: parsedRef.gid,
+    tabName: tabName || `gid_${parsedRef.gid}`,
+    label,
+    headerMap: {
+      name: nameHeader,
+      email: emailHeader,
+      contact: String(hm.contact || '').trim(),
+      createdAt: String(hm.createdAt || '').trim(),
+      budget: String(hm.budget || '').trim(),
+      location: String(hm.location || '').trim(),
+      property: String(hm.property || '').trim()
+    },
+    enabled: true,
+    status: 'VERIFIED_ENABLED',
+    createdBy: user.email,
+    createdAt: new Date().toISOString()
+  };
+
+  await sbFetch('Facebook_Post_Log', {
+    method: 'POST',
+    body: [{ _sheet_row: Date.now(), submission: JSON.stringify(source) }]
+  });
+  return { ok: true, source };
 }
 
 const FB_PAGE_REQUEST_STATUSES = new Set(['Pending', 'In Review', 'Access Granted', 'Connected', 'Rejected']);
@@ -9314,7 +9375,8 @@ const HANDLERS = {
   getPushPublicKey,
   registerPushSubscription,
   removePushSubscription,
-  getPushSubscriptionStatus
+  getPushSubscriptionStatus,
+  addLandingPageSource
 };
 
 module.exports = async function handler(req, res) {
