@@ -1209,60 +1209,76 @@
         <div class="page-head">
           <div>
             <h1>IT System Monitor</h1>
-            <p class="subtitle">Mirror coverage and background job status</p>
+            <p class="subtitle">Google Sheets backup and Messenger capture status</p>
           </div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <a id="it-mirror-link" hidden target="_blank" rel="noopener noreferrer" class="btn btn-outline">Open Mirror Sheet &#8599;</a>
-            <button type="button" class="btn btn-outline" onclick="loadItMonitorAndRaffle(true)">&#8635; Refresh</button>
-            <button type="button" id="it-btn-sync" class="btn btn-primary" onclick="triggerItManualSync()">Run Manual Sample</button>
-            <button type="button" id="it-btn-capture" class="btn btn-outline" onclick="triggerItManualCapture()">Run Auto-Capture Now</button>
-          </div>
-        </div>
-
-        <div id="it-last-synced-banner" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:12px 16px;margin-bottom:16px;border-radius:12px;background:#eef2ff;border:1px solid #c7d2fe;color:#1e1b4b;">
-          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-            <strong id="it-last-synced-text">Loading verified mirror status…</strong>
+          <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <a id="it-mirror-link" hidden target="_blank" rel="noopener noreferrer" class="btn btn-outline">Open Backup Spreadsheet &#8599;</a>
+              <button type="button" class="btn btn-outline" onclick="loadItMonitorAndRaffle(true)">&#8635; Refresh Status</button>
+              <button type="button" id="it-btn-sync" class="btn btn-primary" onclick="triggerItManualSync()">Test Sync</button>
+              <button type="button" id="it-btn-capture" class="btn btn-outline" onclick="triggerItManualCapture()">Run Messenger Capture</button>
+            </div>
+            <small style="font-size:11.5px;color:#64748b;">Test Sync checks a small sample only. It does not restart the full database sync.</small>
           </div>
         </div>
 
-        <div class="stats" style="margin-bottom:16px;">
-          <div class="stat-card" style="flex:1;min-width:260px;">
-            <div class="stat-label">Last automatic mirror run</div>
-            <div class="stat-value" id="it-job-sync-status" style="font-size:18px;margin-top:6px;">—</div>
-            <div id="it-job-sync-meta" style="font-size:12px;color:#64748b;margin-top:6px;line-height:1.45;">Waiting for data…</div>
+        <div id="it-last-synced-banner" style="padding:16px 18px;margin-bottom:16px;border-radius:12px;background:#eef2ff;border:1px solid #c7d2fe;color:#1e1b4b;">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+            <strong id="it-last-synced-text" style="font-size:15px;">Loading sync status…</strong>
+            <span id="it-last-synced-badge"></span>
           </div>
-          <div class="stat-card" style="flex:1;min-width:260px;">
-            <div class="stat-label">Last manual mirror run</div>
-            <div class="stat-value" id="it-job-manual-status">—</div>
-            <div id="it-job-manual-meta"></div>
+          <div id="it-last-synced-desc" style="font-size:13px;color:#334155;margin-top:6px;line-height:1.45;"></div>
+        </div>
+
+        <div class="stats" style="margin-bottom:16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;">
+          <div class="stat-card" style="min-width:0;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div class="stat-label" style="font-weight:700;color:#0f172a;">Automatic Google Sheets Sync</div>
+              <span id="it-job-sync-status">Not Run Yet</span>
+            </div>
+            <div id="it-job-sync-meta" style="font-size:12.5px;color:#475569;margin-top:10px;line-height:1.5;">Waiting for data…</div>
           </div>
-          <div class="stat-card" style="flex:1;min-width:260px;">
-            <div class="stat-label">SYS_MSG_AUTOCAPTURE (Messenger &rarr; Leads)</div>
-            <div class="stat-value" id="it-job-cap-status" style="font-size:18px;margin-top:6px;">—</div>
-            <div id="it-job-cap-meta" style="font-size:12px;color:#64748b;margin-top:6px;line-height:1.45;">Waiting for data…</div>
+          <div class="stat-card" style="min-width:0;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div class="stat-label" style="font-weight:700;color:#0f172a;">Last Manual Sync Test</div>
+              <span id="it-job-manual-status">Not Run Yet</span>
+            </div>
+            <div id="it-job-manual-meta" style="font-size:12.5px;color:#475569;margin-top:10px;line-height:1.5;"></div>
+          </div>
+          <div class="stat-card" style="min-width:0;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div class="stat-label" style="font-weight:700;color:#0f172a;">Messenger Auto-Capture</div>
+              <span id="it-job-cap-status">Not Run Yet</span>
+            </div>
+            <div id="it-job-cap-meta" style="font-size:12.5px;color:#475569;margin-top:10px;line-height:1.5;">Waiting for data…</div>
           </div>
         </div>
 
-        <div class="card">
+        <div class="card" style="margin-bottom:16px;">
           <div class="card-header">
-            <h3 style="margin:0;">Background Job Execution Log</h3>
+            <h3 style="margin:0;">Recent System Activity</h3>
           </div>
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>Timestamp</th>
-                  <th>Job</th>
+                  <th>Time</th>
+                  <th>Process</th>
                   <th>Status</th>
-                  <th>Details</th>
+                  <th>Result</th>
                 </tr>
               </thead>
               <tbody id="it-job-logs-body">
-                <tr><td colspan="4" style="text-align:center;color:#64748b;padding:20px;">Loading execution logs…</td></tr>
+                <tr><td colspan="4" style="text-align:center;color:#64748b;padding:20px;">Loading recent activity…</td></tr>
               </tbody>
             </table>
           </div>
         </div>
+
+        <details id="it-tech-details" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px;font-size:12.5px;color:#475569;">
+          <summary style="cursor:pointer;font-weight:600;color:#334155;">Technical details</summary>
+          <div id="it-tech-details-body" style="margin-top:10px;white-space:pre-wrap;font-family:monospace;font-size:11.5px;line-height:1.5;">No technical details loaded yet.</div>
+        </details>
       </div>
 
       <!-- ---------------- IT AGENT ACTIVITY & RAFFLE RANK ---------------- -->

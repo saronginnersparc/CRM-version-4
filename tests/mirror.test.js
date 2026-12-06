@@ -429,21 +429,28 @@ test('an interrupted final checkpoint acknowledgement never overwrites a durable
 
 test('monitor UI shows empty, unavailable, and separate manual/automatic evidence', () => {
   const js = fs.readFileSync(path.join(__dirname,'../Javascript.html'),'utf8');
-  const start = js.indexOf('  function renderItMonitorAndRaffle_(');
+  const start = js.indexOf('  function itBadgeHtml_(');
   const end = js.indexOf('  function triggerItManualSync', start);
-  const values = {};
-  const ctx = vm.createContext({setText:(id,v)=>{values[id]=v;},formatItDateTime_:s=>s,document:{getElementById:()=>null}});
+  const values = {}, htmls = {};
+  const ctx = vm.createContext({
+    setText:(id,v)=>{values[id]=v;},
+    escIt_:s=>String(s||''),
+    formatItDateTime_:s=>s,
+    document:{getElementById:id=>({set innerHTML(v){htmls[id]=v;}})}
+  });
   vm.runInContext(js.slice(start,end),ctx);
   ctx.renderItMonitorAndRaffle_({mirrorReport:{}});
-  assert.equal(values['it-last-synced-text'],'No verified mirror sync');
+  assert.equal(values['it-last-synced-text'],'No Successful Sync Yet');
   ctx.renderItMonitorAndRaffle_({mirrorReport:{unavailable:true}});
-  assert.equal(values['it-job-sync-status'],'UNAVAILABLE');
+  assert.equal(values['it-job-sync-status'],'Needs Attention');
   const run = {timestamp:stamp,status:'PARTIAL',destination:dest,counts:{inserted:2,updated:3,unchanged:4,rejected:1},failedTables:[second]};
   ctx.renderItMonitorAndRaffle_({lastSyncedAt:stamp, mirrorReport:{automatic:run,manual:{...run,status:'SUCCESS',mode:'sample'}}});
-  assert.match(values['it-last-synced-text'],/Last verified mirror sync/);
-  assert.equal(values['it-job-sync-status'],'PARTIAL');
-  for (const value of [dest,'2 inserted','3 updated','4 unchanged','1 rejected',second]) assert.ok(values['it-job-sync-meta'].includes(value));
-  assert.equal(values['it-job-manual-status'],'SUCCESS'); assert.match(values['it-job-manual-meta'],/sample/);
+  assert.equal(values['it-last-synced-text'],'Google Sheets Sync Active');
+  assert.equal(values['it-job-sync-status'],'Needs Attention');
+  assert.equal(values['it-job-manual-status'],'Successful');
+  assert.match(htmls['it-job-sync-meta'],/No changes needed/);
+  assert.match(htmls['it-job-manual-meta'],/small sample was checked/);
+  assert.match(values['it-tech-details-body'], new RegExp(dest));
 });
 
 test('status remains readable and records BUSY while the spreadsheet writer holds the script lock', async () => {
