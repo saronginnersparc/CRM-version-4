@@ -716,12 +716,32 @@
 </style>
 <div class="page" id="page-calendar">
   <div id="calendar-toast" class="calendar-toast" role="status" aria-live="polite" hidden></div>
-  <div class="page-header"><div><h1>Calendar</h1><p>Your daily notes, follow-ups, and appointments</p></div>
-    <div class="calendar-header-buttons">
+  <div class="page-header"><div><h1 id="calendar-page-title">Calendar</h1><p id="calendar-page-subtitle">Your daily notes, follow-ups, and appointments</p></div>
+    <div class="calendar-header-buttons" id="calendar-agent-header-btns">
       <button type="button" class="btn" id="calendar-browse-toggle" aria-expanded="false" aria-controls="calendar-tl" onclick="calendarToggleSidePanel()"><span aria-hidden="true">🗓</span> Browse months</button>
       <button class="btn btn-gold" id="calendar-header-add" onclick="calendarNewNote()" disabled>+ Add Note</button>
     </div>
-</div>
+  </div>
+  <div id="admin-calendar-overview" hidden style="margin-bottom:20px;">
+    <div class="stats" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:14px;">
+      <div class="stat-card"><div class="stat-label">Agents w/ Notes Today</div><div class="stat-value" id="acal-with-today">0</div></div>
+      <div class="stat-card"><div class="stat-label">Agents w/ No Notes Today</div><div class="stat-value" id="acal-without-today">0</div></div>
+      <div class="stat-card"><div class="stat-label">Follow-ups Today</div><div class="stat-value" id="acal-today-total">0</div></div>
+      <div class="stat-card"><div class="stat-label">Upcoming Follow-ups</div><div class="stat-value" id="acal-upcoming">0</div></div>
+      <div class="stat-card"><div class="stat-label">Overdue</div><div class="stat-value" id="acal-overdue">0</div></div>
+    </div>
+    <div class="search-bar" style="margin-bottom:14px;">
+      <select id="acal-filter-agent" onchange="loadAdminCalendarOverview_()"><option value="">All Agents</option></select>
+      <input type="date" id="acal-start-date" onchange="loadAdminCalendarOverview_()" title="From date">
+      <input type="date" id="acal-end-date" onchange="loadAdminCalendarOverview_()" title="To date">
+      <input type="text" id="acal-search" placeholder="Search notes or agent..." oninput="loadAdminCalendarOverview_()">
+      <select id="acal-view-mode" onchange="renderAdminCalendarOverview_()">
+        <option value="per-agent" selected>Per Agent</option>
+        <option value="chronological">Chronological</option>
+      </select>
+    </div>
+    <div id="admin-calendar-body"></div>
+  </div>
   <div class="calendar-layout">
     <section class="calendar-card" id="calendar-swipe-area" aria-label="Monthly calendar">
       <div class="calendar-toolbar">
@@ -871,7 +891,102 @@ function calendarOpenPendingDay() {
   calendarOpenEditor();
 }
 
+var ADMIN_CAL_DATA_ = null;
+function setAdminCalendarMode_(enabled) {
+  var title = document.getElementById('calendar-page-title');
+  var sub = document.getElementById('calendar-page-subtitle');
+  if (title) title.textContent = enabled ? 'Calendar Overview' : 'Calendar';
+  if (sub) sub.textContent = enabled ? 'All agent follow-ups, notes, and schedules' : 'Your daily notes, follow-ups, and appointments';
+  var agentBtns = document.getElementById('calendar-agent-header-btns');
+  if (agentBtns) agentBtns.style.display = enabled ? 'none' : '';
+  var layout = document.querySelector('#page-calendar .calendar-layout');
+  if (layout) layout.style.display = enabled ? 'none' : '';
+  var adminWrap = document.getElementById('admin-calendar-overview');
+  if (adminWrap) adminWrap.hidden = !enabled;
+}
+
+function loadAdminCalendarOverview_() {
+  setAdminCalendarMode_(true);
+  var body = document.getElementById('admin-calendar-body');
+  if (body && !ADMIN_CAL_DATA_) body.innerHTML = '<div class="empty-state">Loading team calendar notes…</div>';
+  var params = {
+    agentEmail: (document.getElementById('acal-filter-agent') || {}).value || '',
+    startDate: (document.getElementById('acal-start-date') || {}).value || '',
+    endDate: (document.getElementById('acal-end-date') || {}).value || '',
+    search: (document.getElementById('acal-search') || {}).value || ''
+  };
+  google.script.run.withSuccessHandler(function (res) {
+    if (!res || !res.ok) {
+      if (body) body.innerHTML = '<div class="empty-state" style="color:var(--danger);">' + calendarEscape((res && res.error) || 'Unable to load admin calendar.') + '</div>';
+      return;
+    }
+    ADMIN_CAL_DATA_ = res;
+    var sEl = document.getElementById('acal-start-date');
+    var eEl = document.getElementById('acal-end-date');
+    if (sEl && !sEl.value) sEl.value = res.startDate || '';
+    if (eEl && !eEl.value) eEl.value = res.endDate || '';
+    var aSel = document.getElementById('acal-filter-agent');
+    if (aSel && res.agentOptions) {
+      var cur = aSel.value;
+      aSel.innerHTML = '<option value="">All Agents</option>' + res.agentOptions.map(function (a) {
+        return '<option value="' + calendarEscape(a.email) + '">' + calendarEscape(a.name) + '</option>';
+      }).join('');
+      aSel.value = cur;
+    }
+    renderAdminCalendarOverview_();
+  }).withFailureHandler(function (err) {
+    if (body) body.innerHTML = '<div class="empty-state" style="color:var(--danger);">' + calendarEscape((err && err.message) || 'Unable to load admin calendar.') + '</div>';
+  }).getAdminCalendarOverview(CURRENT_USER.calendarToken, params);
+}
+
+function renderAdminCalendarOverview_() {
+  var res = ADMIN_CAL_DATA_;
+  if (!res) return;
+  var sum = res.summary || {};
+  document.getElementById('acal-with-today').textContent = sum.agentsWithNotesToday || 0;
+  document.getElementById('acal-without-today').textContent = sum.agentsWithoutNotesToday || 0;
+  document.getElementById('acal-today-total').textContent = sum.totalFollowUpsToday || 0;
+  document.getElementById('acal-upcoming').textContent = sum.upcomingFollowUps || 0;
+  document.getElementById('acal-overdue').textContent = sum.overdueCount || 0;
+
+  var mode = (document.getElementById('acal-view-mode') || {}).value || 'per-agent';
+  var body = document.getElementById('admin-calendar-body');
+  if (!body) return;
+  if (mode === 'chronological') {
+    var rows = res.chronological || [];
+    body.innerHTML = rows.length
+      ? '<div class="card"><div class="table-wrap"><table><thead><tr><th>Date</th><th>Time</th><th>Agent</th><th>Note</th><th>Status</th></tr></thead><tbody>' +
+        rows.map(function (r) {
+          return '<tr><td>' + calendarEscape(r.date) + '</td><td>' + calendarEscape(r.time || '—') + '</td><td><strong>' + calendarEscape(r.agentName) + '</strong></td><td>' + calendarEscape(r.text) + '</td><td>' + calendarEscape(r.status) + '</td></tr>';
+        }).join('') + '</tbody></table></div></div>'
+      : '<div class="empty-state">No calendar notes match the selected filters.</div>';
+    return;
+  }
+
+  var agents = res.agents || [];
+  body.innerHTML = agents.length
+    ? agents.map(function (ag) {
+        var dates = Object.keys(ag.byDate || {}).sort();
+        var dateHtml = dates.map(function (d) {
+          var notesHtml = (ag.byDate[d] || []).map(function (n) {
+            return '<li style="margin:4px 0;">' + (n.time ? '<strong>' + calendarEscape(n.time) + '</strong> · ' : '') +
+              calendarEscape(n.text) + ' <small style="color:#64748b;">(' + calendarEscape(n.status) + ')</small></li>';
+          }).join('');
+          return '<div style="margin-top:8px;"><strong style="font-size:13px;color:#334155;">' + calendarEscape(d) + '</strong><ul style="margin:4px 0 0 18px;padding:0;">' + notesHtml + '</ul></div>';
+        }).join('');
+        return '<details class="card" open style="padding:14px 16px;margin-bottom:10px;"><summary style="cursor:pointer;font-weight:700;">' +
+          calendarEscape(ag.agentName) + ' <span style="font-weight:400;color:#64748b;">(' + ag.total + ' notes)</span></summary>' +
+          '<div style="margin-top:8px;">' + dateHtml + '</div></details>';
+      }).join('')
+    : '<div class="empty-state">No calendar notes match the selected filters.</div>';
+}
+
 function loadCalendarPage() {
+  if (CURRENT_USER && String(CURRENT_USER.role || '').toLowerCase() === 'admin') {
+    loadAdminCalendarOverview_();
+    return;
+  }
+  setAdminCalendarMode_(false);
   if (
     !CURRENT_USER ||
     ['agent', 'admin'].indexOf(

@@ -497,12 +497,14 @@ test('scheduled route resumes, admin full and IT sample use independent progress
     }
     const denied = await invoke('syncToBackupSpreadsheet',token('agent'),true);
     assert.equal(denied.ok,false); assert.deepEqual(f.state(),{});
+    const deniedAdmin = await invoke('syncToBackupSpreadsheet',token('admin'),true);
+    assert.equal(deniedAdmin.ok,false);
     const automatic = async () => { const r=response(); await cron({method:'GET',headers:{authorization:'Bearer test-cron'}},r); return r; };
     const pending = await automatic();
     assert.equal(pending.code,202); assert.equal(pending.body.status,'STARTED');
     const cursor = f.state().windows['automatic-delta'];
-    const admin = await invoke('syncToBackupSpreadsheet',token('admin'),true);
-    assert.equal(admin.mode,'full'); assert.equal(admin.done,false);
+    const itFull = await invoke('syncToBackupSpreadsheet',token('it'),true);
+    assert.equal(itFull.mode,'full'); assert.equal(itFull.done,false);
     assert.ok(f.state().windows['manual-full']); assert.deepEqual(f.state().windows['automatic-delta'],cursor);
     const sample = await invoke('runItManualSync',token('it'));
     assert.equal(sample.status,'SUCCESS'); assert.equal(sample.mode,'sample');
@@ -581,11 +583,18 @@ test('Buyer Portal actions route to BUYER_PORTAL_BRIDGE_URL while mirror actions
     };
     delete require.cache[rpcPath];
     const rpc = require(rpcPath);
-    const tokenPayload = Buffer.from(JSON.stringify({ role: 'admin', email: 'admin@test.local', exp: Date.now() + 60000 })).toString('base64url');
+    const tokenPayload = Buffer.from(JSON.stringify({ role: 'agent', email: 'agent@test.local', exp: Date.now() + 60000 })).toString('base64url');
     const token = tokenPayload + '.' + crypto.createHmac('sha256', env.SUPABASE_SERVICE_ROLE_KEY).update(tokenPayload).digest('base64url');
+    const adminPayload = Buffer.from(JSON.stringify({ role: 'admin', email: 'admin@test.local', exp: Date.now() + 60000 })).toString('base64url');
+    const adminToken = adminPayload + '.' + crypto.createHmac('sha256', env.SUPABASE_SERVICE_ROLE_KEY).update(adminPayload).digest('base64url');
     const invoke = (method, ...args) => new Promise(resolve => {
       rpc({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
     });
+
+    // Admin is blocked from agent Add Lead creation
+    const adminBlocked = await invoke('addLeadForSession', adminToken, { name: 'Should Fail' });
+    assert.equal(adminBlocked.ok, false);
+    assert.match(adminBlocked.error, /Only agents/);
 
     await invoke('uploadBuyerPortalFileForCRM', 'admin@test.local', 'admin', 'REF1', 'ms1', 'doc1', 1, 'data:text/plain;base64,QQ==', 'a.txt', 'text/plain', 'Receipt');
     await invoke('removeBuyerPortalFileForCRM', 'admin@test.local', 'admin', 'REF1', 'file1');
@@ -636,6 +645,7 @@ test('addLeadForSession creates lead without waiting for slow secondary work, de
       }
       const pathPart = url.split('/rest/v1/')[1] || '';
       dbCalls.push({ method, pathPart });
+      if (pathPart.startsWith('Agent_Accounts')) return Response.json([{ email: 'agent@test.local', name: 'Agent Test', status: 'active' }]);
       if (pathPart.startsWith('Lead_Activities')) {
         await new Promise(r => setTimeout(r, 150));
         return Response.json([{ id: 'ACT-1' }]);
@@ -649,11 +659,18 @@ test('addLeadForSession creates lead without waiting for slow secondary work, de
     };
     delete require.cache[rpcPath];
     const rpc = require(rpcPath);
-    const tokenPayload = Buffer.from(JSON.stringify({ role: 'admin', email: 'admin@test.local', exp: Date.now() + 60000 })).toString('base64url');
+    const tokenPayload = Buffer.from(JSON.stringify({ role: 'agent', email: 'agent@test.local', exp: Date.now() + 60000 })).toString('base64url');
     const token = tokenPayload + '.' + crypto.createHmac('sha256', env.SUPABASE_SERVICE_ROLE_KEY).update(tokenPayload).digest('base64url');
+    const adminPayload = Buffer.from(JSON.stringify({ role: 'admin', email: 'admin@test.local', exp: Date.now() + 60000 })).toString('base64url');
+    const adminToken = adminPayload + '.' + crypto.createHmac('sha256', env.SUPABASE_SERVICE_ROLE_KEY).update(adminPayload).digest('base64url');
     const invoke = (method, ...args) => new Promise(resolve => {
       rpc({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
     });
+
+    // Admin is blocked from agent Add Lead creation
+    const adminBlocked = await invoke('addLeadForSession', adminToken, { name: 'Should Fail' });
+    assert.equal(adminBlocked.ok, false);
+    assert.match(adminBlocked.error, /Only agents/);
 
     const t0 = Date.now();
     const created = await invoke('addLeadForSession', token, { name: 'Minimal Lead', notes: 'Simple note', createRequestId: 'req-1' });
@@ -846,7 +863,7 @@ test('getAnalyticsReport supports 7/28/90 ranges, 10m cache, Refresh bypass, aut
       if (url === env.COPY_BRIDGE_WEBAPP_URL) { copyBridgeCalls++; return Response.json({ ok: false }); }
       if (url.startsWith(env.SUPABASE_URL + '/rest/v1/Admin_Accounts')) {
         sbAdminCalls++;
-        return Response.json([{ email: 'admin@test.local', status: 'active' }]);
+        return Response.json([{ email: 'it@test.local', status: 'active', role: 'IT' }]);
       }
       if (url === 'https://oauth2.googleapis.com/token') {
         oauthCalls++;
@@ -875,7 +892,7 @@ test('getAnalyticsReport supports 7/28/90 ranges, 10m cache, Refresh bypass, aut
     });
 
     for (const d of [7, 28, 90]) {
-      const r = await invoke('getAnalyticsReport', 'admin@test.local', d, false);
+      const r = await invoke('getAnalyticsReport', 'it@test.local', d, false);
       assert.equal(r.ok, true);
       assert.equal(r.data.days, d);
       assert.equal(r.data.totals.activeUsers, 5);
@@ -885,28 +902,28 @@ test('getAnalyticsReport supports 7/28/90 ranges, 10m cache, Refresh bypass, aut
     assert.equal(sbAdminCalls, 1); // Admin_Accounts memoized
 
     // Cached second request for 28 days makes 0 additional GA4/Supabase calls
-    const cached = await invoke('getAnalyticsReport', 'admin@test.local', 28, false);
+    const cached = await invoke('getAnalyticsReport', 'it@test.local', 28, false);
     assert.equal(cached.ok, true);
     assert.equal(gaCalls, 3);
 
     // Refresh bypasses cache
-    await invoke('getAnalyticsReport', 'admin@test.local', 28, true);
+    await invoke('getAnalyticsReport', 'it@test.local', 28, true);
     assert.equal(gaCalls, 4);
 
     // Empty report
     mode = 'empty';
-    const empty = await invoke('getAnalyticsReport', 'admin@test.local', 7, true);
+    const empty = await invoke('getAnalyticsReport', 'it@test.local', 7, true);
     assert.equal(empty.ok, true);
     assert.equal(empty.data.totals.activeUsers, 0);
 
     // Timeout
     mode = 'timeout';
-    const timedOut = await invoke('getAnalyticsReport', 'admin@test.local', 7, true);
+    const timedOut = await invoke('getAnalyticsReport', 'it@test.local', 7, true);
     assert.equal(timedOut.ok, false);
 
     // Missing config fails fast without hitting COPY_BRIDGE_WEBAPP_URL
     delete process.env.GA4_PROPERTY_ID;
-    const missing = await invoke('getAnalyticsReport', 'admin@test.local', 7, true);
+    const missing = await invoke('getAnalyticsReport', 'it@test.local', 7, true);
     assert.equal(missing.ok, false);
     assert.match(missing.error, /GA4_PROPERTY_ID/);
     assert.equal(copyBridgeCalls, 0);
@@ -917,7 +934,7 @@ test('getAnalyticsReport supports 7/28/90 ranges, 10m cache, Refresh bypass, aut
     delete require.cache[rpcPath];
     const rpc2 = require(rpcPath);
     const authFail = await new Promise(resolve => {
-      rpc2({ method: 'POST', body: { method: 'getAnalyticsReport', args: ['admin@test.local', 7, true] } },
+      rpc2({ method: 'POST', body: { method: 'getAnalyticsReport', args: ['it@test.local', 7, true] } },
         { status() { return this; }, json: r => resolve(r.result) });
     });
     assert.equal(authFail.ok, false);
@@ -942,8 +959,8 @@ test('GoogleAnalytics UI renders Retry button on error/timeout and caches repeat
   let rpcCalls = 0, lastCb = null, timeoutFn = null;
   const ctx = vm.createContext({
     Date,
-    isAdmin: () => true,
-    CURRENT_USER: { email: 'admin@test.local' },
+    isItRole: () => true,
+    CURRENT_USER: { email: 'it@test.local' },
     beginLoad: () => 1,
     isStale: () => false,
     renderAnalyticsPage_: () => {},
@@ -1036,7 +1053,7 @@ test('Apps Script analytics bridge + Vercel ANALYTICS_BRIDGE_WEBAPP_URL route wo
         return Response.json(callBridge(JSON.parse(opts.body)));
       }
       if (url.startsWith(env.SUPABASE_URL + '/rest/v1/Admin_Accounts')) {
-        return Response.json([{ email: 'admin@test.local', status: 'active' }]);
+        return Response.json([{ email: 'it@test.local', status: 'active', role: 'IT' }]);
       }
       if (url.startsWith(env.SUPABASE_URL)) { sbMetricsCalls++; return Response.json([]); }
       otherBridgeCalls++;
@@ -1049,7 +1066,7 @@ test('Apps Script analytics bridge + Vercel ANALYTICS_BRIDGE_WEBAPP_URL route wo
     });
 
     for (const d of [7, 28, 90]) {
-      const r = await invoke('getAnalyticsReport', 'admin@test.local', d, false);
+      const r = await invoke('getAnalyticsReport', 'it@test.local', d, false);
       assert.equal(r.ok, true);
       assert.equal(r.data.days, d);
       assert.equal(r.data.totals.activeUsers, 3);
@@ -1062,19 +1079,123 @@ test('Apps Script analytics bridge + Vercel ANALYTICS_BRIDGE_WEBAPP_URL route wo
     assert.equal(otherBridgeCalls, 0);
 
     // Cached second request does not call bridge
-    const cached = await invoke('getAnalyticsReport', 'admin@test.local', 28, false);
+    const cached = await invoke('getAnalyticsReport', 'it@test.local', 28, false);
     assert.equal(cached.ok, true);
     assert.equal(bridgeCalls, 3);
 
     // Refresh bypasses cache
-    await invoke('getAnalyticsReport', 'admin@test.local', 28, true);
+    await invoke('getAnalyticsReport', 'it@test.local', 28, true);
     assert.equal(bridgeCalls, 4);
 
     // Timeout returns clean error
     timeoutMode = true;
-    const timedOut = await invoke('getAnalyticsReport', 'admin@test.local', 7, true);
+    const timedOut = await invoke('getAnalyticsReport', 'it@test.local', 7, true);
     assert.equal(timedOut.ok, false);
     assert.match(timedOut.error, /timed out/);
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});
+
+test('Role separation: Admin Leads Overview, Admin Calendar Overview, and IT-only backend guards', async () => {
+  const env = {
+    SUPABASE_URL: 'https://source.invalid',
+    SUPABASE_SERVICE_ROLE_KEY: 'fixture-key'
+  };
+  const oldEnv = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
+  const rpcPath = require.resolve('../api/rpc');
+  const prevRpc = require.cache[rpcPath], prevFetch = global.fetch;
+  const queries = [];
+  const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  try {
+    Object.assign(process.env, env);
+    global.fetch = async url => {
+      const q = url.split('/rest/v1/')[1] || '';
+      queries.push(q);
+      if (q.startsWith('Admin_Accounts')) {
+        return Response.json([
+          { email: 'admin@test.local', name: 'Admin', status: 'active', role: 'Admin' },
+          { email: 'it@test.local', name: 'IT', status: 'active', role: 'IT' }
+        ]);
+      }
+      if (q.startsWith('Agent_Accounts')) {
+        return Response.json([
+          { email: 'bea@test.local', name: 'Bea Sarong', status: 'active' },
+          { email: 'mark@test.local', name: 'Mark Reyes', status: 'active' }
+        ]);
+      }
+      if (q.startsWith('GMerged_Leads')) {
+        if (q.includes('agent=eq.Bea')) {
+          return Response.json([
+            { id: 'L1', name: 'Lead Inq', agent: 'Bea Sarong', stage: 'Inquiry Stage' },
+            { id: 'L2', name: 'Lead Closed', agent: 'Bea Sarong', stage: 'Closed Sales' },
+            { id: 'L3', name: 'Lead Tour', agent: 'Bea Sarong', stage: 'Site Tour' }
+          ]);
+        }
+        return Response.json([
+          { id: 'L1', agent: 'Bea Sarong', stage: 'Inquiry Stage', source: 'FB' },
+          { id: 'L2', agent: 'Bea Sarong', stage: 'Closed Sales', source: 'FB' },
+          { id: 'L3', agent: 'Bea Sarong', stage: 'Site Tour', source: 'Web' },
+          { id: 'L4', agent: 'Mark Reyes', stage: 'Qualifying Stage', source: 'FB' }
+        ]);
+      }
+      if (q.startsWith('Facebook_Post_Log')) {
+        return Response.json([
+          { _sheet_row: 1, submission: JSON.stringify({ __type: 'agent-calendar-note', id: 'N1', email: 'bea@test.local', date: today, text: 'Call Client A', time: '10:00', doneAt: 0 }) },
+          { _sheet_row: 2, submission: JSON.stringify({ __type: 'agent-calendar-note', id: 'N2', email: 'bea@test.local', date: '2026-01-01', text: 'Overdue note', time: '09:00', doneAt: 0 }) }
+        ]);
+      }
+      return Response.json([]);
+    };
+    delete require.cache[rpcPath];
+    const rpc = require(rpcPath);
+    const mkToken = (role, email) => {
+      const p = Buffer.from(JSON.stringify({ role, email, exp: Date.now() + 60000 })).toString('base64url');
+      return p + '.' + crypto.createHmac('sha256', env.SUPABASE_SERVICE_ROLE_KEY).update(p).digest('base64url');
+    };
+    const adminTok = mkToken('admin', 'admin@test.local');
+    const agentTok = mkToken('agent', 'bea@test.local');
+    const itTok = mkToken('it', 'it@test.local');
+    const invoke = (method, ...args) => new Promise(resolve => {
+      rpc({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+
+    // Admin cannot call IT-only endpoints
+    const adminGa = await invoke('getAnalyticsReport', 'admin@test.local', 7, false);
+    assert.equal(adminGa.ok, false);
+    assert.match(adminGa.error, /IT access required/);
+    const adminSync = await invoke('runItManualSync', adminTok);
+    assert.equal(adminSync.ok, false);
+
+    // Agent cannot call Admin Leads Overview or Admin Calendar Overview
+    assert.equal((await invoke('getAdminLeadsSummaryForSession', agentTok, {})).ok, false);
+    assert.equal((await invoke('getAdminCalendarOverview', agentTok, {})).ok, false);
+
+    // Admin Leads Summary uses minimal select (not select=*) and groups counts
+    const summary = await invoke('getAdminLeadsSummaryForSession', adminTok, {});
+    assert.equal(summary.ok, true);
+    assert.equal(summary.agents[0].agent, 'Bea Sarong');
+    assert.equal(summary.agents[0].total, 3);
+    assert.equal(summary.agents[0].closedSales, 1);
+    assert.equal(summary.agents[0].activePipeline, 2);
+    assert.ok(queries.some(q => q.startsWith('GMerged_Leads?select=id,agent,stage,source,followUpDate,lead_status,createdAt,db_created_at')));
+
+    // Admin Agent Leads sorts in reversed pipeline order (Closed Sales -> Site Tour -> Inquiry Stage)
+    const agentLeads = await invoke('getAdminAgentLeadsForSession', adminTok, 'Bea Sarong', {});
+    assert.equal(agentLeads.ok, true);
+    assert.deepEqual(agentLeads.data.map(l => l.stage), ['Closed Sales', 'Site Tour', 'Inquiry Stage']);
+
+    // Admin Calendar Overview computes all-agent summary + per-agent grouping
+    const cal = await invoke('getAdminCalendarOverview', adminTok, { startDate: '2026-01-01', endDate: '2026-12-31' });
+    assert.equal(cal.ok, true);
+    assert.equal(cal.summary.agentsWithNotesToday, 1);
+    assert.equal(cal.summary.agentsWithoutNotesToday, 1);
+    assert.equal(cal.summary.totalFollowUpsToday, 1);
+    assert.equal(cal.summary.overdueCount, 1);
+    assert.equal(cal.agents[0].agentName, 'Bea Sarong');
+    assert.equal(itTok.length > 10, true);
   } finally {
     global.fetch = prevFetch;
     for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }

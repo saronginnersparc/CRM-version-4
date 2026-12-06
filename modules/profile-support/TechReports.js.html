@@ -54,7 +54,7 @@ function trFinishLoad_() {
 
 // Badge only: counts new reports without rendering the page.
 function refreshTechReportsBadge_() {
-  if (!CURRENT_USER || !isAdmin()) return;
+  if (!CURRENT_USER || typeof isItRole !== 'function' || !isItRole()) return;
   google.script.run.withSuccessHandler(function (res) {
     if (res && res.ok) {
       var n = (res.data || []).filter(function (r) { return r.status === 'New'; }).length;
@@ -64,7 +64,7 @@ function refreshTechReportsBadge_() {
 }
 
 function loadTechReportsPage(force) {
-  if (!isAdmin()) { showToast('Admins only.', true); return; }
+  if (typeof isItRole !== 'function' || !isItRole()) { showToast('IT access required.', true); return; }
   if (TR_LOADING_ && force !== true) return;
 
   TR_LOADING_ = true;
@@ -236,7 +236,7 @@ function resetTechReportsState() {
 // Admins see new reports without reloading. Pauses while the tab is hidden.
 if (!window.TR_BADGE_POLL) {
   window.TR_BADGE_POLL = setInterval(function () {
-    if (CURRENT_USER && isAdmin() && !document.hidden) refreshTechReportsBadge_();
+    if (CURRENT_USER && typeof isItRole === 'function' && isItRole() && !document.hidden) refreshTechReportsBadge_();
   }, 120000);
 }
 </script>

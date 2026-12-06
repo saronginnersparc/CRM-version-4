@@ -136,7 +136,7 @@ function gaUpdateTimestamp_(iso) {
 
 function loadAnalyticsPage(forceRefresh) {
   try {
-    if (typeof isAdmin !== 'function' || !isAdmin()) { gaSetStatus_('Analytics is available to Admins only.', true); return; }
+    if (typeof isItRole !== 'function' || !isItRole()) { gaSetStatus_('Analytics is available to IT accounts only.', true); return; }
     var rangeEl = document.getElementById('ga-range');
     var days = rangeEl ? Number(rangeEl.value) || 28 : 28;
     var cached = GA_REPORT_CACHE_[days];

@@ -328,18 +328,32 @@
     crmToggleNavigation(false);
 
     var itRole = isItRole();
+    var adminRole = isAdmin();
     var wsLabel = document.querySelector('.crm-workspace-label');
     if (wsLabel) wsLabel.style.display = itRole ? 'none' : 'block';
-    ['dashboard', 'leads', 'aftersales', 'post', 'inbox', 'reports'].forEach(function (pg) {
+    ['dashboard', 'leads', 'aftersales'].forEach(function (pg) {
       var el = document.querySelector('.nav-item[data-page="' + pg + '"]');
       if (el) el.style.display = itRole ? 'none' : 'flex';
     });
+    ['post', 'inbox'].forEach(function (pg) {
+      var el = document.querySelector('.nav-item[data-page="' + pg + '"]');
+      if (el) el.style.display = (!itRole && !adminRole) ? 'flex' : 'none';
+    });
+    var navReports = document.querySelector('.nav-item[data-page="reports"]');
+    if (navReports) navReports.style.display = adminRole ? 'flex' : 'none';
+
+    var navLeadsLabel = document.querySelector('.nav-item[data-page="leads"]');
+    if (navLeadsLabel && navLeadsLabel.lastChild) navLeadsLabel.lastChild.textContent = adminRole ? '\n    Leads Overview\n  ' : '\n    Leads\n  ';
+    var navAsLabel = document.querySelector('.nav-item[data-page="aftersales"]');
+    if (navAsLabel && navAsLabel.lastChild) navAsLabel.lastChild.textContent = adminRole ? '\n    Aftersales Overview\n  ' : '\n    Aftersales\n  ';
+    var navCalLabel = document.querySelector('.nav-item[data-page="calendar"]');
+    if (navCalLabel && navCalLabel.lastChild) navCalLabel.lastChild.textContent = adminRole ? '\n    Calendar Overview\n  ' : '\n    Calendar\n  ';
 
     var navAdmin = document.getElementById('nav-admin');
-    if (navAdmin) navAdmin.style.display = isAdmin() ? 'flex' : 'none';
+    if (navAdmin) navAdmin.style.display = adminRole ? 'flex' : 'none';
 
     var navAgents = document.getElementById('nav-agents');
-    if (navAgents) navAgents.style.display = isAdmin() ? 'flex' : 'none';
+    if (navAgents) navAgents.style.display = adminRole ? 'flex' : 'none';
 
     var navCalendar = document.getElementById('nav-calendar');
     if (navCalendar) {
@@ -350,34 +364,33 @@
     }
 
     var navAnalytics = document.getElementById('nav-analytics');
-    if (navAnalytics) navAnalytics.style.display = isAdmin() ? 'flex' : 'none';
+    if (navAnalytics) navAnalytics.style.display = itRole ? 'flex' : 'none';
 
     var navDatabaseStorage = document.getElementById('nav-database-storage');
-    if (navDatabaseStorage) navDatabaseStorage.style.display = isAdmin() ? 'flex' : 'none';
+    if (navDatabaseStorage) navDatabaseStorage.style.display = itRole ? 'flex' : 'none';
 
     var navEmails = document.getElementById('nav-emails');
-    if (navEmails) navEmails.style.display =
-      (!itRole && (isAdmin() || String((CURRENT_USER && CURRENT_USER.role) || '').toLowerCase() === 'agent')) ? 'flex' : 'none';
+    if (navEmails) navEmails.style.display = (!itRole && !adminRole && String((CURRENT_USER && CURRENT_USER.role) || '').toLowerCase() === 'agent') ? 'flex' : 'none';
     if (navEmails && navEmails.style.display === 'flex' && typeof emLoad === 'function') setTimeout(emLoad, 2500);
 
     var navTechReports = document.getElementById('nav-tech-reports');
-    if (navTechReports) navTechReports.style.display = isAdmin() ? 'flex' : 'none';
-    if (isAdmin()) setTimeout(function () { if (typeof refreshTechReportsBadge_ === 'function') refreshTechReportsBadge_(); }, 2000);
+    if (navTechReports) navTechReports.style.display = itRole ? 'flex' : 'none';
+    if (itRole) setTimeout(function () { if (typeof refreshTechReportsBadge_ === 'function') refreshTechReportsBadge_(); }, 2000);
 
     var adminOnlyLabel = document.getElementById('admin-only-label');
-    if (adminOnlyLabel) adminOnlyLabel.style.display = isAdmin() ? 'block' : 'none';
+    if (adminOnlyLabel) adminOnlyLabel.style.display = adminRole ? 'block' : 'none';
 
     var itOnlyLabel = document.getElementById('it-only-label');
-    if (itOnlyLabel) itOnlyLabel.style.display = (itRole || isAdmin()) ? 'block' : 'none';
+    if (itOnlyLabel) itOnlyLabel.style.display = itRole ? 'block' : 'none';
     var navItMonitor = document.getElementById('nav-it-monitor');
-    if (navItMonitor) navItMonitor.style.display = (itRole || isAdmin()) ? 'flex' : 'none';
+    if (navItMonitor) navItMonitor.style.display = itRole ? 'flex' : 'none';
     var navItRaffle = document.getElementById('nav-it-raffle');
-    if (navItRaffle) navItRaffle.style.display = (itRole || isAdmin()) ? 'flex' : 'none';
+    if (navItRaffle) navItRaffle.style.display = (itRole || adminRole) ? 'flex' : 'none';
 
     if (itRole) {
       var savedIt = null;
       try { savedIt = JSON.parse(localStorage.getItem('innersparc_page') || 'null'); } catch (e) {}
-      if (savedIt && (savedIt.page === 'it-monitor' || savedIt.page === 'it-raffle')) {
+      if (savedIt && ['it-monitor', 'it-raffle', 'tech-reports', 'analytics', 'database-storage'].indexOf(savedIt.page) !== -1) {
         restoreLastPage_();
       } else {
         showItDefaultPage_();
@@ -1048,6 +1061,14 @@
   });
 
     function loadPage(page) {
+    if (['analytics', 'database-storage', 'tech-reports', 'it-monitor'].indexOf(page) !== -1 && !isItRole()) {
+      showToast('Restricted to IT accounts.', true);
+      return;
+    }
+    if (['agents', 'admin', 'reports'].indexOf(page) !== -1 && !isAdmin()) {
+      showToast('Restricted to Admin accounts.', true);
+      return;
+    }
     if (page === 'inbox') loadInboxPage();
     if (page === 'post') loadPostPage();
     if (page !== 'dashboard' && typeof gaTrackSection === 'function') gaTrackSection(page);

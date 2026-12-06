@@ -191,7 +191,7 @@ function readMirrorSource(path, options = {}) {
 
 async function syncToBackupSpreadsheet(token, fullOrLegacyTableIndex, _legacyOffset, legacyFull) {
   const session = verifySession(token);
-  if (session.role !== 'admin') return { ok: false, error: 'Only admins can sync to the Backup Spreadsheet.' };
+  if (session.role !== 'it') return { ok: false, error: 'Only IT accounts can sync to the Backup Spreadsheet.' };
   const full = fullOrLegacyTableIndex === true || legacyFull === true;
   const result = await mirror.runWindow({ origin: 'manual', mode: full ? 'full' : 'delta',
     dest: mirrorDestination(), read: readMirrorSource, maxPages: 1 });
@@ -552,7 +552,7 @@ async function getCachedAgentsAccounts() {
 }
 
 async function getCachedAdminAccounts() {
-  return memoRead('acct:admins', 20000, () => sbSelectAll('Admin_Accounts', 'select=email,name,status'));
+  return memoRead('acct:admins', 20000, () => sbSelectAll('Admin_Accounts', 'select=email,name,status,role'));
 }
 
 async function getLookups() {
@@ -638,6 +638,117 @@ function isInactiveLead(row) {
 }
 
 const LEAD_LIST_SELECT = 'select=id,name,contact,email,temperature,source,stage,budget,employment,financing,salaryRange,civilStatus,location,property,agent,lastContact,notes,dpPaid,dpProgress,createdAt,created_time,inbox_url,lead_status,followUpDate,createRequestId,stageEnteredAt,originalAgent,db_created_at,%22Lead%20Source%20Page%22,%22Source%20Sheet%22';
+
+const ADMIN_STAGE_ORDER = ['Closed Sales', 'Site Tour', 'Presentation Stage', 'Qualifying Stage', 'Inquiry Stage'];
+const ADMIN_SUMMARY_SELECT = 'select=id,agent,stage,source,followUpDate,lead_status,createdAt,db_created_at';
+
+async function getAdminLeadsSummaryForSession(token, filters = {}) {
+  const s = verifySession(token);
+  if (s.role !== 'admin') return { ok: false, error: 'Restricted to Admin accounts.' };
+
+  const rawRows = await memoRead('adminLeads:summaryRaw', 30000, () =>
+    sbSelectAll('GMerged_Leads', `${ADMIN_SUMMARY_SELECT}&order=db_created_at.desc,id.desc`)
+  );
+
+  const fStage = String(filters.stage || '').trim();
+  const fSource = String(filters.source || '').trim().toLowerCase();
+  const fDate = String(filters.date || '').trim();
+  const fFollowup = String(filters.followup || '').trim();
+  const nowMs = Date.now();
+  const byAgent = new Map();
+  const sourceSet = new Set();
+  let unassignedCount = 0;
+  let totalLeads = 0;
+
+  for (const r of rawRows) {
+    if (isInactiveLead(r)) continue;
+    const rawAgent = String(r.agent || '').trim();
+    const isUnassigned = !rawAgent || rawAgent.toLowerCase() === 'unassigned';
+    const agentKey = isUnassigned ? 'Unassigned' : rawAgent;
+    const funnel = getSalesFunnelStage(r.stage);
+    const src = String(r.source || '').trim();
+    if (src) sourceSet.add(src);
+
+    if (fStage && funnel !== fStage) continue;
+    if (fSource && src.toLowerCase() !== fSource) continue;
+    if (fDate && !String(r.createdAt || r.db_created_at || '').startsWith(fDate)) continue;
+    if (fFollowup === 'needs-followup') {
+      const fuMs = Date.parse(r.followUpDate || r.createdAt || r.db_created_at || '') || 0;
+      if (fuMs && (nowMs - fuMs) < 3 * 86400000) continue;
+    }
+
+    totalLeads++;
+    if (isUnassigned) unassignedCount++;
+    if (!byAgent.has(agentKey)) {
+      byAgent.set(agentKey, {
+        agent: agentKey,
+        isUnassigned,
+        total: 0,
+        closedSales: 0,
+        siteTour: 0,
+        presentation: 0,
+        qualifying: 0,
+        inquiry: 0,
+        activePipeline: 0
+      });
+    }
+    const rec = byAgent.get(agentKey);
+    rec.total++;
+    if (funnel === 'Closed Sales') rec.closedSales++;
+    else if (funnel === 'Site Tour') { rec.siteTour++; rec.activePipeline++; }
+    else if (funnel === 'Presentation Stage') { rec.presentation++; rec.activePipeline++; }
+    else if (funnel === 'Qualifying Stage') { rec.qualifying++; rec.activePipeline++; }
+    else if (funnel === 'Inquiry Stage') { rec.inquiry++; rec.activePipeline++; }
+  }
+
+  const agents = Array.from(byAgent.values()).sort((a, b) => b.total - a.total || a.agent.localeCompare(b.agent));
+  return {
+    ok: true,
+    agents,
+    unassignedCount,
+    totalLeads,
+    sources: Array.from(sourceSet).sort((a, b) => a.localeCompare(b))
+  };
+}
+
+async function getAdminAgentLeadsForSession(token, agentName, filters = {}) {
+  const s = verifySession(token);
+  if (s.role !== 'admin') return { ok: false, error: 'Restricted to Admin accounts.' };
+  const target = String(agentName || '').trim();
+  if (!target) return { ok: false, error: 'Agent name is required.' };
+
+  const isUnassigned = target.toLowerCase() === 'unassigned';
+  const agentFilter = isUnassigned
+    ? 'or=(agent.is.null,agent.eq.,agent.ilike.*unassigned*)'
+    : `agent=eq.${encodeURIComponent(target)}`;
+  const rows = (await sbSelectAll('GMerged_Leads', `${LEAD_LIST_SELECT}&${agentFilter}&order=db_created_at.desc,id.desc`))
+    .map(normalizeLeadFromDb)
+    .filter(r => !isInactiveLead(r));
+
+  const fStage = String(filters.stage || '').trim();
+  const fSource = String(filters.source || '').trim().toLowerCase();
+  const fDate = String(filters.date || '').trim();
+  const fSearch = String(filters.search || '').trim().toLowerCase();
+
+  const filtered = rows.filter(r => {
+    const funnel = getSalesFunnelStage(r.stage);
+    if (fStage && funnel !== fStage) return false;
+    if (fSource && String(r.source || '').trim().toLowerCase() !== fSource) return false;
+    if (fDate && !String(r.createdAt || r.db_created_at || '').startsWith(fDate)) return false;
+    if (fSearch) {
+      const hay = `${r.name || ''} ${r.contact || ''} ${r.email || ''} ${r.location || ''} ${r.property || ''}`.toLowerCase();
+      if (!hay.includes(fSearch)) return false;
+    }
+    return true;
+  });
+
+  const rankOf = stage => {
+    const idx = ADMIN_STAGE_ORDER.indexOf(getSalesFunnelStage(stage));
+    return idx === -1 ? 99 : idx;
+  };
+  filtered.sort((a, b) => rankOf(a.stage) - rankOf(b.stage));
+  return { ok: true, agent: target, data: filtered };
+}
 
 async function getLeadsForRole(email, isAdmin) {
   const all = (await sbSelectAll('GMerged_Leads', `${LEAD_LIST_SELECT}&order=db_created_at.asc,id.asc`))
@@ -1177,7 +1288,10 @@ function getLeadDedupFingerprint(sessionEmail, payload) {
 
 async function addLeadForSession(token, data) {
   const session = verifySession(token);
-  const isAdmin = session.role === 'admin';
+  if (session.role !== 'agent') {
+    return { ok: false, error: 'Only agents can create leads from the Add Lead screen.' };
+  }
+  const isAdmin = false;
   const payload = Object.assign({}, data || {});
 
   if (!isAdmin) {
@@ -1601,7 +1715,7 @@ async function callAnalyticsBridge_(days) {
 
 async function getAnalyticsReport(adminEmail, days, forceRefresh) {
   try {
-    await requireActiveAdmin(adminEmail);
+    await requireActiveIt(adminEmail);
     const d = [7, 28, 90].includes(Number(days)) ? Number(days) : 28;
     const cacheKey = `ga4:${d}`;
     if (forceRefresh === true) invalidateMemo(cacheKey);
@@ -1643,6 +1757,112 @@ async function loadAllCalendarNotes_() {
     });
     return list;
   });
+}
+
+async function getAdminCalendarOverview(token, params = {}) {
+  try {
+    const s = verifySession(token);
+    if (s.role !== 'admin') return { ok: false, error: 'Restricted to Admin accounts.' };
+
+    const manilaNow = new Date(Date.now() + 8 * 3600 * 1000);
+    const today = manilaNow.toISOString().slice(0, 10);
+    const defaultStart = today.slice(0, 7) + '-01';
+    const defaultEnd = new Date(manilaNow.getTime() + 30 * 86400000).toISOString().slice(0, 10);
+
+    const startDate = /^\d{4}-\d{2}-\d{2}$/.test(String(params.startDate || '')) ? String(params.startDate) : defaultStart;
+    const endDate = /^\d{4}-\d{2}-\d{2}$/.test(String(params.endDate || '')) ? String(params.endDate) : defaultEnd;
+    const filterEmail = String(params.agentEmail || '').trim().toLowerCase();
+    const search = String(params.search || '').trim().toLowerCase();
+
+    const [allNotes, agentAccounts] = await Promise.all([
+      loadAllCalendarNotes_(),
+      getCachedAgentsAccounts().catch(() => [])
+    ]);
+
+    const nameByEmail = new Map();
+    const activeAgents = [];
+    (agentAccounts || []).forEach(a => {
+      const em = String(a.email || '').trim().toLowerCase();
+      const nm = String(a.name || em).trim();
+      if (!em) return;
+      nameByEmail.set(em, nm);
+      if (String(a.status || 'active').trim().toLowerCase() === 'active') {
+        activeAgents.push({ email: em, name: nm });
+      }
+    });
+
+    const agentsWithToday = new Set();
+    let totalFollowUpsToday = 0;
+    let upcomingFollowUps = 0;
+    let overdueCount = 0;
+
+    const byAgent = new Map();
+    const chronological = [];
+
+    for (const n of allNotes) {
+      const email = String(n.email || '').trim().toLowerCase();
+      const date = String(n.date || '').trim();
+      const text = String(n.text || '').trim();
+      const doneAt = Number(n.doneAt) || 0;
+      if (!email || !date) continue;
+
+      if (date === today) {
+        agentsWithToday.add(email);
+        totalFollowUpsToday++;
+      } else if (date > today && date <= endDate) {
+        upcomingFollowUps++;
+      } else if (date < today && date >= startDate && !doneAt) {
+        overdueCount++;
+      }
+
+      if (date < startDate || date > endDate) continue;
+      if (filterEmail && email !== filterEmail) continue;
+      if (search && !text.toLowerCase().includes(search) && !(nameByEmail.get(email) || email).toLowerCase().includes(search)) continue;
+
+      const agentName = nameByEmail.get(email) || email;
+      const item = {
+        id: String(n.id),
+        email,
+        agentName,
+        date,
+        time: String(n.time || ''),
+        text,
+        doneAt,
+        status: doneAt ? 'Done' : (date < today ? 'Overdue' : 'Scheduled')
+      };
+      chronological.push(item);
+
+      if (!byAgent.has(email)) byAgent.set(email, { email, agentName, total: 0, byDate: {} });
+      const rec = byAgent.get(email);
+      rec.total++;
+      if (!rec.byDate[date]) rec.byDate[date] = [];
+      rec.byDate[date].push(item);
+    }
+
+    chronological.sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time) || a.agentName.localeCompare(b.agentName));
+    const agents = Array.from(byAgent.values()).sort((a, b) => b.total - a.total || a.agentName.localeCompare(b.agentName));
+    const agentsWithNotesToday = activeAgents.filter(a => agentsWithToday.has(a.email)).length;
+    const agentsWithoutNotesToday = Math.max(0, activeAgents.length - agentsWithNotesToday);
+
+    return {
+      ok: true,
+      today,
+      startDate,
+      endDate,
+      summary: {
+        agentsWithNotesToday,
+        agentsWithoutNotesToday,
+        totalFollowUpsToday,
+        upcomingFollowUps,
+        overdueCount
+      },
+      agentOptions: activeAgents.sort((a, b) => a.name.localeCompare(b.name)),
+      agents,
+      chronological
+    };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
 }
 
 async function getAgentCalendarNotes(token, month) {
@@ -4018,9 +4238,21 @@ async function requireActiveAdmin(email) {
   const admins = await getCachedAdminAccounts();
   const ok = admins.some(a =>
     String(a.email || '').trim().toLowerCase() === emailLower &&
-    String(a.status || 'active').trim().toLowerCase() === 'active'
+    String(a.status || 'active').trim().toLowerCase() === 'active' &&
+    String(a.role || '').trim().toUpperCase() !== 'IT'
   );
   if (!ok) throw new Error('Admin access required.');
+}
+
+async function requireActiveIt(email) {
+  const emailLower = String(email || '').trim().toLowerCase();
+  const admins = await getCachedAdminAccounts();
+  const ok = admins.some(a =>
+    String(a.email || '').trim().toLowerCase() === emailLower &&
+    String(a.status || 'active').trim().toLowerCase() === 'active' &&
+    String(a.role || '').trim().toUpperCase() === 'IT'
+  );
+  if (!ok) throw new Error('IT access required.');
 }
 
 function dbResolveCutoffDate(retentionMode, customValue) {
@@ -4188,7 +4420,7 @@ async function setAutoArchiveSettings(adminEmail, enabled) {
 }
 
 async function getDatabaseStorageOverview(adminEmail) {
-  await requireActiveAdmin(adminEmail);
+  await requireActiveIt(adminEmail);
   const [stats, autoArchive] = await Promise.all([
     sbFetch('rpc/get_supabase_storage_stats', { method: 'POST', body: {} }),
     getAutoArchiveConfig()
@@ -4216,7 +4448,7 @@ async function getDatabaseStorageOverview(adminEmail) {
 }
 
 async function previewDatabaseArchive(adminEmail, retentionMode, customValue) {
-  await requireActiveAdmin(adminEmail);
+  await requireActiveIt(adminEmail);
   const cutoff = dbResolveCutoffDate(retentionMode, customValue);
   const cutoffMs = cutoff.getTime();
   const stats = await sbFetch('rpc/get_supabase_storage_stats', { method: 'POST', body: {} });
@@ -5917,7 +6149,7 @@ async function submitProblemReport(data) {
 
 async function getSupportReports(adminEmail) {
   try {
-    await requireActiveAdmin(adminEmail);
+    await requireActiveIt(adminEmail);
     const table = await resolveSupportReportsTable();
     const rows = await sbSelectAll(table, 'select=*&order=_sheet_row.desc');
     const mapped = rows.map(r => ({
@@ -5942,7 +6174,7 @@ async function getSupportReports(adminEmail) {
 
 async function updateSupportReportStatus(adminEmail, id, status, adminNotes) {
   try {
-    await requireActiveAdmin(adminEmail);
+    await requireActiveIt(adminEmail);
     const st = String(status || '').trim();
     if (!['New', 'In Progress', 'Resolved'].includes(st)) {
       return { ok: false, error: 'Invalid status.' };
@@ -6165,8 +6397,8 @@ async function getItSystemAndRaffleReport(paramsOrToken, periodOpt, forceRefresh
 
 async function runItManualSync(token) {
   const s = verifySession(token);
-  if (s.role !== 'it' && s.role !== 'admin') {
-    return { ok: false, error: 'Restricted to IT and Admin accounts.' };
+  if (s.role !== 'it') {
+    return { ok: false, error: 'Restricted to IT accounts.' };
   }
   const res = await runIncrementalCopySync({ force: true });
   invalidateMemo('mirrorTab:');
@@ -6175,8 +6407,8 @@ async function runItManualSync(token) {
 
 async function runItManualAutoCapture(token) {
   const s = verifySession(token);
-  if (s.role !== 'it' && s.role !== 'admin') {
-    return { ok: false, error: 'Restricted to IT and Admin accounts.' };
+  if (s.role !== 'it') {
+    return { ok: false, error: 'Restricted to IT accounts.' };
   }
   const res = await autoCaptureMessengerContactsBatch({ force: true });
   await flushBackupMirror().catch(() => {});
@@ -6227,6 +6459,8 @@ const HANDLERS = {
   getLookups,
   getFastDashboardForSession,
   getLeadsPageDataForSession,
+  getAdminLeadsSummaryForSession,
+  getAdminAgentLeadsForSession,
   getLeadsForSession: async (token) => {
     const s = verifySession(token);
     return { ok: true, data: await getLeadsForRole(s.email, s.role === 'admin') };
@@ -6250,6 +6484,7 @@ const HANDLERS = {
   getAnalyticsReport,
   getAgentCalendarNotes,
   getAgentCalendarActivities,
+  getAdminCalendarOverview,
   saveAgentCalendarNote,
   markAgentCalendarNoteDone,
   getAgentCalendarMonthSummary,

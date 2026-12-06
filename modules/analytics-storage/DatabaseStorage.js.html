@@ -2,7 +2,7 @@
 <script>
   /* ===================== ADMIN: DATABASE & STORAGE ===================== */
   function loadDatabaseStoragePage() {
-    if (!isAdmin()) {
+    if (typeof isItRole !== 'function' || !isItRole()) {
       showToast('Admin access required.', true);
       return;
     }
@@ -124,7 +124,7 @@
   }
 
   function runDbArchivePreview() {
-    if (!isAdmin()) return;
+    if (typeof isItRole !== 'function' || !isItRole()) return;
     var args = dbRetentionArgs_();
     var box = document.getElementById('db-preview-result');
     var btn = document.getElementById('db-preview-btn');
@@ -163,7 +163,7 @@
   }
 
   function runDbArchiveTransfer() {
-    if (!isAdmin()) return;
+    if (typeof isItRole !== 'function' || !isItRole()) return;
     var args = dbRetentionArgs_();
     if (!confirm('Transfer eligible records older than the selected cutoff to the Backup Spreadsheet and delete them from Supabase?')) {
       return;
@@ -242,7 +242,7 @@
     showToast('Sync stopped: ' + msg, true);
   }
   function runDbBackupSync(fullSync) {
-    if (!isAdmin() || DB_SYNC_.running || DB_SYNC_.paused) return;
+    if (typeof isItRole !== 'function' || !isItRole() || DB_SYNC_.running || DB_SYNC_.paused) return;
     if (fullSync === true && !confirm('Run a full re-sync of all rows of the enabled mirror tables into the configured destination?')) return;
     DB_SYNC_.running = true; DB_SYNC_.paused = false; DB_SYNC_.fullSync = fullSync === true;
     DB_SYNC_.tot = { inserted: 0, updated: 0, unchanged: 0 }; DB_SYNC_.retries = 0;
@@ -266,7 +266,7 @@
       dbSyncStep_();
     }
   }  function toggleDbAutoArchive() {
-    if (!isAdmin()) return;
+    if (typeof isItRole !== 'function' || !isItRole()) return;
     var btn = document.getElementById('db-auto-archive-btn');
     var nextEnabled = !(btn && btn.dataset.enabled === '1');
     if (btn) btn.disabled = true;

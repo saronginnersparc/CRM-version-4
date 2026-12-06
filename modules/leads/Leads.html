@@ -10,16 +10,54 @@
 <div id="transfer-countdown-banner"></div>
 <div class="page" id="page-leads">
   <div class="page-header">
-    <div><h1>Leads</h1><p>Prospective buyers and inquiries</p></div>
+    <div><h1 id="leads-page-title">Leads</h1><p id="leads-page-subtitle">Prospective buyers and inquiries</p></div>
     <div class="page-header-actions">
       <button type="button" class="dashboard-refresh-btn" id="leads-refresh-btn" onclick="refreshLeadsTab()" title="Refresh leads" aria-label="Refresh leads">
         <span class="refresh-ico" aria-hidden="true">↻</span> <span class="refresh-label">Refresh</span>
       </button>
-      <button type="button" class="btn btn-gold add-lead-cta" onclick="goToAddLeadPage()" aria-label="Add a new lead">
+      <button type="button" id="btn-add-lead" class="btn btn-gold add-lead-cta" onclick="goToAddLeadPage()" aria-label="Add a new lead">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
         Add Lead
       </button>
     </div>
+  </div>
+  <div id="admin-leads-overview" hidden style="margin-bottom:20px;">
+    <div class="search-bar" style="margin-bottom:14px;">
+      <select id="admin-leads-filter-agent" onchange="loadAdminLeadsOverview_()"><option value="">All Agents</option></select>
+      <select id="admin-leads-filter-stage" onchange="loadAdminLeadsOverview_()">
+        <option value="">All Stages</option>
+        <option value="Closed Sales">Closed Sales</option>
+        <option value="Site Tour">Site Tour</option>
+        <option value="Presentation Stage">Presentation Stage</option>
+        <option value="Qualifying Stage">Qualifying Stage</option>
+        <option value="Inquiry Stage">Inquiry Stage</option>
+      </select>
+      <select id="admin-leads-filter-source" onchange="loadAdminLeadsOverview_()"><option value="">All Sources</option></select>
+      <input type="date" id="admin-leads-filter-date" onchange="loadAdminLeadsOverview_()" title="Filter by created date">
+      <select id="admin-leads-filter-followup" onchange="loadAdminLeadsOverview_()">
+        <option value="">All Follow-up Status</option>
+        <option value="needs-followup">Need to Follow-up (3+ Days)</option>
+      </select>
+      <input type="text" id="admin-leads-search" placeholder="Search expanded agent leads..." oninput="filterAdminExpandedLeads_()">
+    </div>
+    <div class="card" style="margin-bottom:16px;">
+      <div class="card-header" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <div><h3 style="margin:0;">Lead Distribution</h3><small style="color:#64748b;">Workload (Assigned Leads) vs Performance (Closed Sales)</small></div>
+        <select id="admin-leads-sort" onchange="renderAdminLeadsOverview_()" style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit;font-size:13px;">
+          <option value="most-leads" selected>Most Leads</option>
+          <option value="fewest-leads">Fewest Leads</option>
+          <option value="most-closed">Most Closed Sales</option>
+          <option value="name">Agent Name</option>
+        </select>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Agent</th><th>Assigned Leads</th><th>Closed Sales</th><th>Active Pipeline</th></tr></thead>
+          <tbody id="admin-lead-dist-body"><tr><td colspan="4" style="text-align:center;color:#64748b;padding:16px;">Loading distribution…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+    <div id="admin-agent-groups" style="display:flex;flex-direction:column;gap:12px;"></div>
   </div>
     <div class="search-bar">
     <input type="text" id="leads-search" placeholder="Search by name, contact, email..." oninput="renderLeads()">
