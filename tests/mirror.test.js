@@ -761,3 +761,61 @@ test('Aftersales Approve Month enables after upload + forced refresh and enforce
   assert.doesNotMatch(trackerEl.innerHTML, /approveDownpaymentMonth_/);
   assert.match(aftersalesJs, /loadBuyerPortalCaseDetails_\(clientRef,\s*true\)/);
 });
+
+test('Add Lead Notes reuses Edit Lead rich-text editor without restoring classification/tag sections', () => {
+  const leadsHtml = fs.readFileSync(path.join(__dirname, '../modules/leads/Leads.html'), 'utf8');
+  const leadsJs = fs.readFileSync(path.join(__dirname, '../modules/leads/Leads.js.html'), 'utf8');
+  const addSection = leadsHtml.slice(leadsHtml.indexOf('id="page-add-lead"'), leadsHtml.indexOf('id="modal-lead-activity"'));
+  assert.match(addSection, /id="lead-notes" class="dl-rte-editor" contenteditable="true"/);
+  for (const cmd of ['bold', 'italic', 'underline', 'insertUnorderedList', 'insertOrderedList', 'removeFormat']) {
+    assert.ok(addSection.includes("leadNotesCmd('" + cmd + "')"), 'Missing toolbar command: ' + cmd);
+  }
+  assert.doesNotMatch(addSection, /id="tag-notes-block"/);
+  assert.doesNotMatch(addSection, /id="sync-tags-btn"/);
+
+  // Verify shared RTE serialization and Edit Lead compatibility in VM
+  const start = leadsJs.indexOf('  function sanitizeNotesHtml_(');
+  const end = leadsJs.indexOf('  // If the notes END with a generated bullet', start);
+  const makeEl = (tag = 'DIV') => {
+    const el = {
+      tagName: tag, innerHTML: '', textContent: '',
+      childNodes: [], firstChild: null, attributes: [],
+      focus() {}, removeAttribute() {}, insertBefore() {}, removeChild() {}
+    };
+    return el;
+  };
+  const els = { 'lead-notes': makeEl('DIV'), 'dl-notes': makeEl('DIV') };
+  const execCalls = [];
+  const ctx = vm.createContext({
+    escapeHtml: s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+    document: {
+      getElementById: id => els[id] || null,
+      createElement: () => makeEl('DIV'),
+      execCommand: (cmd, ui, val) => execCalls.push({ cmd, ui, val })
+    }
+  });
+  vm.runInContext(leadsJs.slice(start, end), ctx);
+
+  // Plain text round-trip
+  ctx.setAddLeadNotesContent_('Plain note\nLine 2');
+  assert.equal(els['lead-notes'].innerHTML, 'Plain note<br>Line 2');
+  els['lead-notes'].textContent = 'Plain note Line 2';
+  const plainSaved = ctx.getAddLeadNotesContent_();
+  ctx.setDetailsNotesContent_(plainSaved);
+  assert.equal(els['dl-notes'].innerHTML, 'Plain note<br>Line 2');
+
+  // Rich formatting round-trip (bold, italic, underline, ul, ol)
+  const richHtml = '<b>Bold</b> <i>Italic</i> <u>Under</u><ul><li>Bullet</li></ul><ol><li>Number</li></ol>';
+  els['lead-notes'].innerHTML = richHtml;
+  els['lead-notes'].textContent = 'Bold Italic Under Bullet Number';
+  const richSaved = ctx.getAddLeadNotesContent_();
+  assert.equal(richSaved, richHtml);
+  ctx.setDetailsNotesContent_(richSaved);
+  assert.equal(els['dl-notes'].innerHTML, richHtml);
+
+  // Toolbar commands dispatch execCommand on lead-notes
+  for (const cmd of ['bold', 'italic', 'underline', 'insertUnorderedList', 'insertOrderedList', 'removeFormat']) {
+    ctx.leadNotesCmd(cmd);
+  }
+  assert.deepEqual(execCalls.map(c => c.cmd), ['bold', 'italic', 'underline', 'insertUnorderedList', 'insertOrderedList', 'removeFormat']);
+});

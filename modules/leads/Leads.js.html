@@ -1541,6 +1541,10 @@ initLeadFilterCombos_();
     document.querySelectorAll('#modal-lead input, #modal-lead select, #modal-lead textarea, #modal-lead button.btn-selector-option').forEach(function (el) {
     el.disabled = false;
     });
+    var addNotesEl = document.getElementById('lead-notes');
+    if (addNotesEl) addNotesEl.contentEditable = 'false';
+    var addRteToolbar = document.querySelector('#page-add-lead .dl-rte-toolbar');
+    if (addRteToolbar) addRteToolbar.style.display = 'none';
     var saveBtn = document.querySelector('#modal-lead .btn-primary');
     if (saveBtn) saveBtn.style.display = '';
     var tagBlock = document.getElementById('tag-notes-block');
@@ -1548,10 +1552,15 @@ initLeadFilterCombos_();
     populateLeadFormDropdowns(lead);
     ensureLegacySelectOption_(document.getElementById('lead-financing'), lead.financing);
 
-    ['id', 'name', 'contact', 'email', 'source', 'budget', 'employment', 'financing', 'salaryRange', 'civilStatus', 'notes'].forEach(function (f) {
+    ['id', 'name', 'contact', 'email', 'source', 'budget', 'employment', 'financing', 'salaryRange', 'civilStatus'].forEach(function (f) {
       document.getElementById('lead-' + f).value =
   crmLeadFieldValue_(f, lead[f]);
     });
+    setAddLeadNotesContent_(lead.notes || '');
+    var addNotesEl = document.getElementById('lead-notes');
+    if (addNotesEl) addNotesEl.contentEditable = 'true';
+    var addRteToolbar = document.querySelector('#page-add-lead .dl-rte-toolbar');
+    if (addRteToolbar) addRteToolbar.style.display = '';
     populateLeadSourcePageSelect_(document.getElementById('lead-leadSourcePage'), lead.leadSourcePage);
     var spLead = document.getElementById('lead-leadSourcePage');
     spLead.dataset.stored = lead.leadSourcePage || ''; spLead.dataset.origSource = String(lead.source || '').trim();
@@ -1575,6 +1584,10 @@ function viewLeadModal(lead) {
     if (tagBlock) tagBlock.style.display = 'none';
     var syncBtn = document.getElementById('sync-tags-btn');
     if (syncBtn) syncBtn.style.display = 'none';
+    var addNotesEl = document.getElementById('lead-notes');
+    if (addNotesEl) addNotesEl.contentEditable = 'false';
+    var addRteToolbar = document.querySelector('#page-add-lead .dl-rte-toolbar');
+    if (addRteToolbar) addRteToolbar.style.display = 'none';
     var saveBtn = document.querySelector('#modal-lead .btn-primary');
     if (saveBtn) saveBtn.style.display = 'none';
   }
@@ -1636,12 +1649,12 @@ function viewLeadModal(lead) {
   function submitLead() {
     if (LEAD_SAVING) return;
     var lead = {};
-    ['id', 'name', 'contact', 'email', 'temperature', 'source', 'leadSourcePage', 'stage', 'budget', 'employment', 'financing', 'salaryRange', 'civilStatus', 'location', 'property', 'agent', 'notes'].forEach(function (f) {
+    ['id', 'name', 'contact', 'email', 'temperature', 'source', 'leadSourcePage', 'stage', 'budget', 'employment', 'financing', 'salaryRange', 'civilStatus', 'location', 'property', 'agent'].forEach(function (f) {
       var el = document.getElementById('lead-' + f);
       lead[f] = el ? el.value : '';
     });
     lead.budget = String(lead.budget || '').replace(/,/g, '');
-    lead.notes = String(lead.notes || '').replace(/\s+$/, '');
+    lead.notes = getAddLeadNotesContent_();
     if (!lead.name) { showToast('Name is required', true); return; }
     var budgetCheck = validateBudgetInput_(lead.budget);
     if (!budgetCheck.ok) { showToast(budgetCheck.message, true); return; }
@@ -1873,10 +1886,14 @@ function viewLeadModal(lead) {
     return tmp.innerHTML;
   }
 
-  function setDetailsNotesContent_(raw) {
-    var el = document.getElementById('dl-notes');
+  function setRteNotesContent_(elementId, raw) {
+    var el = document.getElementById(elementId);
     if (!el) return;
     var s = String(raw == null ? '' : raw);
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+      el.value = s;
+      return;
+    }
     if (/<(b|strong|i|em|u|ul|ol|li|p|br|div)(\s|>|\/)/i.test(s)) {
       el.innerHTML = sanitizeNotesHtml_(s);
     } else {
@@ -1884,21 +1901,31 @@ function viewLeadModal(lead) {
     }
   }
 
-  function getDetailsNotesContent_() {
-    var el = document.getElementById('dl-notes');
+  function getRteNotesContent_(elementId) {
+    var el = document.getElementById(elementId);
     if (!el) return '';
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+      return String(el.value || '').replace(/\s+$/, '');
+    }
     var cleaned = sanitizeNotesHtml_(el.innerHTML).trim();
     var plain = el.textContent.replace(/\u200B/g, '').trim();
     if (!plain && !/<(ul|ol|li)\b/i.test(cleaned)) return '';
     return cleaned;
   }
 
-  function dlNotesCmd(cmd) {
-    var el = document.getElementById('dl-notes');
+  function rteNotesCmd_(elementId, cmd) {
+    var el = document.getElementById(elementId);
     if (!el) return;
     el.focus();
     document.execCommand(cmd, false, null);
   }
+
+  function setDetailsNotesContent_(raw) { return setRteNotesContent_('dl-notes', raw); }
+  function getDetailsNotesContent_() { return getRteNotesContent_('dl-notes'); }
+  function dlNotesCmd(cmd) { return rteNotesCmd_('dl-notes', cmd); }
+  function setAddLeadNotesContent_(raw) { return setRteNotesContent_('lead-notes', raw); }
+  function getAddLeadNotesContent_() { return getRteNotesContent_('lead-notes'); }
+  function leadNotesCmd(cmd) { return rteNotesCmd_('lead-notes', cmd); }
 
   // If the notes END with a generated bullet, open a blank writing area after it so the
   // agent can type straight away. If the agent already typed custom text, nothing is touched.
