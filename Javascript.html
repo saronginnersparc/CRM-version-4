@@ -4456,7 +4456,7 @@ document.getElementById('crm-notifications')
 if (!window.CRM_CALENDAR_REMINDER_POLL) {
   window.CRM_CALENDAR_REMINDER_POLL = setInterval(function () {
     if (CURRENT_USER && CURRENT_USER.calendarToken && !document.hidden) crmRefreshCalendarReminders_(true);
-  }, 60000);
+  }, 180000);
 }
 
 try { setupInputTrappings_(); } catch (e) {}

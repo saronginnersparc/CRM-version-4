@@ -2463,6 +2463,38 @@ async function markAgentCalendarNoteDone(token, noteId) {
   }
 }
 
+async function getAgentCalendarReminderNotifications(token) {
+  try {
+    const session = verifySession(token);
+    const email = String(session.email || '').trim().toLowerCase();
+    const manilaNow = new Date(Date.now() + 8 * 3600 * 1000);
+    const today = manilaNow.toISOString().slice(0, 10);
+    const fromDate = new Date(Date.parse(today + 'T00:00:00Z') - 14 * 86400000).toISOString().slice(0, 10);
+    const toDate = new Date(Date.parse(today + 'T00:00:00Z') + 7 * 86400000).toISOString().slice(0, 10);
+    const curMonth = today.slice(0, 7);
+    const fromMonth = fromDate.slice(0, 7);
+    const toMonth = toDate.slice(0, 7);
+    const months = Array.from(new Set([fromMonth, curMonth, toMonth]));
+    const monthLists = await Promise.all(months.map(m => loadAllCalendarNotes_({ month: m, agentEmail: email })));
+    const byId = new Map();
+    monthLists.flat().forEach(n => {
+      if (!n || !n.id || !calNoteMatchesUser_(n, email)) return;
+      if (Number(n.doneAt) > 0) return;
+      const d = String(n.date || '').slice(0, 10);
+      if (d && d >= fromDate && d <= toDate) {
+        byId.set(String(n.id), n);
+      }
+    });
+    const data = Array.from(byId.values()).sort((a, b) =>
+      String(a.date || '').localeCompare(String(b.date || '')) ||
+      String(a.time || '').localeCompare(String(b.time || ''))
+    );
+    return { ok: true, data, window: { from: fromDate, to: toDate } };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
 async function getAgentCalendarMonthSummary(token) {
   try {
     const session = verifySession(token);
@@ -3209,23 +3241,18 @@ function ecMapCampaignRow(r, withBody) {
   return obj;
 }
 
+const EMAIL_CAMPAIGN_LIST_SELECT = 'select=' + [
+  'Campaign ID', 'Created At', 'Created By', 'Subject', 'Recipient Mode', 'Recipient Value',
+  'Headline', 'Greeting', 'Signoff', 'Status', 'Scheduled For', 'Sent At',
+  'Recipient Count', 'Success Count', 'Failure Count'
+].map(encodeURIComponent).join(',');
+
 async function ec_listCampaigns(userEmail) {
   const emailLower = String(userEmail || '').trim().toLowerCase();
-  const [campaigns, logs] = await Promise.all([
-    sbSelectAll('Email Campaigns', 'select=*'),
-    sbSelectAll('Email Send Log', 'select=*')
-  ]);
-
-  const stats = {};
-  logs.forEach(l => {
-    const id = String(l['Campaign ID'] || '').trim();
-    if (!id) return;
-    const s = stats[id] || (stats[id] = { sent: 0, opened: 0 });
-    if (String(l['Status'] || '') === 'Sent') {
-      s.sent++;
-      if (Number(l['Open Count']) > 0) s.opened++;
-    }
-  });
+  const campFilter = emailLower
+    ? `&or=(${encodeURIComponent('Created By')}.ilike.${encodeURIComponent(emailLower)},${encodeURIComponent('Created By')}.is.null,${encodeURIComponent('Created By')}.eq.)`
+    : '';
+  const campaigns = await sbSelectAll('Email Campaigns', `${EMAIL_CAMPAIGN_LIST_SELECT}${campFilter}`);
 
   const list = campaigns
     .filter(c => {
@@ -3233,14 +3260,34 @@ async function ec_listCampaigns(userEmail) {
       const owner = String(c['Created By'] || '').trim().toLowerCase();
       return id && (!emailLower || !owner || owner === emailLower);
     })
-    .map(c => {
-      const o = ecMapCampaignRow(c, false);
-      const s = stats[o.campaignId] || { sent: 0, opened: 0 };
-      o.openSent = s.sent;
-      o.openedCount = s.opened;
-      return o;
-    })
+    .map(c => ecMapCampaignRow(c, false))
     .sort((a, b) => String(b.campaignId).localeCompare(String(a.campaignId)));
+
+  const campaignIds = list.map(o => o.campaignId).filter(Boolean);
+  const stats = {};
+  if (campaignIds.length) {
+    const idList = campaignIds.slice(0, 200).map(id => `"${String(id).replace(/"/g, '\\"')}"`).join(',');
+    const logSelect = `select=${encodeURIComponent('Campaign ID')},${encodeURIComponent('Status')},${encodeURIComponent('Open Count')}`;
+    const logs = await sbSelectAll(
+      'Email Send Log',
+      `${logSelect}&${encodeURIComponent('Campaign ID')}=in.(${encodeURIComponent(idList)})`
+    ).catch(() => []);
+    logs.forEach(l => {
+      const id = String(l['Campaign ID'] || '').trim();
+      if (!id) return;
+      const s = stats[id] || (stats[id] = { sent: 0, opened: 0 });
+      if (String(l['Status'] || '') === 'Sent') {
+        s.sent++;
+        if (Number(l['Open Count']) > 0) s.opened++;
+      }
+    });
+  }
+
+  list.forEach(o => {
+    const s = stats[o.campaignId] || { sent: 0, opened: 0 };
+    o.openSent = s.sent;
+    o.openedCount = s.opened;
+  });
 
   return { ok: true, campaigns: list, testMode: false, trackingOn: false };
 }
@@ -3287,7 +3334,22 @@ async function ecAllAccounts(keepBoth) {
 }
 
 async function ecBuyerContacts(email, isAdmin) {
-  const leads = await getLeadsForRole(email, isAdmin);
+  const emailLower = String(email || '').trim().toLowerCase();
+  const agentName = isAdmin ? '' : await getAgentNameByEmail(email);
+  const leadFilter = isAdmin
+    ? ''
+    : (agentName ? `&agent=ilike.${encodeURIComponent(agentName)}` : '');
+  const threadFilter = isAdmin
+    ? ''
+    : `&${encodeURIComponent('Agent Email')}=ilike.${encodeURIComponent(emailLower)}`;
+
+  const [leadsRaw, threads] = await Promise.all([
+    (!isAdmin && !agentName)
+      ? Promise.resolve([])
+      : sbSelectAll('GMerged_Leads', `select=id,name,email,agent,lead_status${leadFilter}`).catch(() => []),
+    sbSelectAll('Client Email Threads', `select=Lead ID,Lead Name,Client Email,Agent Email${threadFilter}`).catch(() => [])
+  ]);
+
   const contacts = new Map();
   const add = (address, name) => {
     const addr = String(address || '').trim().toLowerCase();
@@ -3297,9 +3359,9 @@ async function ecBuyerContacts(email, isAdmin) {
       contacts.set(addr, { email: addr, name: label || addr, role: 'Buyer / Client' });
     }
   };
-  leads.forEach(l => add(l.email, l.name));
-  const threads = await sbSelectAll('Client Email Threads', 'select=Lead ID,Lead Name,Client Email,Agent Email').catch(() => []);
-  const emailLower = String(email || '').trim().toLowerCase();
+  leadsRaw
+    .filter(r => !isInactiveLead(r) && (isAdmin || String(r.agent || '').trim().toLowerCase() === agentName))
+    .forEach(l => add(l.email, l.name));
   threads.forEach(row => {
     const leadId = String(row['Lead ID'] || '').trim();
     if (!leadId || leadId.startsWith('CMP-')) return;
@@ -3313,7 +3375,8 @@ async function ecBuyerContacts(email, isAdmin) {
 async function ecLandingContacts(email, isAdmin, selectedMap) {
   const agent = isAdmin ? '' : await getAgentNameByEmail(email);
   if (!isAdmin && !agent) return [];
-  const rows = await sbSelectAll('Landing_Page_Leads', 'select=*').catch(() => []);
+  const agentFilter = isAdmin ? '' : `&agent=ilike.${encodeURIComponent('*' + agent + '*')}`;
+  const rows = await sbSelectAll('Landing_Page_Leads', `select=id,name,email,agent,leadSourcePage${agentFilter}`).catch(() => []);
   const out = [];
   rows.forEach(r => {
     const owners = String(r.agent || '').split(',').map(s => s.trim().toLowerCase());
@@ -3945,8 +4008,13 @@ async function saveAgentPageAccess(token, agentEmail, selectedPageIds) {
 async function getPostWorkspace(token) {
   const session = verifySession(token);
   const admin = session.role === 'admin';
+  const postPromise = admin
+    ? sbFetch('Facebook_Post_Log?select=submission,_sheet_row&submission=not.like.*%22__type%22*&order=_sheet_row.desc&limit=200').catch(() => [])
+    : sbFetch(
+        `Facebook_Post_Log?select=submission,_sheet_row&submission=not.like.*%22__type%22*&submission=ilike.*${encodeURIComponent(session.email)}*&order=_sheet_row.desc&limit=200`
+      ).catch(() => []);
   const [postRows, admins, agents, allPages] = await Promise.all([
-    sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.desc'),
+    postPromise,
     getCachedAdminAccounts(),
     getCachedAgentsAccounts(),
     loadAllFacebookPages()
@@ -8898,6 +8966,7 @@ async function getLandingPageSyncStatus(token) {
 }
 
 const HANDLERS = {
+  getAgentCalendarReminderNotifications,
   getLeadDetailsForSession,
   runLandingPageSync,
   getLandingPageSyncStatus,
