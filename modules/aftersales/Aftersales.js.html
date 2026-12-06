@@ -1077,6 +1077,7 @@
 
     var cachedData = AS_BUYER_CASE_CACHE[clientRef];
     var cachedAt = AS_BUYER_CASE_CACHE_AT[clientRef] || 0;
+    var fallbackData = cachedData || null;
 
     var cacheIsFresh = !!cachedData &&
       (Date.now() - cachedAt < AS_BUYER_CASE_CACHE_TTL);
@@ -1095,7 +1096,7 @@
       // Avoid another server request if the cache is still fresh.
       if (cacheIsFresh) return;
 
-    } else {
+    } else if (!fallbackData) {
       tracker.innerHTML =
         '<div class="empty-state">Loading Buyer Portal data…</div>';
     }
@@ -1103,7 +1104,11 @@
     google.script.run
       .withSuccessHandler(function(res) {
         if (!res || !res.ok) {
-          if (!AS_BUYER_CASE_CACHE[clientRef]) {
+          if (fallbackData && !AS_BUYER_CASE_CACHE[clientRef]) {
+            AS_BUYER_CASE_CACHE[clientRef] = fallbackData;
+            AS_BUYER_CASE_CACHE_AT[clientRef] = Date.now();
+            renderBuyerPortalCaseDetails_(fallbackData);
+          } else if (!AS_BUYER_CASE_CACHE[clientRef]) {
             tracker.innerHTML = errorHtml_(
               res || { error: 'Unable to load Buyer Portal data.' }
             );
@@ -1117,7 +1122,11 @@
         renderBuyerPortalCaseDetails_(res.data);
       })
       .withFailureHandler(function(err) {
-        if (!AS_BUYER_CASE_CACHE[clientRef]) {
+        if (fallbackData && !AS_BUYER_CASE_CACHE[clientRef]) {
+          AS_BUYER_CASE_CACHE[clientRef] = fallbackData;
+          AS_BUYER_CASE_CACHE_AT[clientRef] = Date.now();
+          renderBuyerPortalCaseDetails_(fallbackData);
+        } else if (!AS_BUYER_CASE_CACHE[clientRef]) {
           tracker.innerHTML = errorHtml_(err);
         }
       })
@@ -2340,6 +2349,9 @@
                             if (Number(dm.monthIndex) === Number(monthIndex)) {
                               if (!Array.isArray(dm.files)) dm.files = [];
                               dm.files.push(newFileItem);
+                              if (['EMPTY', 'PENDING', 'REVISION_REQUESTED'].includes(String(dm.status || '').toUpperCase())) {
+                                dm.status = 'INCOMPLETE';
+                              }
                             }
                           });
                         }
@@ -2347,9 +2359,8 @@
                     });
                     AS_BUYER_CASE_CACHE_AT[clientRef] = Date.now();
                     renderBuyerPortalCaseDetails_(cachedCase);
-                  } else {
-                    loadBuyerPortalCaseDetails_(clientRef, false);
                   }
+                  loadBuyerPortalCaseDetails_(clientRef, true);
                 }
               )
 

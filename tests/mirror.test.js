@@ -62,7 +62,8 @@ function fixture() {
   const ss = { getId: () => dest, getSheetByName: n => sheets.get(n) };
   let opens = 0;
   const ctx = vm.createContext({
-    Date, PropertiesService: { getScriptProperties: () => ({
+    Date,
+    window: {}, PropertiesService: { getScriptProperties: () => ({
       getProperty: k => props.get(k), setProperty: (k,v) => props.set(k,v), deleteProperty: k => props.delete(k)
     }) }, LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
     SpreadsheetApp: {
@@ -682,4 +683,81 @@ test('addLeadForSession creates lead without waiting for slow secondary work, de
     for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
   }
+});
+
+test('Aftersales Approve Month enables after upload + forced refresh and enforces file/milestone/status rules', () => {
+  const aftersalesJs = fs.readFileSync(path.join(__dirname, '../modules/aftersales/Aftersales.js.html'), 'utf8');
+  const start = aftersalesJs.indexOf('  function loadBuyerPortalCaseDetails_(');
+  const end = aftersalesJs.indexOf('  function asEscape_(', start);
+  const renderStart = aftersalesJs.indexOf('  function renderBuyerPortalCaseDetails_(');
+  const renderEnd = aftersalesJs.indexOf('  function renderBuyerPortalFile_(', renderStart);
+  assert.ok(start > 0 && end > start && renderStart > 0 && renderEnd > renderStart);
+
+  const trackerEl = { innerHTML: '' };
+  let refreshCall = null;
+  const ctx = vm.createContext({
+    Date,
+    window: {},
+    AS_BUYER_CASE_CACHE: {
+      'REF-TEST-1': {
+        buyer: { ClientReferenceCode: 'REF-TEST-1', AccountStatus: 'ACTIVE', FullName: 'Test Buyer', Project: 'Savia', UnitBlockLot: 'B1', Email: 't@test.local', Phone: '0917' },
+        milestones: [
+          { id: 'requirements-submission', label: 'Requirements', status: 'APPROVED', requirements: [] },
+          { id: 'downpayment', label: 'Downpayment', status: 'IN_PROGRESS', downpaymentTerm: 2,
+            downpaymentMonths: [
+              { monthIndex: 1, status: 'INCOMPLETE', files: [{ fileId: 'f1', fileName: 'r1.png', fileUrl: 'https://x' }] },
+              { monthIndex: 2, status: 'EMPTY', files: [] }
+            ] }
+        ]
+      }
+    },
+    AS_BUYER_CASE_CACHE_AT: { 'REF-TEST-1': Date.now() },
+    AS_BUYER_CASE_CACHE_TTL: 60000,
+    CURRENT_USER: { email: 'admin@test.local', role: 'admin' },
+    document: { getElementById: id => (id === 'as-step-tracker' ? trackerEl : null) },
+    asEscape_: s => String(s || ''),
+    getBuyerPortalMilestoneIcon_: () => '',
+    renderBuyerPortalFile_: f => '<div>' + f.fileName + '</div>',
+    errorHtml_: e => '<div>ERROR:' + (e.error || e) + '</div>',
+    google: { script: { run: {
+      withSuccessHandler(fn) { this._ok = fn; return this; },
+      withFailureHandler(fn) { this._err = fn; return this; },
+      getBuyerPortalCaseDataForCRM(email, role, ref) { refreshCall = { email, role, ref, ok: this._ok, err: this._err }; }
+    } } }
+  });
+  vm.runInContext(aftersalesJs.slice(start, end) + '\n' + aftersalesJs.slice(renderStart, renderEnd), ctx);
+
+  // Forced refresh when refresh fails preserves cached UI instead of wiping it with errorHtml_
+  ctx.loadBuyerPortalCaseDetails_('REF-TEST-1', true);
+  assert.equal(refreshCall.ref, 'REF-TEST-1');
+  refreshCall.err({ message: 'temporary timeout' });
+  assert.doesNotMatch(trackerEl.innerHTML, /ERROR:/);
+  assert.match(trackerEl.innerHTML, /onclick="approveDownpaymentMonth_\('REF-TEST-1', 1\)"/);
+  // Month 2 has 0 files -> disabled
+  assert.doesNotMatch(trackerEl.innerHTML, /approveDownpaymentMonth_\('REF-TEST-1', 2\)/);
+
+  // Forced refresh succeeds with Month 1 COMPLETE and Month 2 WAITING_VERIFICATION + file -> Month 1 disabled, Month 2 enabled
+  ctx.loadBuyerPortalCaseDetails_('REF-TEST-1', true);
+  refreshCall.ok({ ok: true, data: {
+    buyer: { ClientReferenceCode: 'REF-TEST-1', AccountStatus: 'ACTIVE', FullName: 'Test Buyer', Project: 'Savia', UnitBlockLot: 'B1', Email: 't@test.local', Phone: '0917' },
+    milestones: [
+      { id: 'requirements-submission', label: 'Requirements', status: 'APPROVED', requirements: [] },
+      { id: 'downpayment', label: 'Downpayment', status: 'IN_PROGRESS', downpaymentTerm: 2,
+        downpaymentMonths: [
+          { monthIndex: 1, status: 'COMPLETE', files: [{ fileId: 'f1', fileName: 'r1.png', fileUrl: 'https://x' }] },
+          { monthIndex: 2, status: 'WAITING_VERIFICATION', files: [{ fileId: 'f2', fileName: 'r2.png', fileUrl: 'https://x' }] }
+        ] }
+    ]
+  } });
+  assert.doesNotMatch(trackerEl.innerHTML, /approveDownpaymentMonth_\('REF-TEST-1', 1\)/);
+  assert.match(trackerEl.innerHTML, /onclick="approveDownpaymentMonth_\('REF-TEST-1', 2\)"/);
+
+  // Locked downpayment milestone renders no Approve Month button
+  ctx.renderBuyerPortalCaseDetails_({
+    buyer: { ClientReferenceCode: 'REF-TEST-1', AccountStatus: 'ACTIVE' },
+    milestones: [{ id: 'downpayment', label: 'Downpayment', status: 'LOCKED', downpaymentTerm: 1,
+      downpaymentMonths: [{ monthIndex: 1, status: 'INCOMPLETE', files: [{ fileId: 'f1', fileName: 'r1.png' }] }] }]
+  });
+  assert.doesNotMatch(trackerEl.innerHTML, /approveDownpaymentMonth_/);
+  assert.match(aftersalesJs, /loadBuyerPortalCaseDetails_\(clientRef,\s*true\)/);
 });
