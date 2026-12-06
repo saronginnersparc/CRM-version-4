@@ -1521,6 +1521,13 @@
         hidden
       >Mark all as read</button>
     </div>
+    <div id="crm-push-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;margin:6px 0 10px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12px;color:#334155;">
+      <span id="crm-push-status-text">Checking device notification status…</span>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary" id="crm-push-enable-btn" onclick="crmEnableDevicePush_()" hidden style="padding:4px 10px;font-size:11px;">Enable device notifications</button>
+        <button type="button" class="btn btn-outline" id="crm-push-disable-btn" onclick="crmDisableDevicePush_()" hidden style="padding:4px 10px;font-size:11px;">Disable on this device</button>
+      </div>
+    </div>
     <p id="crm-notification-status" class="crm-notification-status" role="status"></p>
 
     <div

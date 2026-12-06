@@ -1969,3 +1969,170 @@ test('Phase 1 Notification Center: Lead assignment, Calendar assignment, Tech Re
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
   }
 });
+
+test('Phase 2 PWA Web Push: VAPID/RFC8291 dispatch, multi-device, 410 revoke, device-only disable, sw.js & security', async () => {
+  const vm = require('node:vm');
+  const swJs = fs.readFileSync(path.join(__dirname, '../public/sw.js'), 'utf8');
+  new vm.Script(swJs);
+  assert.match(swJs, /addEventListener\('push'/);
+  assert.match(swJs, /addEventListener\('notificationclick'/);
+
+  const sqlPush = fs.readFileSync(path.join(__dirname, '../sql/push_subscriptions_phase2.sql'), 'utf8');
+  assert.match(sqlPush, /public\."Push_Subscriptions"/);
+  assert.match(sqlPush, /GRANT ALL PRIVILEGES ON TABLE public\."Push_Subscriptions" TO service_role;/);
+
+  const indexHtml = fs.readFileSync(path.join(__dirname, '../Index.html'), 'utf8');
+  assert.match(indexHtml, /id="crm-push-enable-btn"/);
+  assert.match(indexHtml, /id="crm-push-disable-btn"/);
+
+  const js = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
+  assert.match(js, /crmEnableDevicePush_/);
+  assert.match(js, /crmDisableDevicePush_/);
+  assert.match(js, /CRM_NOTIFICATION_NAV/);
+
+  // Generate ephemeral P-256 VAPID keypair + client subscription keypair
+  const vapidKeys = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const vapidJwk = vapidKeys.privateKey.export({ format: 'jwk' });
+  const pubBytes = Buffer.concat([
+    Buffer.from([4]),
+    Buffer.from(vapidJwk.x, 'base64url'),
+    Buffer.from(vapidJwk.y, 'base64url')
+  ]);
+  const privBytes = Buffer.from(vapidJwk.d, 'base64url');
+
+  const dev1Ecdh = crypto.createECDH('prime256v1'); dev1Ecdh.generateKeys();
+  const dev2Ecdh = crypto.createECDH('prime256v1'); dev2Ecdh.generateKeys();
+  const b64u = b => Buffer.from(b).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+
+  const oldEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    BACKUP_MIRROR_DISABLED: process.env.BACKUP_MIRROR_DISABLED,
+    WEB_PUSH_VAPID_PUBLIC_KEY: process.env.WEB_PUSH_VAPID_PUBLIC_KEY,
+    WEB_PUSH_VAPID_PRIVATE_KEY: process.env.WEB_PUSH_VAPID_PRIVATE_KEY,
+    WEB_PUSH_VAPID_SUBJECT: process.env.WEB_PUSH_VAPID_SUBJECT
+  };
+  process.env.SUPABASE_URL = 'https://example.supabase.co';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb_secret_test_key';
+  process.env.BACKUP_MIRROR_DISABLED = '1';
+  process.env.WEB_PUSH_VAPID_PUBLIC_KEY = b64u(pubBytes);
+  process.env.WEB_PUSH_VAPID_PRIVATE_KEY = b64u(privBytes);
+  process.env.WEB_PUSH_VAPID_SUBJECT = 'mailto:test@innersparc.com';
+
+  const subs = [];
+  const notifTable = [];
+  const pushedEndpoints = [];
+  const leads = [{ id: 'L-202', name: 'Maria Santos', agent: 'Other', originalAgent: 'Other', stage: 'Inquiry Stage' }];
+
+  const prevFetch = global.fetch;
+  global.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    const method = String(opts.method || 'GET').toUpperCase();
+    if (u.startsWith('https://push.example.test/')) {
+      pushedEndpoints.push({ url: u, auth: opts.headers && opts.headers.Authorization, enc: opts.headers && opts.headers['Content-Encoding'], bytes: opts.body ? opts.body.length : 0 });
+      if (u.endsWith('/gone')) return { ok: false, status: 410, text: async () => 'Gone' };
+      return { ok: true, status: 201, text: async () => '' };
+    }
+    const rel = u.split('/rest/v1/')[1] || u;
+    if (rel.startsWith('Push_Subscriptions')) {
+      if (method === 'POST') {
+        const body = JSON.parse(opts.body);
+        (Array.isArray(body) ? body : [body]).forEach(r => subs.push(r));
+        return { ok: true, status: 201, text: async () => JSON.stringify(body), headers: new Map() };
+      }
+      if (method === 'PATCH') {
+        const body = JSON.parse(opts.body);
+        const idM = rel.match(/id=eq\.([^&]+)/);
+        const epM = rel.match(/endpoint=eq\.([^&]+)/);
+        const emM = rel.match(/user_email=eq\.([^&]+)/);
+        subs.forEach(s => {
+          if (idM && s.id === decodeURIComponent(idM[1])) Object.assign(s, body);
+          if (epM && emM && s.endpoint === decodeURIComponent(epM[1]) && s.user_email === decodeURIComponent(emM[1])) Object.assign(s, body);
+        });
+        return { ok: true, status: 200, text: async () => '[]', headers: new Map() };
+      }
+      const epM = rel.match(/endpoint=eq\.([^&]+)/);
+      if (epM) {
+        const list = subs.filter(s => s.endpoint === decodeURIComponent(epM[1]));
+        return { ok: true, status: 200, text: async () => JSON.stringify(list), headers: new Map() };
+      }
+      const emM = rel.match(/user_email=eq\.([^&]+)/);
+      let list = emM ? subs.filter(s => s.user_email === decodeURIComponent(emM[1])) : subs.slice();
+      if (rel.includes('revoked_at=is.null')) list = list.filter(s => !s.revoked_at);
+      return { ok: true, status: 200, text: async () => JSON.stringify(list), headers: new Map() };
+    }
+    if (rel.startsWith('Notifications')) {
+      if (method === 'POST') {
+        const body = JSON.parse(opts.body);
+        (Array.isArray(body) ? body : [body]).forEach(r => notifTable.push(r));
+        return { ok: true, status: 201, text: async () => JSON.stringify(body), headers: new Map() };
+      }
+      return { ok: true, status: 200, text: async () => '[]', headers: new Map() };
+    }
+    if (rel.startsWith('GMerged_Leads')) {
+      if (method === 'PATCH') {
+        Object.assign(leads[0], JSON.parse(opts.body));
+        return { ok: true, status: 200, text: async () => JSON.stringify([leads[0]]), headers: new Map() };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify(leads), headers: new Map([['content-range', '0-1/1']]) };
+    }
+    if (rel.startsWith('Admin_Accounts')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify([{ email: 'kyle@test.com', name: 'Kyle Admin', role: 'Admin', status: 'active' }]), headers: new Map([['content-range', '0-1/1']]) };
+    }
+    if (rel.startsWith('Agent_Accounts')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify([{ email: 'bea@test.com', name: 'Bea Sarong', status: 'active' }]), headers: new Map([['content-range', '0-1/1']]) };
+    }
+    return { ok: true, status: 200, text: async () => '[]', headers: new Map() };
+  };
+
+  const rpcPath = require.resolve('../api/rpc.js');
+  const prevRpc = require.cache[rpcPath];
+  delete require.cache[rpcPath];
+  try {
+    const rpc = require('../api/rpc.js');
+    const mkToken = (role, email) => {
+      const p = Buffer.from(JSON.stringify({ role, email, exp: Date.now() + 60000 })).toString('base64url');
+      return p + '.' + crypto.createHmac('sha256', process.env.SUPABASE_SERVICE_ROLE_KEY).update(p).digest('base64url');
+    };
+    const beaTok = mkToken('agent', 'bea@test.com');
+    const invoke = (method, ...args) => new Promise(resolve => {
+      rpc({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+
+    // Public key endpoint returns ONLY publicKey, never privateKey
+    const pk = await invoke('getPushPublicKey');
+    assert.equal(pk.ok, true);
+    assert.equal(pk.configured, true);
+    assert.equal(pk.publicKey, process.env.WEB_PUSH_VAPID_PUBLIC_KEY);
+    assert.equal(JSON.stringify(pk).includes(process.env.WEB_PUSH_VAPID_PRIVATE_KEY), false);
+
+    // Register 2 devices for Bea (one normal, one /gone -> 410)
+    const reg1 = await invoke('registerPushSubscription', beaTok, {
+      endpoint: 'https://push.example.test/dev1',
+      keys: { p256dh: b64u(dev1Ecdh.getPublicKey()), auth: b64u(crypto.randomBytes(16)) }
+    }, { platform: 'Win32' });
+    const reg2 = await invoke('registerPushSubscription', beaTok, {
+      endpoint: 'https://push.example.test/gone',
+      keys: { p256dh: b64u(dev2Ecdh.getPublicKey()), auth: b64u(crypto.randomBytes(16)) }
+    }, { platform: 'Android' });
+    assert.equal(reg1.ok, true);
+    assert.equal(reg2.ok, true);
+    assert.equal((await invoke('getPushSubscriptionStatus', beaTok, 'https://push.example.test/dev1')).activeDevices, 2);
+
+    // Lead assignment dispatches encrypted RFC 8291 Web Push to both devices; 410 auto-revokes /gone
+    const tr = await invoke('forceTransferLead', 'kyle@test.com', 'L-202', 'Bea Sarong');
+    assert.equal(tr.ok, true);
+    assert.equal(pushedEndpoints.length, 2);
+    assert.ok(pushedEndpoints.every(p => p.enc === 'aes128gcm' && p.auth.startsWith('vapid t=') && p.bytes > 86));
+    assert.equal((await invoke('getPushSubscriptionStatus', beaTok, 'https://push.example.test/dev1')).activeDevices, 1);
+
+    // Disable on dev1 revokes dev1 only
+    const rm = await invoke('removePushSubscription', beaTok, 'https://push.example.test/dev1');
+    assert.equal(rm.ok, true);
+    assert.equal((await invoke('getPushSubscriptionStatus', beaTok, 'https://push.example.test/dev1')).subscribed, false);
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});

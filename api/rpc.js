@@ -7333,9 +7333,265 @@ async function notifHasTable_() {
   });
 }
 
-// Phase 2 architectural hook (no-op in Phase 1; ready for Web Push dispatcher / PushSubscriptions)
-function dispatchPushNotificationHook_(_row) {
-  return Promise.resolve();
+/* ================= PHASE 2 PWA WEB PUSH ================= */
+function b64UrlToBuf_(str) {
+  return Buffer.from(String(str || '').trim().replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+}
+
+function bufToB64Url_(buf) {
+  return Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function getVapidConfig_() {
+  const publicKey = String(process.env.WEB_PUSH_VAPID_PUBLIC_KEY || '').trim();
+  const privateKey = String(process.env.WEB_PUSH_VAPID_PRIVATE_KEY || '').trim();
+  const subject = String(process.env.WEB_PUSH_VAPID_SUBJECT || 'mailto:support@innersparc.com').trim();
+  if (!publicKey || !privateKey) return null;
+  return { publicKey, privateKey, subject };
+}
+
+function buildVapidAuthHeader_(endpoint, vapid) {
+  const pubBuf = b64UrlToBuf_(vapid.publicKey);
+  if (pubBuf.length !== 65 || pubBuf[0] !== 4) {
+    throw new Error('Invalid WEB_PUSH_VAPID_PUBLIC_KEY format.');
+  }
+  const privKey = crypto.createPrivateKey({
+    key: {
+      kty: 'EC',
+      crv: 'P-256',
+      x: bufToB64Url_(pubBuf.subarray(1, 33)),
+      y: bufToB64Url_(pubBuf.subarray(33, 65)),
+      d: bufToB64Url_(b64UrlToBuf_(vapid.privateKey))
+    },
+    format: 'jwk'
+  });
+  const audience = new URL(endpoint).origin;
+  const headerB64 = bufToB64Url_(Buffer.from(JSON.stringify({ typ: 'JWT', alg: 'ES256' })));
+  const claimsB64 = bufToB64Url_(Buffer.from(JSON.stringify({
+    aud: audience,
+    exp: Math.floor(Date.now() / 1000) + 12 * 3600,
+    sub: vapid.subject
+  })));
+  const signingInput = `${headerB64}.${claimsB64}`;
+  const sig = crypto.sign('sha256', Buffer.from(signingInput), { key: privKey, dsaEncoding: 'ieee-p1363' });
+  return `vapid t=${signingInput}.${bufToB64Url_(sig)}, k=${vapid.publicKey}`;
+}
+
+function encryptWebPushPayload_(payloadJson, p256dhB64, authB64) {
+  const uaPublic = b64UrlToBuf_(p256dhB64);
+  const authSecret = b64UrlToBuf_(authB64);
+  if (uaPublic.length !== 65 || authSecret.length < 16) {
+    throw new Error('Invalid push subscription keys.');
+  }
+  const ecdh = crypto.createECDH('prime256v1');
+  ecdh.generateKeys();
+  const asPublic = ecdh.getPublicKey();
+  const sharedSecret = ecdh.computeSecret(uaPublic);
+  const salt = crypto.randomBytes(16);
+
+  const infoPrefix = Buffer.concat([Buffer.from('WebPush: info\0'), uaPublic, asPublic]);
+  const prk = Buffer.from(crypto.hkdfSync('sha256', sharedSecret, authSecret, infoPrefix, 32));
+  const cek = Buffer.from(crypto.hkdfSync('sha256', prk, salt, Buffer.from('Content-Encoding: aes128gcm\0'), 16));
+  const nonce = Buffer.from(crypto.hkdfSync('sha256', prk, salt, Buffer.from('Content-Encoding: nonce\0'), 12));
+
+  const padded = Buffer.concat([Buffer.from(payloadJson, 'utf8'), Buffer.from([2])]);
+  const cipher = crypto.createCipheriv('aes-128-gcm', cek, nonce);
+  const encrypted = Buffer.concat([cipher.update(padded), cipher.final(), cipher.getAuthTag()]);
+
+  const header = Buffer.alloc(21 + asPublic.length);
+  salt.copy(header, 0);
+  header.writeUInt32BE(4096, 16);
+  header[20] = asPublic.length;
+  asPublic.copy(header, 21);
+  return Buffer.concat([header, encrypted]);
+}
+
+function buildConcisePushPayload_(row) {
+  const t = String(row.type || '').toLowerCase();
+  let body = String(row.message || '').trim();
+  if (t === 'lead_assigned') {
+    body = row.actor_name ? `A lead has been assigned to you by ${row.actor_name}.` : 'A lead has been assigned to you.';
+  } else if (body.length > 140) {
+    body = body.slice(0, 137) + '...';
+  }
+  let actionTarget = String(row.action_target || '').trim();
+  if (!actionTarget && row.entity_type && row.entity_id) {
+    actionTarget = `${row.entity_type}:${row.entity_id}`;
+  } else if (row.entity_type === 'lead' && row.entity_id) {
+    actionTarget = `lead:${row.entity_id}`;
+  } else if (row.entity_type === 'technical_report' && row.entity_id) {
+    actionTarget = `technical-report:${row.entity_id}`;
+  }
+  return JSON.stringify({
+    notificationId: row.id,
+    title: String(row.title || 'Inner SPARC CRM'),
+    body,
+    type: row.type,
+    entityType: row.entity_type,
+    entityId: row.entity_id,
+    actionTarget,
+    priority: row.priority || 'normal'
+  });
+}
+
+async function sendWebPushToSub_(sub, payloadJson, vapid) {
+  const body = encryptWebPushPayload_(payloadJson, sub.p256dh, sub.auth);
+  const authHeader = buildVapidAuthHeader_(sub.endpoint, vapid);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+  try {
+    const res = await fetch(sub.endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: authHeader,
+        'Content-Encoding': 'aes128gcm',
+        'Content-Type': 'application/octet-stream',
+        TTL: '86400',
+        Urgency: 'normal'
+      },
+      body,
+      signal: ctrl.signal
+    });
+    return { status: res.status, ok: res.ok };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function dispatchPushNotificationHook_(row) {
+  try {
+    const vapid = getVapidConfig_();
+    if (!vapid || !row || !row.recipient_email) return { skipped: true };
+    const email = String(row.recipient_email).trim().toLowerCase();
+    const subs = await sbFetch(
+      `Push_Subscriptions?select=id,endpoint,p256dh,auth&user_email=eq.${encodeURIComponent(email)}&revoked_at=is.null&limit=20`
+    ).catch(err => {
+      if (!notifIsMissingTableErr_(err)) console.warn('[WebPush] subscription lookup failed:', err && err.message);
+      return [];
+    });
+    if (!Array.isArray(subs) || !subs.length) return { sent: 0 };
+
+    const payloadJson = buildConcisePushPayload_(row);
+    const nowIso = new Date().toISOString();
+    let sent = 0;
+    await Promise.allSettled(subs.map(async (sub) => {
+      try {
+        const res = await sendWebPushToSub_(sub, payloadJson, vapid);
+        if (res.status === 404 || res.status === 410) {
+          await sbFetch(`Push_Subscriptions?id=eq.${encodeURIComponent(sub.id)}`, {
+            method: 'PATCH',
+            body: { revoked_at: nowIso, updated_at: nowIso }
+          }).catch(() => {});
+        } else if (res.ok) {
+          sent++;
+          await sbFetch(`Push_Subscriptions?id=eq.${encodeURIComponent(sub.id)}`, {
+            method: 'PATCH',
+            body: { last_used_at: nowIso, updated_at: nowIso }
+          }).catch(() => {});
+        } else {
+          console.warn('[WebPush] transient HTTP', res.status, 'for endpoint');
+        }
+      } catch (e) {
+        console.warn('[WebPush] delivery error:', e && e.message);
+      }
+    }));
+    return { sent, total: subs.length };
+  } catch (e) {
+    console.warn('[WebPush] dispatch failed:', e && e.message);
+    return { sent: 0 };
+  }
+}
+
+async function getPushPublicKey() {
+  const pub = String(process.env.WEB_PUSH_VAPID_PUBLIC_KEY || '').trim();
+  const priv = String(process.env.WEB_PUSH_VAPID_PRIVATE_KEY || '').trim();
+  return { ok: true, configured: Boolean(pub && priv), publicKey: pub };
+}
+
+async function registerPushSubscription(token, subscription, meta = {}) {
+  try {
+    const session = verifySession(token);
+    const userEmail = String(session.email || '').trim().toLowerCase();
+    const sub = subscription || {};
+    const endpoint = String(sub.endpoint || '').trim();
+    const p256dh = String((sub.keys && sub.keys.p256dh) || '').trim();
+    const auth = String((sub.keys && sub.keys.auth) || '').trim();
+    if (!/^https:\/\/.+/.test(endpoint) || !p256dh || !auth) {
+      return { ok: false, error: 'Invalid push subscription.' };
+    }
+    const nowIso = new Date().toISOString();
+    const existing = await sbFetch(
+      `Push_Subscriptions?select=id&endpoint=eq.${encodeURIComponent(endpoint)}&limit=1`
+    ).catch(() => []);
+    const rowId = (Array.isArray(existing) && existing[0] && existing[0].id)
+      ? existing[0].id
+      : ('PSUB-' + Date.now() + '-' + crypto.randomBytes(3).toString('hex'));
+
+    const record = {
+      id: rowId,
+      user_email: userEmail,
+      endpoint,
+      p256dh,
+      auth,
+      user_agent: String((meta && meta.userAgent) || '').slice(0, 300),
+      device_label: String((meta && meta.deviceLabel) || '').slice(0, 120),
+      permission_state: String((meta && meta.permissionState) || 'granted').slice(0, 40),
+      platform: String((meta && meta.platform) || '').slice(0, 80),
+      updated_at: nowIso,
+      revoked_at: null
+    };
+
+    if (Array.isArray(existing) && existing[0]) {
+      await sbFetch(`Push_Subscriptions?id=eq.${encodeURIComponent(rowId)}`, {
+        method: 'PATCH',
+        body: record
+      });
+    } else {
+      await sbFetch('Push_Subscriptions', {
+        method: 'POST',
+        body: [Object.assign({}, record, { created_at: nowIso })]
+      });
+    }
+    return { ok: true, id: rowId };
+  } catch (e) {
+    if (String(e && e.message || '').startsWith('SESSION_EXPIRED:')) throw e;
+    return { ok: false, error: (e && e.message) || 'Could not register push subscription.' };
+  }
+}
+
+async function removePushSubscription(token, endpoint) {
+  try {
+    const session = verifySession(token);
+    const userEmail = String(session.email || '').trim().toLowerCase();
+    const ep = String(endpoint || '').trim();
+    if (!ep) return { ok: false, error: 'Endpoint is required.' };
+    const nowIso = new Date().toISOString();
+    await sbFetch(
+      `Push_Subscriptions?endpoint=eq.${encodeURIComponent(ep)}&user_email=eq.${encodeURIComponent(userEmail)}`,
+      { method: 'PATCH', body: { revoked_at: nowIso, updated_at: nowIso } }
+    );
+    return { ok: true };
+  } catch (e) {
+    if (String(e && e.message || '').startsWith('SESSION_EXPIRED:')) throw e;
+    return { ok: false, error: (e && e.message) || 'Could not remove push subscription.' };
+  }
+}
+
+async function getPushSubscriptionStatus(token, endpoint) {
+  try {
+    const session = verifySession(token);
+    const userEmail = String(session.email || '').trim().toLowerCase();
+    const ep = String(endpoint || '').trim();
+    const activeRows = await sbFetch(
+      `Push_Subscriptions?select=id,endpoint&user_email=eq.${encodeURIComponent(userEmail)}&revoked_at=is.null&limit=20`
+    ).catch(() => []);
+    const list = Array.isArray(activeRows) ? activeRows : [];
+    const thisDevice = ep ? list.some(r => r.endpoint === ep) : false;
+    return { ok: true, subscribed: thisDevice, activeDevices: list.length };
+  } catch (e) {
+    if (String(e && e.message || '').startsWith('SESSION_EXPIRED:')) throw e;
+    return { ok: false, error: (e && e.message) || 'Could not check push status.' };
+  }
 }
 
 async function notifReadFallbackRows_(emailLower) {
@@ -7386,7 +7642,7 @@ async function createNotification(input) {
         headers: dedupeKey ? { Prefer: 'resolution=ignore-duplicates' } : {},
         body: [Object.assign({}, row, { metadata: p.metadata && typeof p.metadata === 'object' ? p.metadata : {} })]
       });
-      dispatchPushNotificationHook_(row).catch(() => {});
+      await dispatchPushNotificationHook_(row).catch(() => {});
       return { ok: true, fallbackUsed: false, id: row.id };
     }
   } catch (e) {
@@ -7691,7 +7947,11 @@ const HANDLERS = {
   getNotificationsForSession,
   getUnreadNotificationCount,
   markNotificationRead,
-  markAllNotificationsRead
+  markAllNotificationsRead,
+  getPushPublicKey,
+  registerPushSubscription,
+  removePushSubscription,
+  getPushSubscriptionStatus
 };
 
 module.exports = async function handler(req, res) {

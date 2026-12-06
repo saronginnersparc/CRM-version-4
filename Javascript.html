@@ -405,6 +405,7 @@
     var bootSession = SESSION_ID;      // the badge needs follow-up data even if the landing page doesn't load leads
     setTimeout(function () { if (SESSION_ID === bootSession) crmRefreshCalendarReminders_(false); }, 1200);
     setTimeout(function () { if (SESSION_ID === bootSession) crmFetchPersistentNotifications_(false); }, 600);
+    setTimeout(function () { if (SESSION_ID === bootSession) crmConsumePendingPushTarget_(); }, 900);
     clearInterval(CRM_NOTIF_POLL_TIMER);
     CRM_NOTIF_POLL_TIMER = setInterval(function () {
       if (SESSION_ID !== bootSession || !CURRENT_USER || !CURRENT_USER.calendarToken || document.hidden) return;
@@ -3268,6 +3269,179 @@ function crmOpenNotifications() {
   if (!dialog.open) dialog.showModal();
   crmRefreshCalendarReminders_(false);
   crmLoadNotifications(false);
+  crmRefreshPushUi_();
+}
+
+var CRM_PENDING_PUSH_TARGET = (function () {
+  try {
+    var params = new URLSearchParams(window.location.search || '');
+    var t = params.get('notificationTarget');
+    if (t) {
+      sessionStorage.setItem('crm_pending_notif_target', t);
+      params.delete('notificationTarget');
+      var cleanUrl = window.location.pathname + (params.toString() ? '?' + params.toString() : '') + (window.location.hash || '');
+      if (window.history && window.history.replaceState) window.history.replaceState({}, '', cleanUrl);
+      return t;
+    }
+    return sessionStorage.getItem('crm_pending_notif_target') || '';
+  } catch (e) { return ''; }
+})();
+
+function crmApplyPushTarget_(targetStr, notificationId) {
+  var raw = String(targetStr || '').trim();
+  if (!raw || !CURRENT_USER) return;
+  var idx = raw.indexOf(':');
+  var kind = idx > -1 ? raw.slice(0, idx) : raw;
+  var idVal = idx > -1 ? raw.slice(idx + 1) : '';
+  crmNavigateNotification_({
+    id: notificationId || '',
+    entity_type: kind === 'technical-report' ? 'technical_report' : kind,
+    entity_id: idVal,
+    action_target: raw
+  });
+}
+
+function crmConsumePendingPushTarget_() {
+  var t = CRM_PENDING_PUSH_TARGET;
+  if (!t || !CURRENT_USER) return;
+  CRM_PENDING_PUSH_TARGET = '';
+  try { sessionStorage.removeItem('crm_pending_notif_target'); } catch (e) {}
+  crmApplyPushTarget_(t, '');
+}
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('message', function (event) {
+    var d = event && event.data;
+    if (d && d.type === 'CRM_NOTIFICATION_NAV' && CURRENT_USER) {
+      crmApplyPushTarget_(d.actionTarget || (d.entityType && d.entityId ? d.entityType + ':' + d.entityId : ''), d.notificationId);
+    }
+  });
+}
+
+function crmUrlBase64ToUint8Array_(base64String) {
+  var padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  var base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  var rawData = window.atob(base64);
+  var outputArray = new Uint8Array(rawData.length);
+  for (var i = 0; i < rawData.length; i++) outputArray[i] = rawData.charCodeAt(i);
+  return outputArray;
+}
+
+function crmSetPushBarState_(text, showEnable, showDisable) {
+  var txt = document.getElementById('crm-push-status-text');
+  var en = document.getElementById('crm-push-enable-btn');
+  var dis = document.getElementById('crm-push-disable-btn');
+  if (txt) txt.textContent = text || '';
+  if (en) { en.hidden = !showEnable; en.disabled = false; }
+  if (dis) { dis.hidden = !showDisable; dis.disabled = false; }
+}
+
+function crmRefreshPushUi_() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+    crmSetPushBarState_('Push notifications are not supported on this browser.', false, false);
+    return;
+  }
+  if (Notification.permission === 'denied') {
+    crmSetPushBarState_('Notifications are blocked in browser settings.', false, false);
+    return;
+  }
+  if (Notification.permission !== 'granted') {
+    crmSetPushBarState_('Get alerts even when the CRM tab is closed.', true, false);
+    return;
+  }
+  navigator.serviceWorker.ready.then(function (reg) {
+    return reg.pushManager.getSubscription();
+  }).then(function (sub) {
+    if (!sub) {
+      crmSetPushBarState_('Permission granted. Enable push on this device.', true, false);
+      return;
+    }
+    google.script.run.withSuccessHandler(function (res) {
+      if (res && res.ok && res.subscribed) {
+        crmSetPushBarState_('Device notifications enabled', false, true);
+      } else {
+        crmSetPushBarState_('Finish enabling notifications on this device.', true, false);
+      }
+    }).withFailureHandler(function () {
+      crmSetPushBarState_('Device notifications enabled', false, true);
+    }).getPushSubscriptionStatus(CURRENT_USER && CURRENT_USER.calendarToken, sub.endpoint);
+  }).catch(function () {
+    crmSetPushBarState_('Push notifications are not available right now.', false, false);
+  });
+}
+
+function crmEnableDevicePush_() {
+  if (!CURRENT_USER || !CURRENT_USER.calendarToken) return;
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+    crmSetPushBarState_('Push notifications are not supported on this browser.', false, false);
+    return;
+  }
+  var en = document.getElementById('crm-push-enable-btn');
+  if (en) en.disabled = true;
+  Notification.requestPermission().then(function (perm) {
+    if (perm !== 'granted') {
+      crmRefreshPushUi_();
+      if (perm === 'denied' && typeof showToast === 'function') showToast('Notifications are blocked in browser settings.', true);
+      return;
+    }
+    google.script.run.withSuccessHandler(function (keyRes) {
+      if (!keyRes || !keyRes.ok || !keyRes.configured || !keyRes.publicKey) {
+        crmSetPushBarState_('Device push is not configured on the server yet.', false, false);
+        return;
+      }
+      navigator.serviceWorker.ready.then(function (reg) {
+        return reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: crmUrlBase64ToUint8Array_(keyRes.publicKey)
+        });
+      }).then(function (sub) {
+        var subJson = sub.toJSON ? sub.toJSON() : JSON.parse(JSON.stringify(sub));
+        google.script.run.withSuccessHandler(function (saveRes) {
+          if (saveRes && saveRes.ok) {
+            crmSetPushBarState_('Device notifications enabled', false, true);
+            if (typeof showToast === 'function') showToast('Device notifications enabled.');
+          } else {
+            crmRefreshPushUi_();
+            if (typeof showToast === 'function') showToast((saveRes && saveRes.error) || 'Could not enable device notifications.', true);
+          }
+        }).withFailureHandler(function () {
+          crmRefreshPushUi_();
+        }).registerPushSubscription(CURRENT_USER.calendarToken, subJson, {
+          userAgent: navigator.userAgent || '',
+          platform: navigator.platform || '',
+          permissionState: Notification.permission
+        });
+      }).catch(function (err) {
+        crmRefreshPushUi_();
+        if (typeof showToast === 'function') showToast((err && err.message) || 'Could not subscribe this device.', true);
+      });
+    }).withFailureHandler(function () {
+      crmRefreshPushUi_();
+    }).getPushPublicKey();
+  });
+}
+
+function crmDisableDevicePush_() {
+  if (!CURRENT_USER || !CURRENT_USER.calendarToken || !('serviceWorker' in navigator)) return;
+  var dis = document.getElementById('crm-push-disable-btn');
+  if (dis) dis.disabled = true;
+  navigator.serviceWorker.ready.then(function (reg) {
+    return reg.pushManager.getSubscription();
+  }).then(function (sub) {
+    var ep = sub ? sub.endpoint : '';
+    var unsubP = sub ? sub.unsubscribe().catch(function () {}) : Promise.resolve();
+    return unsubP.then(function () {
+      if (!ep) { crmRefreshPushUi_(); return; }
+      google.script.run.withSuccessHandler(function () {
+        crmRefreshPushUi_();
+        if (typeof showToast === 'function') showToast('Device notifications disabled on this device.');
+      }).withFailureHandler(function () {
+        crmRefreshPushUi_();
+      }).removePushSubscription(CURRENT_USER.calendarToken, ep);
+    });
+  }).catch(function () {
+    crmRefreshPushUi_();
+  });
 }
 
 function crmCloseNotifications() {
