@@ -1243,3 +1243,158 @@ test('Calendar navigation is non-blocking and Admin Leads UI has no Date/Follow-
   assert.match(leadsJs, /class="admin-dist-row"/);
   assert.doesNotMatch(leadsJs, /text-decoration:underline;.*openAdminAgentLeads_/);
 });
+
+test('Profile RPCs: crmGetMyProfile, crmSaveMyProfile, crmChangeMyPin, crmGetMyPhotos, crmSaveMyPhoto, crmRemoveMyPhoto for Agent/Admin/IT', async () => {
+  const oldEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    BACKUP_MIRROR_DISABLED: process.env.BACKUP_MIRROR_DISABLED
+  };
+  process.env.SUPABASE_URL = 'https://example.supabase.co';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb_secret_test_key';
+  process.env.BACKUP_MIRROR_DISABLED = '1';
+
+  const queries = [];
+  const patches = [];
+  const posts = [];
+  const photoStore = new Map();
+  const agentRow = { id: 'AG1', name: 'Bea Sarong', email: 'bea@test.com', username: 'beas', phone: '09171234567', pin: '1234', role: 'Agent', status: 'active' };
+  const adminRow = { id: 'AD1', name: 'Admin User', email: 'admin@test.com', username: 'adminu', phone: '09170000001', pin: '2222', role: 'Admin', status: 'active' };
+  const itRow = { id: 'IT1', name: 'IT User', email: 'it@test.com', username: 'itu', phone: '09170000002', pin: '3333', role: 'IT', status: 'active' };
+
+  const prevFetch = global.fetch;
+  global.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    const method = String(opts.method || 'GET').toUpperCase();
+    if (u.includes('docs.google.com/spreadsheets/d/1iW7QBTdePbT05Id-Dk7scd5vDKe0pO29x7702E7Vtjk')) {
+      const payload = {
+        status: 'ok',
+        table: {
+          cols: [
+            { label: 'Email Address' },
+            { label: 'Full Name' },
+            { label: 'Team' },
+            { label: 'Application Status' },
+            { label: 'Agent Image' },
+            { label: 'Agent Status' }
+          ],
+          rows: [
+            { c: [{ v: 'bea@test.com' }, { v: 'Bea Sarong' }, { v: 'Alpha' }, { v: 'Hired' }, { v: 'https://i.imgur.com/kif3Vqa.png' }, { v: 'Class A' }] }
+          ]
+        }
+      };
+      return { ok: true, status: 200, text: async () => `google.visualization.Query.setResponse(${JSON.stringify(payload)});` };
+    }
+    const rel = u.split('/rest/v1/')[1] || u;
+    if (method === 'GET') queries.push(rel);
+    if (method === 'PATCH') {
+      const body = JSON.parse(opts.body);
+      patches.push({ rel, body });
+      if (rel.startsWith('Agent_Accounts')) Object.assign(agentRow, body);
+      if (rel.startsWith('Facebook_Post_Log')) {
+        const m = rel.match(/_sheet_row=eq\.([^&]+)/);
+        if (m) photoStore.set(decodeURIComponent(m[1]), { _sheet_row: Number(decodeURIComponent(m[1])), archivedAt: JSON.parse(body.submission).key ? `__profile_photo__:${JSON.parse(body.submission).key}` : '', submission: body.submission });
+      }
+      return { ok: true, status: 200, text: async () => '[]', headers: new Map() };
+    }
+    if (method === 'POST') {
+      const body = JSON.parse(opts.body);
+      posts.push({ rel, body });
+      if (rel.startsWith('Facebook_Post_Log') && Array.isArray(body) && body[0]) {
+        photoStore.set(String(body[0]._sheet_row), body[0]);
+      }
+      return { ok: true, status: 201, text: async () => JSON.stringify(body), headers: new Map() };
+    }
+    if (rel.startsWith('Agent_Accounts')) {
+      const wantEmail = decodeURIComponent((rel.match(/email=(?:eq|ilike)\.([^&]+)/) || [])[1] || '');
+      const list = (!wantEmail || wantEmail.toLowerCase() === agentRow.email) ? [agentRow] : [];
+      return { ok: true, status: 200, text: async () => JSON.stringify(list), headers: new Map([['content-range', `0-${list.length}/${list.length}`]]) };
+    }
+    if (rel.startsWith('Admin_Accounts')) {
+      const wantEmail = decodeURIComponent((rel.match(/email=(?:eq|ilike)\.([^&]+)/) || [])[1] || '');
+      const all = [adminRow, itRow];
+      const list = wantEmail ? all.filter(r => r.email === wantEmail.toLowerCase()) : all;
+      return { ok: true, status: 200, text: async () => JSON.stringify(list), headers: new Map([['content-range', `0-${list.length}/${list.length}`]]) };
+    }
+    if (rel.startsWith('Facebook_Post_Log')) {
+      const marker = decodeURIComponent((rel.match(/archivedAt=eq\.([^&]+)/) || [])[1] || '');
+      const list = Array.from(photoStore.values()).filter(r => r.archivedAt === marker);
+      return { ok: true, status: 200, text: async () => JSON.stringify(list), headers: new Map([['content-range', `0-${list.length}/${list.length}`]]) };
+    }
+    return { ok: true, status: 200, text: async () => '[]', headers: new Map() };
+  };
+
+  const rpcPath = require.resolve('../api/rpc.js');
+  const prevRpc = require.cache[rpcPath];
+  delete require.cache[rpcPath];
+  try {
+    const handler = require('../api/rpc.js');
+    const invoke = async (method, ...args) => {
+      let out = null;
+      await handler({ method: 'POST', body: { method, args } }, { status: () => ({ json: (j) => { out = j; } }) });
+      return out.result;
+    };
+
+    const agentTok = (await invoke('loginWithPin', 'bea@test.com', '1234')).calendarToken;
+    const adminTok = (await invoke('loginWithPin', 'admin@test.com', '2222')).calendarToken;
+    const itTok = (await invoke('loginWithPin', 'it@test.com', '3333')).calendarToken;
+
+    // 1. Agent / Admin / IT crmGetMyProfile never exposes PIN and uses point lookup
+    const agProf = await invoke('crmGetMyProfile', agentTok);
+    assert.equal(agProf.ok, true);
+    assert.equal(agProf.data.role, 'Agent');
+    assert.equal(agProf.data.email, 'bea@test.com');
+    assert.equal(agProf.data.pin, undefined);
+    assert.ok(queries.some(q => q.includes('Agent_Accounts?select=id,name,email,username,phone,pin,role,status&email=eq.bea%40test.com')));
+
+    const adProf = await invoke('crmGetMyProfile', adminTok);
+    assert.equal(adProf.ok, true);
+    assert.equal(adProf.data.role, 'Admin');
+
+    const itProf = await invoke('crmGetMyProfile', itTok);
+    assert.equal(itProf.ok, true);
+    assert.equal(itProf.data.role, 'IT');
+
+    // 2. crmGetMyPhotos falls back read-only to All Agents Agent Image for Agent, empty for Admin without photo
+    const agPhotos0 = await invoke('crmGetMyPhotos', agentTok);
+    assert.equal(agPhotos0.ok, true);
+    assert.equal(agPhotos0.avatar, 'https://i.imgur.com/kif3Vqa.png');
+    assert.equal(agPhotos0.cover, '');
+
+    const adPhotos0 = await invoke('crmGetMyPhotos', adminTok);
+    assert.equal(adPhotos0.ok, true);
+    assert.equal(adPhotos0.avatar, '');
+
+    // 3. crmSaveMyPhoto & crmRemoveMyPhoto persist JPEG data URLs
+    const jpegUrl = 'data:image/jpeg;base64,' + Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString('base64');
+    const savedCover = await invoke('crmSaveMyPhoto', agentTok, 'cover', jpegUrl);
+    assert.equal(savedCover.ok, true);
+    const agPhotos1 = await invoke('crmGetMyPhotos', agentTok);
+    assert.equal(agPhotos1.cover, jpegUrl);
+
+    const rmCover = await invoke('crmRemoveMyPhoto', agentTok, 'cover');
+    assert.equal(rmCover.ok, true);
+    const agPhotos2 = await invoke('crmGetMyPhotos', agentTok);
+    assert.equal(agPhotos2.cover, '');
+
+    // 4. crmSaveMyProfile & crmChangeMyPin verify current PIN and update cleanly
+    const badSave = await invoke('crmSaveMyProfile', agentTok, { email: 'bea@test.com', username: 'bea_new', currentPin: '9999' });
+    assert.equal(badSave.ok, false);
+    const goodSave = await invoke('crmSaveMyProfile', agentTok, { email: 'bea@test.com', username: 'bea_new', currentPin: '1234' });
+    assert.equal(goodSave.ok, true);
+    assert.equal(goodSave.data.username, 'bea_new');
+
+    const pinRes = await invoke('crmChangeMyPin', agentTok, '1234', '5678');
+    assert.equal(pinRes.ok, true);
+    assert.equal(agentRow.pin, '5678');
+
+    // 5. Profile.html failure UI includes Retry button and no raw unmigrated message
+    const profHtml = fs.readFileSync(path.join(__dirname, '../modules/profile-support/Profile.html'), 'utf8');
+    assert.match(profHtml, /Profile information could not be loaded\./);
+    assert.match(profHtml, /retryBtn\.textContent = 'Retry'/);
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});

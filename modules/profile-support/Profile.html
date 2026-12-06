@@ -687,11 +687,21 @@
         document.getElementById('pf-details-fields').disabled = true;
         document.getElementById('pf-pin-fields').disabled = true;
 
-        crmProfileMessage(
-          'pf-load-message',
-          message,
-          'error'
-        );
+        var msgEl = document.getElementById('pf-load-message');
+        var cleanMsg = (!message || /not yet migrated to Vercel/i.test(String(message)))
+          ? 'Profile information could not be loaded.'
+          : String(message);
+        if (msgEl) {
+          msgEl.dataset.kind = 'error';
+          msgEl.textContent = cleanMsg + ' ';
+          var retryBtn = document.createElement('button');
+          retryBtn.type = 'button';
+          retryBtn.className = 'btn btn-outline';
+          retryBtn.style.cssText = 'margin-left:8px;padding:4px 10px;font-size:12px;';
+          retryBtn.textContent = 'Retry';
+          retryBtn.onclick = function () { crmOpenProfilePage(); };
+          msgEl.appendChild(retryBtn);
+        }
       }
 
       try {
@@ -760,7 +770,7 @@
 
         crmProfileMessage(
           'pf-load-message',
-          'Loading your account from the spreadsheet...'
+          'Loading your profile...'
         );
 
         token = String(user.calendarToken || '');

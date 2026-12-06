@@ -6512,6 +6512,363 @@ async function runItManualAutoCapture(token) {
   return res;
 }
 
+/* ================= SELF-SERVICE PROFILE & PHOTOS ================= */
+const CRM_PROFILE_PIN_ATTEMPTS = new Map();
+const CRM_PHOTO_MAX_BYTES_ = { avatar: 300 * 1024, cover: 900 * 1024 };
+
+async function crmProfileAccount_(token) {
+  const session = verifySession(token);
+  const emailLower = String(session.email || '').trim().toLowerCase();
+  const sessRole = String(session.role || '').trim().toLowerCase();
+  if (!emailLower) throw new Error('SESSION_EXPIRED: Your session is invalid or missing.');
+
+  const cacheKey = `profile:${sessRole}:${emailLower}`;
+  return memoRead(cacheKey, 15000, async () => {
+    const primaryTable = (sessRole === 'admin' || sessRole === 'it') ? 'Admin_Accounts' : 'Agent_Accounts';
+    const fallbackTable = primaryTable === 'Admin_Accounts' ? 'Agent_Accounts' : 'Admin_Accounts';
+    const selectCols = 'select=id,name,email,username,phone,pin,role,status';
+
+    const lookupInTable = async (table) => {
+      // Point lookup by email first (avoids scanning full table)
+      let rows = await sbSelectAll(table, `${selectCols}&email=eq.${encodeURIComponent(emailLower)}`).catch(() => []);
+      let match = rows[0] || null;
+      if (!match) {
+        // Case-insensitive point lookup fallback in case email casing differs
+        rows = await sbSelectAll(table, `${selectCols}&email=ilike.${encodeURIComponent(emailLower)}`).catch(() => []);
+        match = rows[0] || null;
+      }
+      if (!match) {
+        // Fallback to Copy/Bridge Spreadsheet if not yet synced
+        const sheetRows = await readCopyBridgeAccounts(table);
+        match = sheetRows.find(r => matchAccountIdentifier(r, emailLower)) || null;
+        if (match) return { source: 'sheet', table, match };
+      }
+      return match ? { source: 'supabase', table, match } : null;
+    };
+
+    let found = await lookupInTable(primaryTable);
+    if (!found) found = await lookupInTable(fallbackTable);
+    if (!found || !found.match) throw new Error('Your account was not found.');
+
+    const { source, table, match } = found;
+    const status = String(match.status || 'active').trim().toLowerCase();
+    if (status !== 'active') throw new Error('This account is inactive. Contact an admin.');
+
+    const rawRole = String(match.role || '').trim().toUpperCase();
+    const resolvedRole = (table === 'Admin_Accounts' && (rawRole === 'IT' || sessRole === 'it'))
+      ? 'IT'
+      : (table === 'Admin_Accounts' ? 'Admin' : 'Agent');
+
+    return {
+      source,
+      table,
+      role: resolvedRole,
+      id: String(match.id || ''),
+      name: String(match.name || '').trim(),
+      email: String(match.email || '').trim().toLowerCase(),
+      username: String(match.username || '').trim(),
+      phone: String(match.phone || '').trim(),
+      pin: normalizePinStr(match.pin)
+    };
+  });
+}
+
+function crmProfilePublic_(account) {
+  return {
+    role: account.role,
+    id: account.id,
+    name: account.name,
+    email: account.email,
+    username: account.username,
+    phone: account.phone
+  };
+}
+
+function crmProfileVerifyPin_(account, pin) {
+  const key = `crm-profile-pin:${account.role}:${account.id || account.email}`;
+  const entry = CRM_PROFILE_PIN_ATTEMPTS.get(key);
+  const now = Date.now();
+  const attempts = (entry && entry.exp > now) ? entry.count : 0;
+  if (attempts >= 5) {
+    throw new Error('Too many incorrect PIN attempts. Try again in 5 minutes.');
+  }
+  const submitted = normalizePinStr(pin);
+  if (!submitted || !account.pin || submitted !== account.pin) {
+    CRM_PROFILE_PIN_ATTEMPTS.set(key, { count: attempts + 1, exp: now + 5 * 60 * 1000 });
+    throw new Error('Your current PIN is incorrect.');
+  }
+  CRM_PROFILE_PIN_ATTEMPTS.delete(key);
+}
+
+async function crmProfileCheckUnique_(account, value) {
+  const target = String(value || '').trim().toLowerCase();
+  if (!target) return;
+  for (const table of ['Admin_Accounts', 'Agent_Accounts']) {
+    const rows = await sbSelectAll(
+      table,
+      `select=id,email,username&or=(email.ilike.${encodeURIComponent(target)},username.ilike.${encodeURIComponent(target)})`
+    ).catch(() => []);
+    for (const r of rows) {
+      const isOwn = table === account.table && String(r.id || '') === String(account.id || '') && String(account.id || '') !== '';
+      const isOwnEmail = table === account.table && String(r.email || '').trim().toLowerCase() === account.email;
+      if (isOwn || isOwnEmail) continue;
+      if (
+        String(r.email || '').trim().toLowerCase() === target ||
+        String(r.username || '').trim().toLowerCase() === target
+      ) {
+        throw new Error('That email or username is also used by another account. Choose a unique value, or ask your admin to resolve shared email records.');
+      }
+    }
+  }
+}
+
+async function crmGetMyProfile(token) {
+  try {
+    const account = await crmProfileAccount_(token);
+    return { ok: true, data: crmProfilePublic_(account) };
+  } catch (e) {
+    if (String(e && e.message || '').startsWith('SESSION_EXPIRED:')) throw e;
+    return { ok: false, error: (e && e.message) || 'Profile information could not be loaded.' };
+  }
+}
+
+async function crmSaveMyProfile(token, data) {
+  try {
+    const account = await crmProfileAccount_(token);
+    const payload = data || {};
+    crmProfileVerifyPin_(account, payload.currentPin);
+
+    const username = String(payload.username || '').trim();
+    const email = String(payload.email || '').trim().toLowerCase();
+
+    if (username && !/^[A-Za-z0-9._-]{3,40}$/.test(username)) {
+      throw new Error('Username must be 3-40 letters, numbers, dots, underscores, or hyphens.');
+    }
+    if (!/^[A-Za-z0-9][A-Za-z0-9.!#$%&'*+\/=?^_`{|}~-]*@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,63}$/.test(email) || email.length > 254) {
+      throw new Error('Enter a valid email address.');
+    }
+
+    await crmProfileCheckUnique_(account, username);
+    await crmProfileCheckUnique_(account, email);
+
+    const oldEmail = account.email;
+    const emailChanged = oldEmail !== email;
+    const filter = account.id
+      ? `id=eq.${encodeURIComponent(account.id)}`
+      : `email=eq.${encodeURIComponent(oldEmail)}`;
+
+    if (account.source === 'sheet') {
+      const id = account.id || ((account.role === 'Agent' ? 'AG' : 'AD') + Date.now());
+      await sbFetch(account.table, {
+        method: 'POST',
+        body: [{
+          _sheet_row: Date.now(),
+          id,
+          name: account.name,
+          email,
+          username,
+          phone: account.phone,
+          pin: account.pin,
+          role: account.role,
+          status: 'active',
+          createdAt: new Date().toISOString().split('T')[0]
+        }]
+      });
+      account.id = id;
+    } else {
+      await sbFetch(`${account.table}?${filter}`, {
+        method: 'PATCH',
+        body: { username, email }
+      });
+    }
+
+    if (emailChanged && oldEmail) {
+      await sbFetch(`Agent_Calendar_Notes?agentEmail=ilike.${encodeURIComponent(oldEmail)}`, {
+        method: 'PATCH',
+        body: { agentEmail: email }
+      }).catch(() => {});
+    }
+
+    invalidateMemo('acct:');
+    invalidateMemo('sheetAcct:');
+    invalidateMemo('profile:');
+
+    account.username = username;
+    account.email = email;
+    return { ok: true, data: crmProfilePublic_(account), signInAgain: emailChanged };
+  } catch (e) {
+    if (String(e && e.message || '').startsWith('SESSION_EXPIRED:')) throw e;
+    return { ok: false, error: (e && e.message) || 'Unable to save your changes.' };
+  }
+}
+
+async function crmChangeMyPin(token, currentPin, newPin) {
+  try {
+    const account = await crmProfileAccount_(token);
+    crmProfileVerifyPin_(account, currentPin);
+
+    const nextPin = String(newPin || '');
+    if (!/^\d{4}$/.test(nextPin)) {
+      throw new Error('Your new PIN must contain exactly 4 digits.');
+    }
+    if (nextPin === String(currentPin || '')) {
+      throw new Error('Use a different new PIN.');
+    }
+
+    const filter = account.id
+      ? `id=eq.${encodeURIComponent(account.id)}`
+      : `email=eq.${encodeURIComponent(account.email)}`;
+
+    if (account.source === 'sheet') {
+      const id = account.id || ((account.role === 'Agent' ? 'AG' : 'AD') + Date.now());
+      await sbFetch(account.table, {
+        method: 'POST',
+        body: [{
+          _sheet_row: Date.now(),
+          id,
+          name: account.name,
+          email: account.email,
+          username: account.username,
+          phone: account.phone,
+          pin: nextPin,
+          role: account.role,
+          status: 'active',
+          createdAt: new Date().toISOString().split('T')[0]
+        }]
+      });
+    } else {
+      await sbFetch(`${account.table}?${filter}`, {
+        method: 'PATCH',
+        body: { pin: nextPin }
+      });
+    }
+
+    invalidateMemo('acct:');
+    invalidateMemo('sheetAcct:');
+    invalidateMemo('profile:');
+    return { ok: true };
+  } catch (e) {
+    if (String(e && e.message || '').startsWith('SESSION_EXPIRED:')) throw e;
+    return { ok: false, error: (e && e.message) || 'Unable to update your PIN.' };
+  }
+}
+
+function crmPhotoKey_(account) {
+  return `profile-photo:${account.role}:${account.id || account.email}`;
+}
+
+async function crmReadPhotoRecord_(key) {
+  const marker = `__profile_photo__:${key}`;
+  try {
+    const rows = await sbSelectAll(
+      'Facebook_Post_Log',
+      `select=_sheet_row,submission&archivedAt=eq.${encodeURIComponent(marker)}&limit=1`
+    );
+    const row = rows[0];
+    if (!row) return { _sheet_row: null, meta: {} };
+    const meta = JSON.parse(String(row.submission || '{}'));
+    return { _sheet_row: row._sheet_row, meta: meta && typeof meta === 'object' ? meta : {} };
+  } catch (e) {
+    return { _sheet_row: null, meta: {} };
+  }
+}
+
+async function crmWritePhotoRecord_(key, existingRowId, meta) {
+  const marker = `__profile_photo__:${key}`;
+  const nowIso = new Date().toISOString();
+  const payload = Object.assign({ __type: 'crm-profile-photo', key, updatedAt: nowIso }, meta || {});
+  if (existingRowId) {
+    await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(existingRowId))}`, {
+      method: 'PATCH',
+      body: { submission: JSON.stringify(payload), db_updated_at: nowIso }
+    });
+  } else {
+    await sbFetch('Facebook_Post_Log', {
+      method: 'POST',
+      body: [{
+        _sheet_row: Date.now() + Math.floor(Math.random() * 1000),
+        archivedAt: marker,
+        submission: JSON.stringify(payload),
+        db_created_at: nowIso,
+        db_updated_at: nowIso
+      }]
+    });
+  }
+}
+
+async function crmGetMyPhotos(token) {
+  try {
+    const account = await crmProfileAccount_(token);
+    const key = crmPhotoKey_(account);
+    const rec = await crmReadPhotoRecord_(key);
+    let avatar = String(rec.meta.avatar || '');
+    const cover = String(rec.meta.cover || '');
+
+    // Read-only fallback to external All Agents sheet ("Agent Image") if no custom avatar is saved
+    if (!avatar && !rec.meta.avatarRemoved) {
+      try {
+        const roster = await getCanonicalAgentRoster_();
+        const match = (roster.roster || []).find(a =>
+          (account.email && String(a.email || '').trim().toLowerCase() === account.email) ||
+          (account.name && normalizePersonName_(a.name) === normalizePersonName_(account.name))
+        );
+        if (match && match.image) avatar = String(match.image).trim();
+      } catch (ignore) {}
+    }
+
+    return { ok: true, avatar, cover };
+  } catch (e) {
+    if (String(e && e.message || '').startsWith('SESSION_EXPIRED:')) throw e;
+    return { ok: false, error: (e && e.message) || 'Could not load your profile photos.' };
+  }
+}
+
+async function crmSaveMyPhoto(token, kind, dataUrl) {
+  try {
+    if (kind !== 'avatar' && kind !== 'cover') throw new Error('Invalid photo type.');
+    const rawUrl = String(dataUrl || '');
+    const m = rawUrl.match(/^data:image\/jpeg;base64,([A-Za-z0-9+\/]+={0,2})$/);
+    if (!m) throw new Error('Choose a JPG, PNG or WebP image.');
+    const buf = Buffer.from(m[1], 'base64');
+    if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8 || buf[2] !== 0xff) {
+      throw new Error('Invalid image content. Choose another photo.');
+    }
+    if (buf.length > CRM_PHOTO_MAX_BYTES_[kind]) {
+      throw new Error('That photo is too large after optimization. Choose a smaller image.');
+    }
+
+    const account = await crmProfileAccount_(token);
+    const key = crmPhotoKey_(account);
+    const rec = await crmReadPhotoRecord_(key);
+    const nextMeta = Object.assign({}, rec.meta, { [kind]: rawUrl });
+    if (kind === 'avatar') delete nextMeta.avatarRemoved;
+    await crmWritePhotoRecord_(key, rec._sheet_row, nextMeta);
+
+    return { ok: true, photo: rawUrl };
+  } catch (e) {
+    if (String(e && e.message || '').startsWith('SESSION_EXPIRED:')) throw e;
+    return { ok: false, error: (e && e.message) || 'Unable to save your photo.' };
+  }
+}
+
+async function crmRemoveMyPhoto(token, kind) {
+  try {
+    if (kind !== 'avatar' && kind !== 'cover') throw new Error('Invalid photo type.');
+    const account = await crmProfileAccount_(token);
+    const key = crmPhotoKey_(account);
+    const rec = await crmReadPhotoRecord_(key);
+    const nextMeta = Object.assign({}, rec.meta);
+    delete nextMeta[kind];
+    if (kind === 'avatar') nextMeta.avatarRemoved = true;
+    await crmWritePhotoRecord_(key, rec._sheet_row, nextMeta);
+
+    return { ok: true };
+  } catch (e) {
+    if (String(e && e.message || '').startsWith('SESSION_EXPIRED:')) throw e;
+    return { ok: false, error: (e && e.message) || 'Unable to remove the photo.' };
+  }
+}
+
 const HANDLERS = {
   getSupportReportCatalog,
   submitProblemReport,
@@ -6631,7 +6988,13 @@ const HANDLERS = {
   saveAgentPageAccess,
   getItSystemAndRaffleReport,
   runItManualSync,
-  runItManualAutoCapture
+  runItManualAutoCapture,
+  crmGetMyProfile,
+  crmSaveMyProfile,
+  crmChangeMyPin,
+  crmGetMyPhotos,
+  crmSaveMyPhoto,
+  crmRemoveMyPhoto
 };
 
 module.exports = async function handler(req, res) {
