@@ -7015,7 +7015,18 @@ async function verifyMirrorTables(token) {
               for (const col of compareCols) {
                 const sv = String(sr[col] ?? '').trim();
                 const hv = String(hr[col] ?? '').trim();
-                if (sv !== hv) { rowDiff = true; break; }
+                if (sv === hv) continue;
+                if (/^\d{4}-\d{2}-\d{2}/.test(sv) && hv) {
+                  const st = Date.parse(sv);
+                  const ht = Date.parse(hv);
+                  if (Number.isFinite(st) && Number.isFinite(ht)) {
+                    const sd = new Date(st).toISOString().slice(0, 10);
+                    const hd = new Date(ht + 8 * 3600 * 1000).toISOString().slice(0, 10);
+                    const hdUtc = new Date(ht).toISOString().slice(0, 10);
+                    if (sd === hd || sd === hdUtc) continue;
+                  }
+                }
+                rowDiff = true; break;
               }
               if (rowDiff) mismatchCount++;
             }
