@@ -1548,7 +1548,8 @@ test('Calendar KPI tiles, DB-bounded Calendar query, and Google Analytics Admin 
   assert.match(calHtml, /Upcoming Follow-ups/);
   assert.match(calHtml, /Overdue/);
   assert.match(calHtml, /onAdminCalSearchInput_\(\)/);
-  assert.match(calHtml, /addBtn\.hidden = !!enabled/);
+  assert.match(calHtml, /\+ Add Task \/ Reminder/);
+  assert.match(calHtml, /id="calendar-assign-wrap"/);
 
   const js = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
   assert.match(js, /navAnalytics\.style\.display = \(itRole \|\| adminRole\) \? 'flex' : 'none'/);
@@ -1613,6 +1614,126 @@ test('Calendar KPI tiles, DB-bounded Calendar query, and Google Analytics Admin 
 
     const gaAdmin = await invoke('getAnalyticsReport', 'admin@test.com', 7, false);
     assert.equal(gaAdmin.ok, true);
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});
+
+test('Live Agent Activity 10-row pagination, GA4 Admin+IT frontend auth, and Calendar shared task assignment', async () => {
+  const indexHtml = fs.readFileSync(path.join(__dirname, '../Index.html'), 'utf8');
+  assert.match(indexHtml, /id="it-activity-pagination"/);
+  assert.match(indexHtml, /margin-top:24px;[\s\S]*Live Agent Activity Audit Log/);
+
+  const js = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
+  assert.match(js, /if \(page === 'analytics' && !isItRole\(\) && !isAdmin\(\)\)/);
+  assert.match(js, /renderServerPagination_\('it-activity-pagination'/);
+
+  const gaJs = fs.readFileSync(path.join(__dirname, '../modules/analytics-storage/GoogleAnalytics.js.html'), 'utf8');
+  assert.match(gaJs, /!isItRole\(\)\) && \(typeof isAdmin !== 'function' \|\| !isAdmin\(\)\)/);
+
+  const oldEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    BACKUP_MIRROR_DISABLED: process.env.BACKUP_MIRROR_DISABLED
+  };
+  process.env.SUPABASE_URL = 'https://example.supabase.co';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb_secret_test_key';
+  process.env.BACKUP_MIRROR_DISABLED = '1';
+
+  const calRows = [];
+  const prevFetch = global.fetch;
+  global.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    const method = String(opts.method || 'GET').toUpperCase();
+    if (u.includes('docs.google.com/spreadsheets/d/1iW7QBTdePbT05Id-Dk7scd5vDKe0pO29x7702E7Vtjk')) {
+      const payload = {
+        status: 'ok',
+        table: {
+          cols: [{ label: 'Email Address' }, { label: 'Full Name' }, { label: 'Agent Status' }],
+          rows: [
+            { c: [{ v: 'bea@test.com' }, { v: 'Bea Sarong' }, { v: 'Class A' }] },
+            { c: [{ v: 'rayla@test.com' }, { v: 'Rayla Bautista' }, { v: 'Class A' }] },
+            { c: [{ v: 'other@test.com' }, { v: 'Other Agent' }, { v: 'Class B' }] }
+          ]
+        }
+      };
+      return { ok: true, status: 200, text: async () => `google.visualization.Query.setResponse(${JSON.stringify(payload)});` };
+    }
+    const rel = u.split('/rest/v1/')[1] || u;
+    if (method === 'POST' && rel.startsWith('Facebook_Post_Log')) {
+      const body = JSON.parse(opts.body);
+      if (Array.isArray(body)) body.forEach(r => calRows.push(r));
+      return { ok: true, status: 201, text: async () => JSON.stringify(body), headers: new Map() };
+    }
+    if (rel.startsWith('Facebook_Post_Log')) {
+      const m = rel.match(/ilike\.\*([^&*]+)\*/);
+      const needle = m ? decodeURIComponent(m[1]).toLowerCase() : '';
+      const list = needle
+        ? calRows.filter(r => String(r.submission || '').toLowerCase().includes(needle))
+        : calRows.slice();
+      return { ok: true, status: 200, text: async () => JSON.stringify(list), headers: new Map([['content-range', `0-${list.length}/${list.length}`]]) };
+    }
+    if (rel.startsWith('Admin_Accounts')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify([{ email: 'kyle@test.com', name: 'Kyle Admin', role: 'Admin', status: 'active' }]), headers: new Map([['content-range', '0-1/1']]) };
+    }
+    if (rel.startsWith('Agent_Accounts')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify([
+        { email: 'bea@test.com', name: 'Bea Sarong', status: 'active' },
+        { email: 'rayla@test.com', name: 'Rayla Bautista', status: 'active' },
+        { email: 'other@test.com', name: 'Other Agent', status: 'active' }
+      ]), headers: new Map([['content-range', '0-3/3']]) };
+    }
+    return { ok: true, status: 200, text: async () => '[]', headers: new Map([['content-range', '0-0/0']]) };
+  };
+
+  const rpcPath = require.resolve('../api/rpc.js');
+  const prevRpc = require.cache[rpcPath];
+  delete require.cache[rpcPath];
+  try {
+    const rpc = require('../api/rpc.js');
+    const mkToken = (role, email) => {
+      const p = Buffer.from(JSON.stringify({ role, email, exp: Date.now() + 60000 })).toString('base64url');
+      return p + '.' + crypto.createHmac('sha256', process.env.SUPABASE_SERVICE_ROLE_KEY).update(p).digest('base64url');
+    };
+    const adminTok = mkToken('admin', 'kyle@test.com');
+    const beaTok = mkToken('agent', 'bea@test.com');
+    const raylaTok = mkToken('agent', 'rayla@test.com');
+    const otherTok = mkToken('agent', 'other@test.com');
+    const invoke = (method, ...args) => new Promise(resolve => {
+      rpc({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+
+    // Participant options include Admin + canonical All Agents
+    const optsRes = await invoke('getCalendarParticipantOptions', adminTok);
+    assert.equal(optsRes.ok, true);
+    assert.ok(optsRes.participants.some(p => p.email === 'bea@test.com'));
+
+    // Admin creates shared reminder for Bea & Rayla
+    const saveRes = await invoke('saveAgentCalendarNote', adminTok, '2026-12-10', 'Site Visit – Savia Parkway', '', false, '10:00', [
+      { email: 'bea@test.com', name: 'Bea Sarong' },
+      { email: 'rayla@test.com', name: 'Rayla Bautista' }
+    ]);
+    assert.equal(saveRes.ok, true);
+    assert.equal(saveRes.note.isShared, true);
+
+    // Admin sees it
+    const adminNotes = await invoke('getAgentCalendarNotes', adminTok, '2026-12');
+    assert.equal((adminNotes.notes['2026-12-10'] || []).length, 1);
+
+    // Bea & Rayla both see the same shared reminder
+    const beaNotes = await invoke('getAgentCalendarNotes', beaTok, '2026-12');
+    assert.equal((beaNotes.notes['2026-12-10'] || []).length, 1);
+    assert.equal(beaNotes.notes['2026-12-10'][0].creatorName, 'Kyle Admin');
+    assert.equal(beaNotes.notes['2026-12-10'][0].canEdit, false);
+
+    const raylaNotes = await invoke('getAgentCalendarNotes', raylaTok, '2026-12');
+    assert.equal((raylaNotes.notes['2026-12-10'] || []).length, 1);
+
+    // Non-participant agent does NOT see it
+    const otherNotes = await invoke('getAgentCalendarNotes', otherTok, '2026-12');
+    assert.equal((otherNotes.notes['2026-12-10'] || []).length, 0);
   } finally {
     global.fetch = prevFetch;
     for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }

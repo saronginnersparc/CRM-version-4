@@ -1060,8 +1060,12 @@
   });
 
     function loadPage(page) {
-    if (['analytics', 'database-storage', 'tech-reports', 'it-monitor'].indexOf(page) !== -1 && !isItRole()) {
+    if (['database-storage', 'tech-reports', 'it-monitor'].indexOf(page) !== -1 && !isItRole()) {
       showToast('Restricted to IT accounts.', true);
+      return;
+    }
+    if (page === 'analytics' && !isItRole() && !isAdmin()) {
+      showToast('Restricted to Admin and IT accounts.', true);
       return;
     }
     if (['agents', 'admin', 'reports'].indexOf(page) !== -1 && !isAdmin()) {
@@ -1087,6 +1091,11 @@
   }
 
   var IT_REPORT_CACHE_ = null;
+  var IT_ACTIVITY_PAGE_ = 1;
+  function goToItActivityPage_(page) {
+    IT_ACTIVITY_PAGE_ = Math.max(1, Number(page) || 1);
+    loadItMonitorAndRaffle(false, IT_ACTIVITY_PAGE_);
+  }
   function formatItDateTime_(iso) {
     if (!iso) return 'Not synced yet';
     var d = new Date(iso);
@@ -1096,8 +1105,10 @@
   function escIt_(s) {
     return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
-  function loadItMonitorAndRaffle(forceRefresh) {
+  function loadItMonitorAndRaffle(forceRefresh, activityPageOverride) {
     if (!CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    if (forceRefresh === true) IT_ACTIVITY_PAGE_ = 1;
+    else if (typeof activityPageOverride === 'number' && activityPageOverride >= 1) IT_ACTIVITY_PAGE_ = activityPageOverride;
     var periodEl = document.getElementById('it-raffle-period');
     var period = periodEl ? periodEl.value : 'month';
     google.script.run
@@ -1107,10 +1118,17 @@
           return;
         }
         IT_REPORT_CACHE_ = res;
+        if (res.activityPagination && res.activityPagination.page) IT_ACTIVITY_PAGE_ = res.activityPagination.page;
         renderItMonitorAndRaffle_(res);
       })
       .withFailureHandler(onError)
-      .getItSystemAndRaffleReport({ token: CURRENT_USER.calendarToken, period: period, forceRefresh: !!forceRefresh });
+      .getItSystemAndRaffleReport({
+        token: CURRENT_USER.calendarToken,
+        period: period,
+        forceRefresh: !!forceRefresh,
+        activityPage: IT_ACTIVITY_PAGE_,
+        activityPageSize: 10
+      });
   }
   function itBadgeHtml_(label, tone) {
     var tones = {
@@ -1304,6 +1322,9 @@
             return '<tr><td>' + escIt_(formatItDateTime_(f.createdAt)) + '</td><td><strong>' + escIt_(f.agentName) + '</strong></td><td>' + escIt_(f.type) + '</td><td>' + escIt_(f.leadId) + '</td><td>' + escIt_(f.description) + '</td></tr>';
           }).join('')
         : '<tr><td colspan="5" style="text-align:center;color:#64748b;padding:20px;">' + (res.activityUnavailable ? 'Activity sheet unavailable' : 'No agent activity found for this period.') + '</td></tr>';
+    }
+    if (typeof renderServerPagination_ === 'function') {
+      renderServerPagination_('it-activity-pagination', res.activityPagination, goToItActivityPage_);
     }
   }
   function triggerItManualSync() {

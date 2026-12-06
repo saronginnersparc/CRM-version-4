@@ -2009,26 +2009,83 @@ async function getAdminCalendarOverview(token, params = {}) {
   }
 }
 
+async function getCalendarParticipantOptions(token) {
+  try {
+    const s = verifySession(token);
+    if (s.role !== 'admin') return { ok: false, error: 'Restricted to Admin accounts.' };
+    const [rosterRes, admins] = await Promise.all([
+      getCanonicalAgentRoster_(false),
+      getCachedAdminAccounts().catch(() => [])
+    ]);
+    const byEmail = new Map();
+    (admins || []).forEach(a => {
+      const em = String(a.email || '').trim().toLowerCase();
+      const st = String(a.status || 'active').trim().toLowerCase();
+      if (!em || st !== 'active') return;
+      byEmail.set(em, {
+        email: em,
+        name: String(a.name || em).trim(),
+        role: String(a.role || 'Admin').trim(),
+        agentStatus: ''
+      });
+    });
+    (rosterRes.roster || []).forEach(ra => {
+      const em = String(ra.email || '').trim().toLowerCase();
+      if (!em) return;
+      if (!byEmail.has(em)) {
+        byEmail.set(em, {
+          email: em,
+          name: String(ra.name || em).trim(),
+          role: 'Agent',
+          agentStatus: String(ra.agentStatus || '')
+        });
+      }
+    });
+    const list = Array.from(byEmail.values()).sort((a, b) => a.name.localeCompare(b.name));
+    return { ok: true, participants: list };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+function calNoteMatchesUser_(n, emailLower) {
+  if (!n || !emailLower) return false;
+  if (String(n.email || '').trim().toLowerCase() === emailLower) return true;
+  if (String(n.creatorEmail || '').trim().toLowerCase() === emailLower) return true;
+  return Array.isArray(n.participantEmails) && n.participantEmails.some(p => String(p || '').trim().toLowerCase() === emailLower);
+}
+
 async function getAgentCalendarNotes(token, month) {
   try {
     const session = verifySession(token);
     const email = String(session.email || '').trim().toLowerCase();
+    const isAdminSess = String(session.role || '').trim().toLowerCase() === 'admin';
     const m = String(month || '').trim();
     if (!/^\d{4}-\d{2}$/.test(m)) throw new Error('Invalid month format (expected YYYY-MM).');
-    const all = await loadAllCalendarNotes_();
+    const all = await loadAllCalendarNotes_({ month: m, agentEmail: email });
     const notes = {};
     all.forEach(n => {
-      if (String(n.email || '').trim().toLowerCase() !== email) return;
+      if (!calNoteMatchesUser_(n, email)) return;
       const date = String(n.date || '').trim();
       if (date.slice(0, 7) !== m) return;
       if (!notes[date]) notes[date] = [];
+      const creatorEmail = String(n.creatorEmail || n.email || '').trim().toLowerCase();
+      const participantEmails = Array.isArray(n.participantEmails) ? n.participantEmails : [];
+      const participantNames = Array.isArray(n.participantNames) ? n.participantNames : [];
       notes[date].push({
         id: String(n.id),
         text: String(n.text || ''),
         time: String(n.time || ''),
         createdAt: Number(n.createdAt) || 0,
         updatedAt: Number(n.updatedAt) || 0,
-        doneAt: Number(n.doneAt) || 0
+        doneAt: Number(n.doneAt) || 0,
+        creatorEmail,
+        creatorName: String(n.creatorName || ''),
+        creatorRole: String(n.creatorRole || ''),
+        participantEmails,
+        participantNames,
+        isShared: participantEmails.length > 0,
+        canEdit: creatorEmail === email || isAdminSess
       });
     });
     Object.keys(notes).forEach(d => {
@@ -2051,15 +2108,16 @@ async function getAgentCalendarActivities(token, month) {
   }
 }
 
-async function saveAgentCalendarNote(token, date, note, noteId, remove, time) {
+async function saveAgentCalendarNote(token, date, note, noteId, remove, time, participantsOpt) {
   try {
     const session = verifySession(token);
     const email = String(session.email || '').trim().toLowerCase();
+    const isAdminSess = String(session.role || '').trim().toLowerCase() === 'admin';
     const d = String(date || '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) throw new Error('Invalid date format.');
-    const all = await loadAllCalendarNotes_();
+    const all = await loadAllCalendarNotes_({ month: d.slice(0, 7), agentEmail: isAdminSess ? '' : email });
     const existing = noteId
-      ? all.find(n => String(n.id) === String(noteId) && String(n.email || '').trim().toLowerCase() === email)
+      ? all.find(n => String(n.id) === String(noteId) && (String(n.email || '').trim().toLowerCase() === email || isAdminSess))
       : null;
 
     if (remove) {
@@ -2077,11 +2135,44 @@ async function saveAgentCalendarNote(token, date, note, noteId, remove, time) {
     if (!text) throw new Error('Note text is required.');
     const now = Date.now();
     const id = existing ? String(existing.id) : ('CAL-' + now + '-' + Math.floor(Math.random() * 1000));
+
+    let creatorName = existing ? String(existing.creatorName || '') : '';
+    if (!creatorName) {
+      const [admins, agents] = await Promise.all([
+        getCachedAdminAccounts().catch(() => []),
+        getCachedAgentsAccounts().catch(() => [])
+      ]);
+      const match = [...(admins || []), ...(agents || [])].find(a => String(a.email || '').trim().toLowerCase() === email);
+      creatorName = (match && match.name) ? String(match.name).trim() : email;
+    }
+
+    let participantEmails = existing && Array.isArray(existing.participantEmails) ? existing.participantEmails.slice() : [];
+    let participantNames = existing && Array.isArray(existing.participantNames) ? existing.participantNames.slice() : [];
+    if (isAdminSess && Array.isArray(participantsOpt)) {
+      const seen = new Set();
+      participantEmails = [];
+      participantNames = [];
+      participantsOpt.forEach(p => {
+        const em = String(typeof p === 'string' ? p : (p && p.email) || '').trim().toLowerCase();
+        const nm = String(typeof p === 'string' ? em : ((p && p.name) || em)).trim();
+        if (!em || seen.has(em)) return;
+        seen.add(em);
+        participantEmails.push(em);
+        participantNames.push({ email: em, name: nm });
+      });
+    }
+
     const payload = {
       __type: 'agent-calendar-note',
       archivedAt: '__calendar__',
       id,
-      email,
+      email: existing ? String(existing.email || email).trim().toLowerCase() : email,
+      creatorEmail: existing ? String(existing.creatorEmail || existing.email || email).trim().toLowerCase() : email,
+      creatorName,
+      creatorRole: existing ? String(existing.creatorRole || (isAdminSess ? 'Admin' : 'Agent')) : (isAdminSess ? 'Admin' : 'Agent'),
+      participantEmails,
+      participantNames,
+      isShared: participantEmails.length > 0,
       date: d,
       text,
       time: String(time || '').trim(),
@@ -2102,6 +2193,7 @@ async function saveAgentCalendarNote(token, date, note, noteId, remove, time) {
       });
     }
     invalidateMemo('calNotes:');
+    invalidateMemo('calOverview:');
     return {
       ok: true,
       note: {
@@ -2110,7 +2202,14 @@ async function saveAgentCalendarNote(token, date, note, noteId, remove, time) {
         time: payload.time,
         createdAt: payload.createdAt,
         updatedAt: payload.updatedAt,
-        doneAt: payload.doneAt
+        doneAt: payload.doneAt,
+        creatorEmail: payload.creatorEmail,
+        creatorName: payload.creatorName,
+        creatorRole: payload.creatorRole,
+        participantEmails: payload.participantEmails,
+        participantNames: payload.participantNames,
+        isShared: payload.isShared,
+        canEdit: true
       }
     };
   } catch (e) {
@@ -2122,8 +2221,9 @@ async function markAgentCalendarNoteDone(token, noteId) {
   try {
     const session = verifySession(token);
     const email = String(session.email || '').trim().toLowerCase();
-    const all = await loadAllCalendarNotes_();
-    const existing = all.find(n => String(n.id) === String(noteId) && String(n.email || '').trim().toLowerCase() === email);
+    const isAdminSess = String(session.role || '').trim().toLowerCase() === 'admin';
+    const all = await loadAllCalendarNotes_({ agentEmail: isAdminSess ? '' : email });
+    const existing = all.find(n => String(n.id) === String(noteId) && (calNoteMatchesUser_(n, email) || isAdminSess));
     if (!existing || !existing._sheet_row) throw new Error('Calendar note not found.');
     const doneAt = existing.doneAt ? 0 : Date.now();
     const payload = Object.assign({}, existing, { doneAt, updatedAt: Date.now() });
@@ -2133,6 +2233,7 @@ async function markAgentCalendarNoteDone(token, noteId) {
       body: { submission: JSON.stringify(payload), db_updated_at: new Date().toISOString() }
     });
     invalidateMemo('calNotes:');
+    invalidateMemo('calOverview:');
     return { ok: true, doneAt };
   } catch (e) {
     return { ok: false, error: String((e && e.message) || e) };
@@ -2143,10 +2244,10 @@ async function getAgentCalendarMonthSummary(token) {
   try {
     const session = verifySession(token);
     const email = String(session.email || '').trim().toLowerCase();
-    const all = await loadAllCalendarNotes_();
+    const all = await loadAllCalendarNotes_({ agentEmail: email });
     const months = {};
     all.forEach(n => {
-      if (String(n.email || '').trim().toLowerCase() !== email) return;
+      if (!calNoteMatchesUser_(n, email)) return;
       const m = String(n.date || '').slice(0, 7);
       if (/^\d{4}-\d{2}$/.test(m)) {
         if (!months[m]) months[m] = { notes: 0, activities: 0, items: [] };
@@ -2156,7 +2257,8 @@ async function getAgentCalendarMonthSummary(token) {
           date: String(n.date || ''),
           time: String(n.time || ''),
           text: String(n.text || ''),
-          doneAt: Number(n.doneAt) || 0
+          doneAt: Number(n.doneAt) || 0,
+          isShared: Array.isArray(n.participantEmails) && n.participantEmails.length > 0
         });
       }
     });
@@ -6597,6 +6699,12 @@ async function getItSystemAndRaffleReport(paramsOrToken, periodOpt, forceRefresh
       .sort((a, b) => b.tickets - a.tickets || a.name.localeCompare(b.name))
       .map((a, idx) => Object.assign({ rank: idx + 1 }, a));
 
+    const activityPageSize = Math.max(1, Math.min(50, Number(isObj ? paramsOrToken.activityPageSize : 10) || 10));
+    const activityTotal = activityFeed.length;
+    const activityTotalPages = Math.max(1, Math.ceil(activityTotal / activityPageSize));
+    const activityPage = Math.min(Math.max(1, Number(isObj ? paramsOrToken.activityPage : 1) || 1), activityTotalPages);
+    const pagedActivityFeed = activityFeed.slice((activityPage - 1) * activityPageSize, activityPage * activityPageSize);
+
     return {
       ok: true,
       source: 'Mirror run state and activity spreadsheet',
@@ -6610,7 +6718,13 @@ async function getItSystemAndRaffleReport(paramsOrToken, periodOpt, forceRefresh
       top15: allAgentsRaffle.slice(0, 15),
       allAgentsRaffle,
       totalRaffleTickets: allAgentsRaffle.reduce((sum, a) => sum + a.tickets, 0),
-      activityFeed
+      activityFeed: pagedActivityFeed,
+      activityPagination: {
+        page: activityPage,
+        pageSize: activityPageSize,
+        total: activityTotal,
+        totalPages: activityTotalPages
+      }
     };
   } catch (e) {
     return { ok: false, error: e.message };
@@ -7064,6 +7178,7 @@ const HANDLERS = {
   getAgentCalendarNotes,
   getAgentCalendarActivities,
   getAdminCalendarOverview,
+  getCalendarParticipantOptions,
   saveAgentCalendarNote,
   markAgentCalendarNoteDone,
   getAgentCalendarMonthSummary,
