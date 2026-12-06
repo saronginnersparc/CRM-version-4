@@ -4087,19 +4087,24 @@ function crmDropFollowUp_(leadId) {
   crmNotificationsChanged_();
 }
 
-// Returning to the tab: recount, refetching only if the data is stale.
+// Returning to the tab: recount, refetching only if on Leads and the data is stale.
 document.addEventListener('visibilitychange', function () {
   if (document.hidden || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
   crmRefreshCalendarReminders_(true);
+  var leadsPage = document.getElementById('page-leads');
+  if (!leadsPage || !leadsPage.classList.contains('active')) {
+    crmNotificationsChanged_();
+    return;
+  }
   if (LEADS_LOADED_AT && Date.now() - LEADS_LOADED_AT < 120000) { crmNotificationsChanged_(); return; }
   if (typeof LEADS_REFRESHING !== 'undefined' && LEADS_REFRESHING) return;
-  var session = SESSION_ID;
-  fetchLeadsData_(false, function (r) {
-    if (session !== SESSION_ID || !CURRENT_USER) return;
-    applyLeadsPageData_(r);
-    if (document.getElementById('page-leads').classList.contains('active')) { populateLeadFilterOptions(); renderLeads(true); }
-    crmNotificationsChanged_();
-  }, function () {});
+  if (typeof shouldUseAgentRemoteLeads_ === 'function' && shouldUseAgentRemoteLeads_() && typeof loadAgentLeadsPage_ === 'function') {
+    loadAgentLeadsPage_(null, true);
+    return;
+  }
+  if (typeof refreshLeadsTab === 'function') {
+    refreshLeadsTab();
+  }
 });
 
 function crmRenderNotifications_(items) {

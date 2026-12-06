@@ -2814,8 +2814,12 @@ async function getEligibleLeadsForAftersales(userEmail) {
     if (!agentName) return { ok: true, data: [] };
   }
 
+  const closedStageOr = 'or=(stage.ilike.closed%20sale,stage.ilike.closed%20sales,stage.ilike.closed%20won,stage.ilike.closed,stage.ilike.converted,stage.ilike.sold)';
+  const agentFilter = isAdmin ? '' : `&agent=ilike.${encodeURIComponent(agentName)}`;
+  const leadsQuery = `select=id,name,location,stage,agent,db_created_at&${closedStageOr}${agentFilter}&order=db_created_at.desc`;
+
   const [leads, cases] = await Promise.all([
-    sbSelectAll('GMerged_Leads', 'select=*&order=db_created_at.desc'),
+    sbSelectAll('GMerged_Leads', leadsQuery),
     sbSelectAll('Aftersales_Tracker', 'select=leadId')
   ]);
   const existingLeadIds = new Set(cases.map(c => String(c.leadId || '').trim().toUpperCase()).filter(Boolean));
