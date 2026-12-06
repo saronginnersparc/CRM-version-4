@@ -2048,6 +2048,12 @@ async function getCalendarParticipantOptions(token) {
   }
 }
 
+function calNormalizeItemType_(rawType, rawTime) {
+  const t = String(rawType || '').trim().toLowerCase();
+  if (t === 'note' || t === 'reminder' || t === 'task') return t;
+  return String(rawTime || '').trim() ? 'reminder' : 'note';
+}
+
 function calNoteMatchesUser_(n, emailLower) {
   if (!n || !emailLower) return false;
   if (String(n.email || '').trim().toLowerCase() === emailLower) return true;
@@ -2074,6 +2080,7 @@ async function getAgentCalendarNotes(token, month) {
       const participantNames = Array.isArray(n.participantNames) ? n.participantNames : [];
       notes[date].push({
         id: String(n.id),
+        itemType: calNormalizeItemType_(n.itemType, n.time),
         title: String(n.title || ''),
         text: String(n.text || ''),
         time: String(n.time || ''),
@@ -2109,7 +2116,7 @@ async function getAgentCalendarActivities(token, month) {
   }
 }
 
-async function saveAgentCalendarNote(token, date, note, noteId, remove, time, participantsOpt, titleOpt) {
+async function saveAgentCalendarNote(token, date, note, noteId, remove, time, participantsOpt, titleOpt, itemTypeOpt) {
   try {
     const session = verifySession(token);
     const email = String(session.email || '').trim().toLowerCase();
@@ -2164,10 +2171,16 @@ async function saveAgentCalendarNote(token, date, note, noteId, remove, time, pa
       });
     }
 
+    const itemType = calNormalizeItemType_(
+      itemTypeOpt !== undefined && itemTypeOpt !== null && itemTypeOpt !== '' ? itemTypeOpt : (existing && existing.itemType),
+      time
+    );
+
     const payload = {
       __type: 'agent-calendar-note',
       archivedAt: '__calendar__',
       id,
+      itemType,
       email: existing ? String(existing.email || email).trim().toLowerCase() : email,
       creatorEmail: existing ? String(existing.creatorEmail || existing.email || email).trim().toLowerCase() : email,
       creatorName,
@@ -2201,6 +2214,7 @@ async function saveAgentCalendarNote(token, date, note, noteId, remove, time, pa
       ok: true,
       note: {
         id: payload.id,
+        itemType: payload.itemType,
         title: payload.title,
         text: payload.text,
         time: payload.time,

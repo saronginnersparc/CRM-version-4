@@ -713,6 +713,76 @@
   .calendar-time-field{flex-wrap:wrap}
 }
 
+  .calendar-type-picker {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+  .calendar-type-btn {
+    flex: 1;
+    min-width: 90px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    color: #334155;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+  .calendar-type-btn.is-active[data-type="note"] { background: #e8f3ff; color: #286aa9; border-color: #93c5fd; }
+  .calendar-type-btn.is-active[data-type="reminder"] { background: #fff1e5; color: #ad6428; border-color: #fdba74; }
+  .calendar-type-btn.is-active[data-type="task"] { background: #e7f7ef; color: #29805d; border-color: #6ee7b7; }
+  .calendar-meta-badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 5px;
+  }
+  .calendar-cat-badge,
+  .calendar-assign-badge,
+  .calendar-overdue-badge,
+  .calendar-done-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1.3;
+  }
+  .calendar-cat-badge.cat-note { background: #dbeafe; color: #1d4ed8; }
+  .calendar-cat-badge.cat-reminder { background: #ffedd5; color: #c2410c; }
+  .calendar-cat-badge.cat-task { background: #dcfce7; color: #15803d; }
+  .calendar-assign-badge { background: #eeebff; color: #6653b0; border: 1px solid #ded7fa; }
+  .calendar-overdue-badge { background: #fee2e2; color: #b91c1c; border: 1px solid #fecaca; }
+  .calendar-done-badge { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
+  #page-calendar .calendar-note-item.is-overdue {
+    border-color: #fca5a5 !important;
+    box-shadow: inset 3px 0 0 #dc2626;
+  }
+  .calendar-event-chip.is-overdue {
+    box-shadow: inset 3px 0 0 #dc2626;
+  }
+  #page-calendar .calendar-note-item.is-done,
+  .calendar-event-chip.is-done {
+    opacity: 0.62;
+  }
+  #page-calendar .calendar-note-item.is-done .calendar-item-title,
+  .calendar-event-chip.is-done .calendar-chip-title {
+    text-decoration: line-through;
+  }
+  #page-calendar .calendar-legend-item.is-overdue-legend {
+    background: #fef2f2;
+    color: #b91c1c;
+    border: 1px solid #fecaca;
+  }
+  #page-calendar .calendar-note-dot.legend-overdue { background: #dc2626; }
 </style>
 <div class="page" id="page-calendar">
   <div id="calendar-toast" class="calendar-toast" role="status" aria-live="polite" hidden></div>
@@ -756,7 +826,7 @@
         <span>Thu</span><span>Fri</span><span>Sat</span>
       </div>
       <div class="calendar-grid" id="calendar-grid"></div>
-      <div class="calendar-footer"><div class="calendar-legend" aria-label="Calendar entry colors"><span class="calendar-legend-item tone-1"><span class="calendar-note-dot legend-activity"></span> Lead activity</span><span class="calendar-legend-item tone-2"><span class="calendar-note-dot legend-note"></span> Note</span><span class="calendar-legend-item tone-3"><span class="calendar-note-dot legend-timed"></span> Note with time</span></div><span><strong id="calendar-note-count">0</strong> entries this month</span></div>
+      <div class="calendar-footer"><div class="calendar-legend" aria-label="Calendar entry colors"><span class="calendar-legend-item tone-1"><span class="calendar-note-dot legend-activity"></span> Note</span><span class="calendar-legend-item tone-3"><span class="calendar-note-dot legend-timed"></span> Reminder</span><span class="calendar-legend-item tone-2"><span class="calendar-note-dot legend-note"></span> Task</span><span class="calendar-legend-item is-overdue-legend"><span class="calendar-note-dot legend-overdue"></span> Overdue</span></div><span><strong id="calendar-note-count">0</strong> entries this month</span></div>
     </section>
     <aside class="calendar-tl" id="calendar-tl" inert aria-label="Months with notes">
       <div class="calendar-tl-inner">
@@ -775,6 +845,12 @@
       <div class="calendar-note-list" id="calendar-note-list"></div>
       <div class="calendar-compose" id="calendar-compose" hidden>
       <label class="calendar-note-label" id="calendar-compose-label" for="calendar-note-title">New note</label>
+      <div class="calendar-type-picker" id="calendar-type-picker" role="group" aria-label="Entry type">
+        <button type="button" class="calendar-type-btn is-active" data-type="note" onclick="calendarSetItemType_('note')">📝 Note</button>
+        <button type="button" class="calendar-type-btn" data-type="reminder" onclick="calendarSetItemType_('reminder')">🔔 Reminder</button>
+        <button type="button" class="calendar-type-btn" data-type="task" onclick="calendarSetItemType_('task')">☑ Task</button>
+      </div>
+      <input type="hidden" id="calendar-note-type" value="note">
       <input type="text" id="calendar-note-title" maxlength="160" placeholder="Title (optional, e.g. Site Visit – Savia Parkway)" disabled style="width:100%;padding:9px 11px;border:1px solid #d5d7e8;border-radius:8px;font:inherit;font-size:13px;margin-bottom:8px;box-sizing:border-box;">
       <textarea class="calendar-note-input" id="calendar-note" maxlength="5000" placeholder="Write a follow-up, appointment, or reminder…" disabled></textarea>
       <div class="calendar-time-field"><span>Reminder <small>(optional)</small></span><div class="calendar-reminder-inputs"><input type="date" id="calendar-note-date" aria-label="Reminder date" disabled><input type="time" id="calendar-note-time" aria-label="Reminder time" disabled></div></div>
@@ -825,8 +901,35 @@ function invalidateCalendarActivities() {
 function calendarKey(date) {
   return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
 }
+function calendarItemType_(note) {
+  if (!note) return 'note';
+  if (note.activity) return 'note';
+  var t = String(note.itemType || '').trim().toLowerCase();
+  if (t === 'note' || t === 'reminder' || t === 'task') return t;
+  return String(note.time || '').trim() ? 'reminder' : 'note';
+}
+function calendarItemMeta_(type) {
+  if (type === 'reminder') return { type: 'reminder', label: 'Reminder', icon: '🔔', tone: 'tone-3' };
+  if (type === 'task') return { type: 'task', label: 'Task', icon: '☑', tone: 'tone-2' };
+  return { type: 'note', label: 'Note', icon: '📝', tone: 'tone-1' };
+}
+function calendarIsOverdue_(note, dateKey) {
+  if (!note || note.activity || note.doneAt) return false;
+  var todayKey = calendarKey(new Date());
+  if (!dateKey || dateKey >= todayKey) return false;
+  var t = calendarItemType_(note);
+  return t === 'task' || t === 'reminder' || !!String(note.time || '').trim();
+}
+function calendarSetItemType_(type) {
+  var t = (type === 'reminder' || type === 'task') ? type : 'note';
+  var hidden = document.getElementById('calendar-note-type');
+  if (hidden) hidden.value = t;
+  document.querySelectorAll('#calendar-type-picker .calendar-type-btn').forEach(function (btn) {
+    btn.classList.toggle('is-active', btn.getAttribute('data-type') === t);
+  });
+}
 function calendarEntryTone(note) {
-  return note && note.activity ? 'tone-1' : note && String(note.time || '').trim() ? 'tone-3' : 'tone-2';
+  return calendarItemMeta_(calendarItemType_(note)).tone;
 }
 function calendarShowCompose(show) {
   document.getElementById('calendar-compose').hidden = !show;
@@ -1201,9 +1304,11 @@ function renderCalendar() {
     if (dayNotes.length) {
       dayNotes.slice(0,3).forEach(function(note) {
         var preview = document.createElement('span');
-        preview.className = 'calendar-event-chip ' + calendarEntryTone(note);
-        var title=document.createElement('span'); title.className='calendar-chip-title'; title.textContent=note.activity ? note.type + ' · ' + note.leadName : note.text.replace(/\s+/g,' '); preview.appendChild(title);
-        preview.title = (note.activity ? note.leadName + ' · ' + note.type + '\n' : '') + note.text;
+        var itemMeta = calendarItemMeta_(calendarItemType_(note));
+        var overdue = calendarIsOverdue_(note, key);
+        preview.className = 'calendar-event-chip ' + itemMeta.tone + (overdue ? ' is-overdue' : '') + (note.doneAt ? ' is-done' : '');
+        var title=document.createElement('span'); title.className='calendar-chip-title'; title.textContent = itemMeta.icon + ' ' + (note.activity ? note.type + ' · ' + note.leadName : (note.title || note.text.replace(/\s+/g,' '))); preview.appendChild(title);
+        preview.title = (note.activity ? note.leadName + ' · ' + note.type + '\n' : (itemMeta.label + (note.title ? ' · ' + note.title : '') + '\n')) + note.text;
         if(note.time) { var timeLabel=document.createElement('span'); timeLabel.className='calendar-chip-time'; timeLabel.textContent=calendarDisplayTime(note.time); preview.appendChild(timeLabel); }
         button.appendChild(preview);
       });
@@ -1334,11 +1439,51 @@ function calendarRenderNotes() {
 
   notes.forEach(function(note) {
     var card = document.createElement('div');
-    card.className = 'calendar-note-item ' + calendarEntryTone(note) +
+    var itemType = calendarItemType_(note);
+    var itemMeta = calendarItemMeta_(itemType);
+    var overdue = calendarIsOverdue_(note, CALENDAR.selected);
+    card.className = 'calendar-note-item ' + itemMeta.tone +
+      (overdue ? ' is-overdue' : '') +
+      (note.doneAt ? ' is-done' : '') +
       (note.id === CALENDAR.editing ? ' editing' : '');
     var text = document.createElement('p');
     text.className = 'calendar-note-text';
     text.textContent = note.text;
+
+    if (!note.activity) {
+      var badges = document.createElement('div');
+      badges.className = 'calendar-meta-badges';
+      var catBadge = document.createElement('span');
+      catBadge.className = 'calendar-cat-badge cat-' + itemType;
+      catBadge.textContent = itemMeta.icon + ' ' + itemMeta.label;
+      badges.appendChild(catBadge);
+
+      if (overdue) {
+        var odBadge = document.createElement('span');
+        odBadge.className = 'calendar-overdue-badge';
+        odBadge.textContent = 'Overdue';
+        badges.appendChild(odBadge);
+      }
+      if (note.doneAt) {
+        var dnBadge = document.createElement('span');
+        dnBadge.className = 'calendar-done-badge';
+        dnBadge.textContent = 'Completed';
+        badges.appendChild(dnBadge);
+      }
+      if (note.isShared) {
+        var pNames = (note.participantNames || []).map(function (p) { return p && p.name ? p.name : (p && p.email) || ''; }).filter(Boolean);
+        var assignBadge = document.createElement('span');
+        assignBadge.className = 'calendar-assign-badge';
+        if (isCalendarAdmin_()) {
+          assignBadge.textContent = 'Shared with ' + (pNames.join(', ') || 'Team');
+        } else {
+          var creatorLabel = note.creatorName || note.creatorEmail || 'Admin';
+          assignBadge.textContent = (itemType === 'note' ? 'Shared by ' : 'Assigned by ') + creatorLabel + (pNames.length > 1 ? ' · With ' + pNames.join(', ') : '');
+        }
+        badges.appendChild(assignBadge);
+      }
+      text.insertBefore(badges, text.firstChild);
+    }
 
     if (note.activity) {
       var heading = document.createElement('strong');
@@ -1372,22 +1517,12 @@ function calendarRenderNotes() {
 
     if (!note.activity && note.title) {
       var titleEl = document.createElement('strong');
+      titleEl.className = 'calendar-item-title';
       titleEl.style.display = 'block';
       titleEl.textContent = note.title;
-      text.insertBefore(titleEl, text.firstChild);
-    }
-
-    if (!note.activity && note.isShared) {
-      var sharedMeta = document.createElement('span');
-      sharedMeta.className = 'calendar-list-time';
-      var pNames = (note.participantNames || []).map(function (p) { return p && p.name ? p.name : (p && p.email) || ''; }).filter(Boolean);
-      if (isCalendarAdmin_()) {
-        sharedMeta.textContent = 'Shared with: ' + (pNames.join(', ') || 'Team');
-      } else {
-        var creatorLabel = note.creatorName || note.creatorEmail || 'Admin';
-        sharedMeta.textContent = 'Assigned by: ' + creatorLabel + (pNames.length > 1 ? ' · With: ' + pNames.join(', ') : '');
-      }
-      text.insertBefore(sharedMeta, text.firstChild);
+      var badgesEl = text.querySelector('.calendar-meta-badges');
+      if (badgesEl && badgesEl.nextSibling) text.insertBefore(titleEl, badgesEl.nextSibling);
+      else text.appendChild(titleEl);
     }
 
     card.appendChild(text);
@@ -1411,6 +1546,7 @@ function calendarRenderNotes() {
           renderCalendarParticipants_();
           document.getElementById('calendar-note-time').value = note.time || '';
           document.getElementById('calendar-note-date').value = CALENDAR.selected;
+          calendarSetItemType_(calendarItemType_(note));
           var titleInput = document.getElementById('calendar-note-title');
           if (titleInput) titleInput.value = note.title || '';
           document.getElementById('calendar-note').value = note.text;
@@ -1427,7 +1563,7 @@ function calendarRenderNotes() {
         actions.appendChild(edit);
       }
 
-      if (note.time) {
+      if (note.time || itemType === 'task') {
         if (note.doneAt) {
           var done = document.createElement('span');
           done.className = 'calendar-note-done-status';
@@ -1462,7 +1598,7 @@ function calendarCancelEdit() {
   calendarShowNote();
   document.getElementById('calendar-new').focus();
 }
-function calendarNewNote() {
+function calendarNewNote(defaultType) {
   try {
     if (CALENDAR.busy) { calendarToast('Calendar is still loading. Please wait a moment.', true); return; }
     if (!CALENDAR.ready) { calendarToast('Calendar is not ready yet. Please try again.', true); return; }
@@ -1471,6 +1607,7 @@ function calendarNewNote() {
     loadCalendarParticipantOptions_();
     renderCalendarParticipants_();
     calendarShowNote();
+    calendarSetItemType_(defaultType || (isCalendarAdmin_() ? 'task' : 'note'));
     var titleInput = document.getElementById('calendar-note-title');
     if (titleInput) titleInput.value = '';
     calendarShowCompose(true);
@@ -1562,7 +1699,7 @@ function saveCalendarNote(remove) {
     calendarSummaryStale();
     calendarToast(remove ? 'Note Deleted' : (noteId ? 'Note Updated' : 'Note Added'));
   }).withFailureHandler(function(err) { failed(err.message || 'Unable to save note.'); })
-    .saveAgentCalendarNote(CURRENT_USER.calendarToken, date, note, noteId, !!remove, remove ? '' : timeValue, isCalendarAdmin_() ? CAL_SELECTED_PARTICIPANTS_ : undefined, remove ? '' : titleValue);
+    .saveAgentCalendarNote(CURRENT_USER.calendarToken, date, note, noteId, !!remove, remove ? '' : timeValue, isCalendarAdmin_() ? CAL_SELECTED_PARTICIPANTS_ : undefined, remove ? '' : titleValue, remove ? '' : String((document.getElementById('calendar-note-type') || {}).value || 'note'));
 }
 // Horizontal touch swipes navigate months; vertical gestures keep scrolling.
 var calendarSwipeStart = null;

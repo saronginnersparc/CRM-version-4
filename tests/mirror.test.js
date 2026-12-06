@@ -1550,6 +1550,10 @@ test('Unified Calendar UI, calendarEscape defined, no Admin Overview/KPIs, and G
   assert.match(calHtml, /id="calendar-note-title"/);
   assert.match(calHtml, /\+ Add Task \/ Reminder/);
   assert.match(calHtml, /id="calendar-assign-wrap"/);
+  assert.match(calHtml, /id="calendar-type-picker"/);
+  assert.match(calHtml, /calendar-assign-badge/);
+  assert.match(calHtml, /is-overdue/);
+  assert.match(calHtml, /is-done/);
 
   // Verify every <script> block in AgentCalendar.html parses cleanly without syntax errors
   const scriptMatch = calHtml.match(/<script>([\s\S]*)<\/script>/);
@@ -1715,14 +1719,31 @@ test('Live Agent Activity 10-row pagination, GA4 Admin+IT frontend auth, and Cal
     assert.equal(optsRes.ok, true);
     assert.ok(optsRes.participants.some(p => p.email === 'bea@test.com'));
 
-    // Admin creates shared reminder with title for Bea & Rayla
+    // Admin creates shared task with explicit itemType='task' and title for Bea & Rayla
     const saveRes = await invoke('saveAgentCalendarNote', adminTok, '2026-12-10', 'Meet client at Savia Parkway', '', false, '10:00', [
       { email: 'bea@test.com', name: 'Bea Sarong' },
       { email: 'rayla@test.com', name: 'Rayla Bautista' }
-    ], 'Site Visit');
+    ], 'Site Visit', 'task');
     assert.equal(saveRes.ok, true);
     assert.equal(saveRes.note.isShared, true);
     assert.equal(saveRes.note.title, 'Site Visit');
+    assert.equal(saveRes.note.itemType, 'task');
+
+    // Legacy note without itemType defaults safely to 'note'
+    calRows.push({
+      _sheet_row: 999,
+      submission: JSON.stringify({
+        __type: 'agent-calendar-note',
+        id: 'CAL-LEGACY-1',
+        email: 'bea@test.com',
+        date: '2026-12-11',
+        text: 'Legacy untyped note',
+        time: '',
+        createdAt: 1000,
+        updatedAt: 1000,
+        doneAt: 0
+      })
+    });
 
     // Admin sees it
     const adminNotes = await invoke('getAgentCalendarNotes', adminTok, '2026-12');
@@ -1733,6 +1754,8 @@ test('Live Agent Activity 10-row pagination, GA4 Admin+IT frontend auth, and Cal
     assert.equal((beaNotes.notes['2026-12-10'] || []).length, 1);
     assert.equal(beaNotes.notes['2026-12-10'][0].creatorName, 'Kyle Admin');
     assert.equal(beaNotes.notes['2026-12-10'][0].canEdit, false);
+    assert.equal(beaNotes.notes['2026-12-10'][0].itemType, 'task');
+    assert.equal(beaNotes.notes['2026-12-11'][0].itemType, 'note');
 
     const raylaNotes = await invoke('getAgentCalendarNotes', raylaTok, '2026-12');
     assert.equal((raylaNotes.notes['2026-12-10'] || []).length, 1);
