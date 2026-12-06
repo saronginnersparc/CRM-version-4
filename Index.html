@@ -814,7 +814,26 @@
         <path d="M8 21h8M12 17v4"/>
       </svg>
     </span>
-    System Monitor
+    Database Monitor
+  </div>
+
+  <div
+    class="nav-item"
+    id="nav-it-lp-monitor"
+    data-page="it-lp-monitor"
+    role="button"
+    tabindex="0"
+    style="display:none;"
+  >
+    <span class="ic">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+        <polyline points="14 2 14 8 20 8"/>
+        <line x1="8" y1="13" x2="16" y2="13"/>
+        <line x1="8" y1="17" x2="13" y2="17"/>
+      </svg>
+    </span>
+    Landing Page Monitor
   </div>
 
   <div
@@ -1234,12 +1253,12 @@
 
       <?!= include('DatabaseStoragePage'); ?>
 
-      <!-- ---------------- IT SYSTEM MONITOR ---------------- -->
+      <!-- ---------------- IT DATABASE MONITOR ---------------- -->
       <div class="page" id="page-it-monitor">
         <div class="page-head">
           <div>
-            <h1>IT System Monitor</h1>
-            <p class="subtitle">Production Supabase &rarr; Google Sheets mirror &amp; Messenger capture</p>
+            <h1>IT Database Monitor</h1>
+            <p class="subtitle">Production Supabase &rarr; Google Sheets backup/archive mirror</p>
           </div>
           <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -1326,26 +1345,65 @@
           </div>
         </div>
 
-        <div class="card" id="it-lp-sync-card" style="margin-bottom:16px;">
-          <div class="card-head" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
-            <div>
-              <h3 style="margin:0;">Landing Page Sync</h3>
-              <div style="font-size:12.5px;color:#64748b;margin-top:2px;">Read-only source Sheet fetch &rarr; Supabase staging &rarr; GMerged_Leads (Controlled: <code>cynthia-leads</code>)</div>
-            </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-              <button type="button" class="btn btn-outline btn-sm" id="it-lp-refresh-btn" onclick="refreshItLandingPageSyncStatus()">Refresh Status</button>
-              <button type="button" class="btn btn-primary btn-sm" id="it-lp-run-btn" onclick="triggerItLandingPageSync()">Run Landing Page Sync</button>
-            </div>
-          </div>
-          <div id="it-lp-status-line" style="font-size:13px;font-weight:600;color:#334155;margin-bottom:8px;">Status: Idle &middot; Last run: &mdash; &middot; Source: Cynthia / MPF Landing Page</div>
-          <div id="it-lp-metrics" class="it-sync-live-counts" style="margin-bottom:4px;">Rows discovered: 0 | Staged: 0 | Promoted: 0 | Enriched: 0 | Skipped: 0 | Errors: 0</div>
-          <div id="it-lp-result" hidden style="margin-top:8px;padding:10px 12px;border-radius:8px;font-size:12.5px;line-height:1.5;"></div>
-        </div>
-
         <details id="it-tech-details" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px;font-size:12.5px;color:#475569;">
           <summary style="cursor:pointer;font-weight:600;color:#334155;">Technical details</summary>
           <div id="it-tech-details-body" style="margin-top:10px;white-space:pre-wrap;font-family:monospace;font-size:11.5px;line-height:1.5;">No technical details loaded yet.</div>
         </details>
+      </div>
+
+      <!-- ---------------- IT LANDING PAGE MONITOR (IT ONLY) ---------------- -->
+      <div class="page" id="page-it-lp-monitor">
+        <div class="page-head">
+          <div>
+            <h1>Landing Page Monitor</h1>
+            <p class="subtitle"><span style="display:inline-block;padding:2px 8px;border-radius:999px;background:#dcfce7;color:#166534;font-weight:700;font-size:11.5px;margin-right:6px;">Source Sheets: READ ONLY</span> Read-only ingestion into Supabase <code>Landing_Page_Leads</code> &amp; <code>GMerged_Leads</code></p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="btn btn-outline" id="it-lp-refresh-btn" onclick="refreshItLandingPageSyncStatus()">&#8635; Refresh Status</button>
+            <button type="button" class="btn btn-primary" id="it-lp-run-btn" onclick="triggerItLandingPageSync()">Run Landing Page Sync</button>
+          </div>
+        </div>
+
+        <div id="lp-mon-summary-cards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px;">
+          <div class="card" style="padding:12px 14px;"><div style="font-size:11.5px;color:#64748b;font-weight:600;">Total Configured</div><div id="lp-card-total" style="font-size:20px;font-weight:800;color:var(--navy-dark);margin-top:2px;">&mdash;</div></div>
+          <div class="card" style="padding:12px 14px;"><div style="font-size:11.5px;color:#64748b;font-weight:600;">Enabled Buyer Sources</div><div id="lp-card-enabled" style="font-size:20px;font-weight:800;color:#166534;margin-top:2px;">&mdash;</div></div>
+          <div class="card" style="padding:12px 14px;"><div style="font-size:11.5px;color:#64748b;font-weight:600;">Blocked / Needs Mapping</div><div id="lp-card-blocked" style="font-size:20px;font-weight:800;color:#b45309;margin-top:2px;">&mdash;</div></div>
+          <div class="card" style="padding:12px 14px;"><div style="font-size:11.5px;color:#64748b;font-weight:600;">Recruitment Excluded</div><div id="lp-card-recruit" style="font-size:20px;font-weight:800;color:#475569;margin-top:2px;">&mdash;</div></div>
+          <div class="card" style="padding:12px 14px;"><div style="font-size:11.5px;color:#64748b;font-weight:600;">Last Successful Sync</div><div id="lp-card-last" style="font-size:13px;font-weight:700;color:var(--text);margin-top:6px;">&mdash;</div></div>
+          <div class="card" style="padding:12px 14px;"><div style="font-size:11.5px;color:#64748b;font-weight:600;">Errors</div><div id="lp-card-errors" style="font-size:20px;font-weight:800;color:#991b1b;margin-top:2px;">0</div></div>
+        </div>
+
+        <div class="card" id="it-lp-sync-card" style="margin-bottom:14px;">
+          <div id="it-lp-status-line" style="font-size:13px;font-weight:600;color:#334155;margin-bottom:6px;">Status: Loading&hellip;</div>
+          <div id="it-lp-metrics" class="it-sync-live-counts" style="margin-bottom:2px;">Rows discovered: 0 | Staged: 0 | Promoted: 0 | Enriched: 0 | Skipped: 0 | Errors: 0</div>
+          <div id="it-lp-result" hidden style="margin-top:8px;padding:10px 12px;border-radius:8px;font-size:12.5px;line-height:1.5;"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <h3 style="margin:0;">Landing Page Sources</h3>
+            <span style="font-size:12px;color:#64748b;">Read-only source registry &middot; Recruitment permanently excluded</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Agent</th>
+                  <th>Family</th>
+                  <th>Source</th>
+                  <th>Tab / gid</th>
+                  <th>Status</th>
+                  <th>Last Sync</th>
+                  <th>Rows</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="it-lp-sources-body">
+                <tr><td colspan="8" style="text-align:center;padding:18px;color:#64748b;">Loading landing page sources&hellip;</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
 
       <!-- ---------------- IT FACEBOOK PAGES (IT ONLY) ---------------- -->

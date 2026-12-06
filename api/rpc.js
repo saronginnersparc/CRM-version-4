@@ -8822,14 +8822,40 @@ async function getLandingPageSyncStatus(token) {
       }
     } catch {}
   }
+  const srcStates = state.sources || {};
+  const registry = landingPages.LANDING_PAGE_SOURCE_REGISTRY.map(s => {
+    const st = srcStates[s.key] || {};
+    return {
+      key: s.key,
+      family: s.family,
+      sourceType: s.sourceType,
+      agentLabel: s.agentLabel,
+      label: s.label,
+      tabName: s.tabName || '',
+      spreadsheetId: s.spreadsheetId || '',
+      gid: s.gid === null || s.gid === undefined ? '' : s.gid,
+      enabled: !!s.enabled,
+      excluded: !!s.excluded,
+      status: s.status || (s.enabled ? 'ENABLED' : 'DISABLED'),
+      reason: s.reason || '',
+      lastSuccessAt: st.lastSuccessAt || '',
+      processed: Number(st.processed || 0),
+      inserted: Number(st.inserted || 0),
+      enriched: Number(st.enriched || 0),
+      skipped: Number(st.skipped || 0),
+      errors: Number(st.errors || 0)
+    };
+  });
+  const totalErrors = registry.reduce((acc, r) => acc + Number(r.errors || 0), 0);
   const summary = {
-    configured: landingPages.LANDING_PAGE_SOURCE_REGISTRY.length,
-    buyerCandidates: landingPages.LANDING_PAGE_SOURCE_REGISTRY.filter(s => landingPages.BUYER_FAMILIES.has(s.family)).length,
-    recruitmentExcluded: landingPages.LANDING_PAGE_SOURCE_REGISTRY.filter(s => s.family === 'RECRUITMENT').length,
-    enabled: landingPages.LANDING_PAGE_SOURCE_REGISTRY.filter(s => s.enabled).length,
-    blockedOrNeedsMapping: landingPages.LANDING_PAGE_SOURCE_REGISTRY.filter(s => !s.enabled && !s.excluded).length
+    configured: registry.length,
+    buyerCandidates: registry.filter(s => landingPages.BUYER_FAMILIES.has(s.family)).length,
+    recruitmentExcluded: registry.filter(s => s.family === 'RECRUITMENT').length,
+    enabled: registry.filter(s => s.enabled).length,
+    blockedOrNeedsMapping: registry.filter(s => !s.enabled && !s.excluded).length,
+    errors: totalErrors
   };
-  return { ok: true, summary, lastSync: state.updatedAt || '', sources: state.sources || {} };
+  return { ok: true, summary, lastSync: state.updatedAt || '', sources: srcStates, registry };
 }
 
 const HANDLERS = {

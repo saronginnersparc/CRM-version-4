@@ -383,6 +383,8 @@
     if (itOnlyLabel) itOnlyLabel.style.display = itRole ? 'block' : 'none';
     var navItMonitor = document.getElementById('nav-it-monitor');
     if (navItMonitor) navItMonitor.style.display = itRole ? 'flex' : 'none';
+    var navItLpMonitor = document.getElementById('nav-it-lp-monitor');
+    if (navItLpMonitor) navItLpMonitor.style.display = itRole ? 'flex' : 'none';
     var navItFbPages = document.getElementById('nav-it-fb-pages');
     if (navItFbPages) navItFbPages.style.display = itRole ? 'flex' : 'none';
     var navItRaffle = document.getElementById('nav-it-raffle');
@@ -393,7 +395,7 @@
     if (itRole) {
       var savedIt = null;
       try { savedIt = JSON.parse(localStorage.getItem('innersparc_page') || 'null'); } catch (e) {}
-      if (savedIt && ['it-monitor', 'it-fb-pages', 'it-raffle', 'tech-reports', 'analytics', 'database-storage'].indexOf(savedIt.page) !== -1) {
+      if (savedIt && ['it-monitor', 'it-lp-monitor', 'it-fb-pages', 'it-raffle', 'tech-reports', 'analytics', 'database-storage'].indexOf(savedIt.page) !== -1) {
         restoreLastPage_();
       } else {
         showItDefaultPage_();
@@ -1094,7 +1096,7 @@
   });
 
     function loadPage(page) {
-    if (['database-storage', 'tech-reports', 'it-monitor', 'it-fb-pages'].indexOf(page) !== -1 && !isItRole()) {
+    if (['database-storage', 'tech-reports', 'it-monitor', 'it-lp-monitor', 'it-fb-pages'].indexOf(page) !== -1 && !isItRole()) {
       showToast('Restricted to IT accounts.', true);
       return;
     }
@@ -1122,6 +1124,7 @@
     if (page === 'tech-reports' && typeof loadTechReportsPage === 'function') loadTechReportsPage();
     if (page === 'database-storage' && typeof loadDatabaseStoragePage === 'function') loadDatabaseStoragePage();
     if (page === 'it-monitor' || page === 'it-raffle') loadItMonitorAndRaffle(false);
+    if (page === 'it-lp-monitor' && typeof refreshItLandingPageSyncStatus === 'function') refreshItLandingPageSyncStatus();
     if (page === 'it-fb-pages' && typeof openItFbPagesPage === 'function') openItFbPagesPage();
   }
 
@@ -1142,7 +1145,6 @@
   }
   function loadItMonitorAndRaffle(forceRefresh, activityPageOverride) {
     if (!CURRENT_USER || !CURRENT_USER.calendarToken) return;
-    if (typeof refreshItLandingPageSyncStatus === 'function') refreshItLandingPageSyncStatus();
     if (forceRefresh === true) IT_ACTIVITY_PAGE_ = 1;
     else if (typeof activityPageOverride === 'number' && activityPageOverride >= 1) IT_ACTIVITY_PAGE_ = activityPageOverride;
     var periodEl = document.getElementById('it-raffle-period');
@@ -1653,57 +1655,126 @@
     step();
   }
   var IT_LP_LAST_RUN_ = null;
+  var IT_LP_STATUS_CACHE_ = null;
 
   function sanitizeItLpError_(err) {
     var msg = String((err && err.message) || err || 'Landing Page sync failed.');
     return msg.replace(/(Bearer|apikey|token|secret|key)\s*[:=]\s*\S+/gi, '[redacted]');
   }
 
+  function lpStatusBadge_(row) {
+    if (row.excluded || row.family === 'RECRUITMENT') return '<span class="badge" style="background:#f1f5f9;color:#475569;">Recruitment Excluded</span>';
+    if (row.errors > 0) return '<span class="badge" style="background:#fee2e2;color:#991b1b;">Source Error</span>';
+    if (row.status === 'NEEDS_MAPPING') return '<span class="badge" style="background:#fef3c7;color:#92400e;">Needs Mapping</span>';
+    if (!row.enabled) return '<span class="badge" style="background:#fef9c3;color:#854d0e;">' + escapeHtml(row.status || 'Disabled') + '</span>';
+    if (row.lastSuccessAt) return '<span class="badge" style="background:#dcfce7;color:#166534;">Healthy</span>';
+    return '<span class="badge" style="background:#dbeafe;color:#1e40af;">Enabled</span>';
+  }
+
+  function showItLpSourceDetails_(key) {
+    var reg = (IT_LP_STATUS_CACHE_ && IT_LP_STATUS_CACHE_.registry) || [];
+    var row = reg.find(function (r) { return r.key === key; });
+    if (!row) return;
+    var details = [
+      'Source: ' + (row.label || row.key),
+      'Agent: ' + (row.agentLabel || '—'),
+      'Family: ' + (row.family || '—') + ' (' + (row.sourceType || '—') + ')',
+      'Spreadsheet ID: ' + (row.spreadsheetId || 'Not configured'),
+      'Tab / gid: ' + (row.tabName || '—') + ' (gid=' + (row.gid !== '' ? row.gid : '—') + ')',
+      'Enabled: ' + (row.enabled ? 'YES' : 'NO'),
+      'Last Sync: ' + (row.lastSuccessAt ? new Date(row.lastSuccessAt).toLocaleString() : 'Never'),
+      row.reason ? ('Note: ' + row.reason) : ''
+    ].filter(Boolean).join('\n');
+    alert(details);
+  }
+
   function renderItLandingPageSync_(statusRes, runRes) {
+    if (statusRes) IT_LP_STATUS_CACHE_ = statusRes;
+    var st = statusRes || IT_LP_STATUS_CACHE_;
+    var summary = (st && st.summary) || {};
+    var reg = (st && Array.isArray(st.registry)) ? st.registry : [];
+
+    setText('lp-card-total', summary.configured != null ? String(summary.configured) : '—');
+    setText('lp-card-enabled', summary.enabled != null ? String(summary.enabled) : '—');
+    setText('lp-card-blocked', summary.blockedOrNeedsMapping != null ? String(summary.blockedOrNeedsMapping) : '—');
+    setText('lp-card-recruit', summary.recruitmentExcluded != null ? String(summary.recruitmentExcluded) : '—');
+    var lastRunIso = (runRes && runRes.checkedAt) || (st && st.lastSync) || '';
+    var lastRunTxt = lastRunIso ? new Date(lastRunIso).toLocaleString() : 'Never';
+    setText('lp-card-last', lastRunTxt);
+    var errCount = runRes ? Number(runRes.errors || 0) : Number(summary.errors || 0);
+    setText('lp-card-errors', String(errCount));
+
     var lineEl = document.getElementById('it-lp-status-line');
     var metEl = document.getElementById('it-lp-metrics');
     var resEl = document.getElementById('it-lp-result');
-    var srcState = (statusRes && statusRes.sources && statusRes.sources['cynthia-leads']) || {};
-    var lastRunIso = (runRes && runRes.checkedAt) || (statusRes && statusRes.lastSync) || srcState.lastSuccessAt || '';
-    var lastRunTxt = lastRunIso ? new Date(lastRunIso).toLocaleString() : 'Never';
-    var activeSrc = 'Cynthia / MPF Landing Page (cynthia-leads)';
 
-    var rowStats = (runRes && Array.isArray(runRes.perSource) && runRes.perSource.find(function (x) { return x.key === 'cynthia-leads'; })) || srcState || {};
-    var discovered = Number(rowStats.processed || 0);
+    var perSrc = (runRes && Array.isArray(runRes.perSource)) ? runRes.perSource : [];
+    var discovered = runRes
+      ? perSrc.reduce(function (a, x) { return a + Number(x.processed || 0); }, 0)
+      : reg.reduce(function (a, x) { return a + Number(x.processed || 0); }, 0);
     var staged = runRes ? Number(runRes.stagedRows || 0) : discovered;
-    var promoted = Number(runRes ? runRes.inserted : (rowStats.inserted || 0));
-    var enriched = Number(runRes ? runRes.enriched : (rowStats.enriched || 0));
-    var skipped = Number(rowStats.skipped || 0);
-    var errors = Number(runRes ? runRes.errors : (rowStats.errors || 0));
+    var promoted = runRes ? Number(runRes.inserted || 0) : reg.reduce(function (a, x) { return a + Number(x.inserted || 0); }, 0);
+    var enriched = runRes ? Number(runRes.enriched || 0) : reg.reduce(function (a, x) { return a + Number(x.enriched || 0); }, 0);
+    var skipped = runRes
+      ? perSrc.reduce(function (a, x) { return a + Number(x.skipped || 0); }, 0)
+      : reg.reduce(function (a, x) { return a + Number(x.skipped || 0); }, 0);
 
-    var statusLabel = errors > 0 ? 'Attention Required' : (lastRunIso ? 'Ready / Idle' : 'Not Run Yet');
+    var activeLabel = (runRes && perSrc.length === 1) ? (perSrc[0].label || perSrc[0].key) : (Number(summary.enabled || 0) + ' enabled buyer sources');
+    var statusLabel = errCount > 0 ? 'Attention Required' : (lastRunIso ? 'Ready / Idle' : 'Not Run Yet');
     if (lineEl) {
-      lineEl.textContent = 'Status: ' + statusLabel + ' · Last run: ' + lastRunTxt + ' · Current source: ' + activeSrc;
+      lineEl.textContent = 'Status: ' + statusLabel + ' · Last run: ' + lastRunTxt + ' · Current scope: ' + activeLabel;
     }
     if (metEl) {
       metEl.textContent = 'Rows discovered: ' + discovered + ' | Staged: ' + staged + ' | Promoted: ' + promoted +
-        ' | Enriched: ' + enriched + ' | Skipped: ' + skipped + ' | Errors: ' + errors;
+        ' | Enriched: ' + enriched + ' | Skipped: ' + skipped + ' | Errors: ' + errCount;
     }
     if (resEl && runRes) {
       resEl.hidden = false;
-      if (runRes.ok && errors === 0) {
+      if (runRes.ok && errCount === 0) {
         resEl.style.background = '#f0fdf4';
         resEl.style.border = '1px solid #bbf7d0';
         resEl.style.color = '#166534';
         resEl.innerHTML = '<strong>Landing Page Sync completed</strong><br>' +
-          'Source: ' + escapeHtml(activeSrc) +
+          'Sources synced: ' + Number(runRes.sourcesSynced || 0) +
           ' · Source rows read: ' + discovered +
           ' · Landing_Page_Leads staged: ' + staged +
           ' · GMerged_Leads inserted: ' + promoted +
           ' · Leads enriched: ' + enriched +
           ' · Skipped: ' + skipped +
-          ' · Errors: ' + errors;
+          ' · Errors: ' + errCount;
       } else {
         resEl.style.background = '#fef2f2';
         resEl.style.border = '1px solid #fecaca';
         resEl.style.color = '#991b1b';
-        resEl.textContent = sanitizeItLpError_(runRes.error || rowStats.reason || 'Sync finished with errors.');
+        var firstErr = perSrc.find(function (x) { return x.reason; });
+        resEl.textContent = sanitizeItLpError_(runRes.error || (firstErr && firstErr.reason) || 'Sync finished with errors.');
       }
+    }
+
+    var tbody = document.getElementById('it-lp-sources-body');
+    if (tbody && reg.length) {
+      tbody.innerHTML = reg.map(function (r) {
+        var safeKey = escapeHtml(r.key).replace(/'/g, '');
+        var tabTxt = (r.tabName || '—') + (r.gid !== '' ? ' (' + escapeHtml(String(r.gid)) + ')' : '');
+        var syncTxt = r.lastSuccessAt ? new Date(r.lastSuccessAt).toLocaleString() : '—';
+        var rowsTxt = r.processed ? (r.processed + ' (' + r.inserted + ' new)') : '0';
+        var syncBtn = r.enabled
+          ? '<button type="button" class="btn btn-primary btn-sm" onclick="triggerItLandingPageSync(\'' + safeKey + '\')">Sync Source</button> '
+          : '';
+        return '<tr>' +
+          '<td><strong>' + escapeHtml(r.agentLabel || '—') + '</strong></td>' +
+          '<td><code>' + escapeHtml(r.family || '') + '</code></td>' +
+          '<td>' + escapeHtml(r.label || r.key) + '</td>' +
+          '<td><small>' + tabTxt + '</small></td>' +
+          '<td>' + lpStatusBadge_(r) + '</td>' +
+          '<td><small>' + escapeHtml(syncTxt) + '</small></td>' +
+          '<td>' + escapeHtml(rowsTxt) + '</td>' +
+          '<td style="white-space:nowrap;">' + syncBtn +
+            '<button type="button" class="btn btn-outline btn-sm" onclick="refreshItLandingPageSyncStatus()">Refresh</button> ' +
+            '<button type="button" class="btn btn-outline btn-sm" onclick="showItLpSourceDetails_(\'' + safeKey + '\')">Details</button>' +
+          '</td>' +
+        '</tr>';
+      }).join('');
     }
   }
 
@@ -1726,7 +1797,7 @@
     }).getLandingPageSyncStatus(CURRENT_USER.calendarToken);
   }
 
-  function triggerItLandingPageSync() {
+  function triggerItLandingPageSync(sourceKey) {
     if (!isItRole() || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
     var runBtn = document.getElementById('it-lp-run-btn');
     var refBtn = document.getElementById('it-lp-refresh-btn');
@@ -1737,6 +1808,7 @@
     if (lineEl) lineEl.textContent = 'Running Landing Page Sync...';
     if (resEl) resEl.hidden = true;
 
+    var opts = sourceKey ? { sourceKey: String(sourceKey) } : {};
     google.script.run.withSuccessHandler(function (res) {
       if (runBtn) { runBtn.disabled = false; runBtn.textContent = 'Run Landing Page Sync'; }
       if (refBtn) refBtn.disabled = false;
@@ -1768,7 +1840,7 @@
         resEl.textContent = msg;
       }
       showToast(msg, true);
-    }).runLandingPageSync(CURRENT_USER.calendarToken, { sourceKey: 'cynthia-leads' });
+    }).runLandingPageSync(CURRENT_USER.calendarToken, opts);
   }
 
   function triggerItManualCapture() {
