@@ -1548,7 +1548,7 @@ async function updateLead(userEmail, id, data) {
     ? normalizeLeadFromDb(updatedRows[0])
     : normalizeLeadFromDb(Object.assign({ id: leadId }, data || {}));
   if (patch.agent && savedLead.agent && prevAgent.toLowerCase() !== String(savedLead.agent).trim().toLowerCase()) {
-    notifyLeadAssigned_({
+    await notifyLeadAssigned_({
       leadId,
       leadName: savedLead.name,
       oldAgentName: prevAgent,
@@ -1674,7 +1674,7 @@ async function forceTransferLead(adminEmail, leadId, newAgentName) {
       : normalizeLeadFromDb(Object.assign({}, current, { agent: destName }));
 
     await addLeadActivity(adminEmail, leadId, 'Note', `Force transferred from ${oldAgent || 'Unassigned'} to ${destName} by ${adminEmail}`).catch(() => {});
-    notifyLeadAssigned_({
+    await notifyLeadAssigned_({
       leadId,
       leadName: savedLead.name,
       oldAgentName: oldAgent,
@@ -1735,7 +1735,7 @@ async function manualTransferLead(agentEmail, leadId, newAgentName) {
 
     await addLeadActivity(agentEmail, leadId, 'Note', isUnassigned ? `Lead claimed by ${destName}` : `Lead transferred from ${oldAgent} to ${destName}`).catch(() => {});
     if (!isUnassigned || destName.toLowerCase() !== actorName.toLowerCase()) {
-      notifyLeadAssigned_({
+      await notifyLeadAssigned_({
         leadId,
         leadName: savedLead.name,
         oldAgentName: oldAgent,
@@ -2292,18 +2292,28 @@ async function saveAgentCalendarNote(token, date, note, noteId, remove, time, pa
           : (itemType === 'reminder' ? 'New Reminder Assigned' : 'New Note Shared');
         const summaryLabel = title || text;
         const whenStr = `${d}${payload.time ? ' at ' + payload.time : ''}`;
-        notifyUsers(notifyRecipients, {
-          type: nType,
-          title: nTitle,
-          message: `${creatorName} assigned you: ${summaryLabel} on ${whenStr}.`,
-          entity_type: 'calendar',
-          entity_id: payload.id,
-          action_target: `calendar:${d}`,
-          priority: itemType === 'reminder' ? 'high' : 'normal',
-          dedupe_key: `calendar_assigned:${payload.id}`,
-          actor_email: email,
-          actor_name: creatorName
-        }).catch(() => {});
+        try {
+          const notifResults = await notifyUsers(notifyRecipients, {
+            type: nType,
+            title: nTitle,
+            message: `${creatorName} assigned you: ${summaryLabel} on ${whenStr}.`,
+            entity_type: 'calendar',
+            entity_id: payload.id,
+            action_target: `calendar:${d}`,
+            priority: itemType === 'reminder' ? 'high' : 'normal',
+            dedupe_key: `calendar_assigned:${payload.id}`,
+            actor_email: email,
+            actor_name: creatorName
+          });
+          console.log('[CalendarNotification]', JSON.stringify({
+            calendarItemId: payload.id,
+            eventType: nType,
+            participantCount: notifyRecipients.length,
+            results: (notifResults || []).map(r => r && { ok: !!r.ok, deduped: !!r.deduped, fallbackUsed: !!r.fallbackUsed, error: r.error || '' })
+          }));
+        } catch (notifErr) {
+          console.warn('[CalendarNotification] failed:', notifErr && notifErr.message);
+        }
       }
     }
     return {
@@ -2361,18 +2371,28 @@ async function markAgentCalendarNoteDone(token, noteId) {
           : (itemType === 'reminder' ? 'New Reminder Assigned' : 'New Note Shared');
         const summaryLabel = title || text;
         const whenStr = `${d}${payload.time ? ' at ' + payload.time : ''}`;
-        notifyUsers(notifyRecipients, {
-          type: nType,
-          title: nTitle,
-          message: `${creatorName} assigned you: ${summaryLabel} on ${whenStr}.`,
-          entity_type: 'calendar',
-          entity_id: payload.id,
-          action_target: `calendar:${d}`,
-          priority: itemType === 'reminder' ? 'high' : 'normal',
-          dedupe_key: `calendar_assigned:${payload.id}`,
-          actor_email: email,
-          actor_name: creatorName
-        }).catch(() => {});
+        try {
+          const notifResults = await notifyUsers(notifyRecipients, {
+            type: nType,
+            title: nTitle,
+            message: `${creatorName} assigned you: ${summaryLabel} on ${whenStr}.`,
+            entity_type: 'calendar',
+            entity_id: payload.id,
+            action_target: `calendar:${d}`,
+            priority: itemType === 'reminder' ? 'high' : 'normal',
+            dedupe_key: `calendar_assigned:${payload.id}`,
+            actor_email: email,
+            actor_name: creatorName
+          });
+          console.log('[CalendarNotification]', JSON.stringify({
+            calendarItemId: payload.id,
+            eventType: nType,
+            participantCount: notifyRecipients.length,
+            results: (notifResults || []).map(r => r && { ok: !!r.ok, deduped: !!r.deduped, fallbackUsed: !!r.fallbackUsed, error: r.error || '' })
+          }));
+        } catch (notifErr) {
+          console.warn('[CalendarNotification] failed:', notifErr && notifErr.message);
+        }
       }
     }
     return { ok: true, doneAt };
@@ -6606,7 +6626,7 @@ async function submitProblemReport(data) {
         'Reporter Account': accountEmail
       }]
     });
-    notifyRole('IT', {
+    await notifyRole('IT', {
       type: 'technical_report_created',
       title: 'New Technical Report',
       message: `${name} reported: ${sanitizeSupportText(issue, 160)}.`,
@@ -6685,7 +6705,7 @@ async function updateSupportReportStatus(adminEmail, id, status, adminNotes) {
       const issueLabel = String(prevRow['Specific Issue'] || reportId).trim();
       if (reporterEmail && reporterEmail.includes('@')) {
         const isResolved = st === 'Resolved';
-        notifyUser(reporterEmail, {
+        await notifyUser(reporterEmail, {
           recipient_role: 'Agent',
           type: isResolved ? 'technical_report_resolved' : 'technical_report_in_progress',
           title: isResolved ? 'Technical Issue Resolved' : 'Technical Report In Progress',
@@ -7298,7 +7318,7 @@ const NOTIF_LIST_SELECT = 'select=id,recipient_email,recipient_role,type,title,m
 
 function notifIsMissingTableErr_(err) {
   const msg = String((err && err.message) || err || '');
-  return /404|PGRST205|42P01|does not exist|Could not find the table/i.test(msg);
+  return /404|403|42501|PGRST205|42P01|permission denied|does not exist|Could not find the table/i.test(msg);
 }
 
 async function notifHasTable_() {
@@ -7319,14 +7339,11 @@ function dispatchPushNotificationHook_(_row) {
 }
 
 async function notifReadFallbackRows_(emailLower) {
-  const marker = `__notif__:${emailLower}`;
-  const rows = await sbSelectAll(
-    'Facebook_Post_Log',
-    `select=_sheet_row,submission&archivedAt=eq.${encodeURIComponent(marker)}&order=_sheet_row.desc&limit=100`
-  ).catch(() => []);
+  const query = `select=_sheet_row,submission&submission=like.*%22__type%22%3A%22crm-notification%22*&submission=ilike.*${encodeURIComponent(`"${emailLower}"`)}*&order=_sheet_row.desc&limit=100`;
+  const rows = await sbSelectAll('Facebook_Post_Log', query).catch(() => []);
   return rows.map(r => {
     const parsed = parsePostJsonCell(r.submission);
-    return parsed && parsed.__type === 'crm-notification'
+    return parsed && parsed.__type === 'crm-notification' && String(parsed.recipient_email || '').toLowerCase() === emailLower
       ? Object.assign({}, parsed, { _sheet_row: r._sheet_row })
       : null;
   }).filter(Boolean);
@@ -7341,14 +7358,14 @@ async function createNotification(input) {
   const row = {
     id: String(p.id || ('NTF-' + Date.now() + '-' + crypto.randomBytes(3).toString('hex'))),
     recipient_email: recipientEmail,
-    recipient_role: String(p.recipient_role || p.recipientRole || 'Agent').trim(),
+    recipient_role: String(p.recipient_role || p.recipientRole || 'Agent').trim() || 'Agent',
     type: String(p.type || 'general').trim(),
     title: String(p.title || 'Notification').trim().slice(0, 180),
     message: String(p.message || '').trim().slice(0, 600),
     entity_type: String(p.entity_type || p.entityType || '').trim(),
     entity_id: String(p.entity_id || p.entityId || '').trim(),
     action_target: String(p.action_target || p.actionTarget || '').trim(),
-    priority: String(p.priority || 'normal').trim(),
+    priority: String(p.priority || 'normal').trim() || 'normal',
     dedupe_key: dedupeKey || null,
     created_at: nowIso,
     read_at: null,
@@ -7362,7 +7379,7 @@ async function createNotification(input) {
     if (useTable) {
       if (dedupeKey) {
         const dup = await sbFetch(`Notifications?select=id&dedupe_key=eq.${encodeURIComponent(dedupeKey)}&limit=1`).catch(() => []);
-        if (Array.isArray(dup) && dup.length > 0) return { ok: true, deduped: true, id: dup[0].id };
+        if (Array.isArray(dup) && dup.length > 0) return { ok: true, deduped: true, fallbackUsed: false, id: dup[0].id };
       }
       await sbFetch('Notifications', {
         method: 'POST',
@@ -7370,34 +7387,34 @@ async function createNotification(input) {
         body: [Object.assign({}, row, { metadata: p.metadata && typeof p.metadata === 'object' ? p.metadata : {} })]
       });
       dispatchPushNotificationHook_(row).catch(() => {});
-      return { ok: true, id: row.id };
+      return { ok: true, fallbackUsed: false, id: row.id };
     }
   } catch (e) {
     if (!notifIsMissingTableErr_(e)) {
       console.warn('[Notifications] insert failed:', e && e.message);
-      return { ok: false, error: e && e.message };
+      return { ok: false, fallbackUsed: false, error: e && e.message };
     }
+    console.warn('[Notifications] primary table unavailable, using fallback:', e && e.message);
     invalidateMemo('notif:hasTable');
   }
 
-  // Fallback storage in Facebook_Post_Log if Notifications SQL table has not been applied yet
+  // Fallback storage in Facebook_Post_Log if Notifications SQL table is unavailable or lacks GRANT
   const existing = await notifReadFallbackRows_(recipientEmail);
   if (dedupeKey && existing.some(r => r.dedupe_key === dedupeKey)) {
-    return { ok: true, deduped: true };
+    return { ok: true, deduped: true, fallbackUsed: true };
   }
   const fbPayload = Object.assign({ __type: 'crm-notification' }, row);
   await sbFetch('Facebook_Post_Log', {
     method: 'POST',
     body: [{
       _sheet_row: Date.now() + Math.floor(Math.random() * 1000),
-      archivedAt: `__notif__:${recipientEmail}`,
       submission: JSON.stringify(fbPayload),
       db_created_at: nowIso,
       db_updated_at: nowIso
     }]
   });
   dispatchPushNotificationHook_(row).catch(() => {});
-  return { ok: true, id: row.id };
+  return { ok: true, fallbackUsed: true, id: row.id };
 }
 
 async function notifyUser(recipientEmail, payload) {

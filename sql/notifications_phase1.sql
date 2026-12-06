@@ -31,3 +31,5 @@ CREATE INDEX IF NOT EXISTS idx_notifications_recipient_unread
 CREATE UNIQUE INDEX IF NOT EXISTS uq_notifications_dedupe_key
   ON public."Notifications" (dedupe_key)
   WHERE dedupe_key IS NOT NULL AND dedupe_key <> '';
+
+GRANT ALL PRIVILEGES ON TABLE public."Notifications" TO service_role;
