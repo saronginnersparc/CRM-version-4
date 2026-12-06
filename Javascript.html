@@ -253,7 +253,9 @@
   function resetApplicationState() {
     LEADS = []; AGENTS = []; PROJECT_MODELS = []; AGENTS_FULL = [];
     RECENT_LOCAL_ADDS = Object.create(null);
-    PINNED_LEAD_IDS = []; 
+    PINNED_LEAD_IDS = [];
+    if (typeof ADMIN_SELECTED_AGENT_ !== 'undefined') ADMIN_SELECTED_AGENT_ = null;
+    if (typeof ADMIN_LEADS_SUMMARY_ !== 'undefined') ADMIN_LEADS_SUMMARY_ = null;
     LEADS_LOADED_AT = 0; NEEDS_FOLLOWUP_LEADS_CACHE = null; UNASSIGNED_COUNT = 0;
     Object.keys(charts).forEach(function (k) {
       try { charts[k].destroy(); } catch (e) {}
@@ -1043,8 +1045,8 @@
         calendarPage.classList.contains('active') &&
         item.dataset.page !== 'calendar'
       ) {
-        if (CALENDAR.busy || !calendarCanLeave()) return;
-        calendarShowNote();
+        if (!isAdmin() && !calendarCanLeave()) return;
+        if (!CALENDAR.busy) calendarShowNote();
       }
 
       var targetPage = document.getElementById('page-' + item.dataset.page);

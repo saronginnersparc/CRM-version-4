@@ -22,8 +22,9 @@
     </div>
   </div>
   <div id="admin-leads-overview" hidden style="margin-bottom:20px;">
+    <div id="admin-roster-error" hidden style="padding:10px 14px;margin-bottom:12px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;font-size:13px;"></div>
     <div class="search-bar" style="margin-bottom:14px;">
-      <select id="admin-leads-filter-agent" onchange="loadAdminLeadsOverview_()"><option value="">All Agents</option></select>
+      <select id="admin-leads-filter-agent" onchange="renderAdminLeadsOverview_()"><option value="">All Agents</option></select>
       <select id="admin-leads-filter-stage" onchange="loadAdminLeadsOverview_()">
         <option value="">All Stages</option>
         <option value="Closed Sales">Closed Sales</option>
@@ -33,16 +34,10 @@
         <option value="Inquiry Stage">Inquiry Stage</option>
       </select>
       <select id="admin-leads-filter-source" onchange="loadAdminLeadsOverview_()"><option value="">All Sources</option></select>
-      <input type="date" id="admin-leads-filter-date" onchange="loadAdminLeadsOverview_()" title="Filter by created date">
-      <select id="admin-leads-filter-followup" onchange="loadAdminLeadsOverview_()">
-        <option value="">All Follow-up Status</option>
-        <option value="needs-followup">Need to Follow-up (3+ Days)</option>
-      </select>
-      <input type="text" id="admin-leads-search" placeholder="Search expanded agent leads..." oninput="filterAdminExpandedLeads_()">
     </div>
     <div class="card" style="margin-bottom:16px;">
       <div class="card-header" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-        <div><h3 style="margin:0;">Lead Distribution</h3><small style="color:#64748b;">Workload (Assigned Leads) vs Performance (Closed Sales)</small></div>
+        <div><h3 style="margin:0;">Lead Distribution</h3><small style="color:#64748b;">Click any agent name to inspect their assigned leads</small></div>
         <select id="admin-leads-sort" onchange="renderAdminLeadsOverview_()" style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit;font-size:13px;">
           <option value="most-leads" selected>Most Leads</option>
           <option value="fewest-leads">Fewest Leads</option>
@@ -52,12 +47,18 @@
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Agent</th><th>Assigned Leads</th><th>Closed Sales</th><th>Active Pipeline</th></tr></thead>
-          <tbody id="admin-lead-dist-body"><tr><td colspan="4" style="text-align:center;color:#64748b;padding:16px;">Loading distribution…</td></tr></tbody>
+          <thead><tr><th>Agent</th><th>Class</th><th>Team</th><th>Assigned Leads</th><th>Closed Sales</th><th>Active Pipeline</th></tr></thead>
+          <tbody id="admin-lead-dist-body"><tr><td colspan="6" style="text-align:center;color:#64748b;padding:16px;">Loading distribution…</td></tr></tbody>
         </table>
       </div>
     </div>
-    <div id="admin-agent-groups" style="display:flex;flex-direction:column;gap:12px;"></div>
+  </div>
+  <div id="admin-agent-view-bar" hidden style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 14px;margin-bottom:12px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;">
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      <button type="button" class="btn btn-outline" onclick="backToAdminLeadsOverview_()">&larr; Back to Leads Overview</button>
+      <strong id="admin-agent-view-title" style="font-size:15px;">Agent Leads</strong>
+      <span id="admin-agent-view-meta" style="font-size:12px;color:#64748b;"></span>
+    </div>
   </div>
     <div class="search-bar">
     <input type="text" id="leads-search" placeholder="Search by name, contact, email..." oninput="renderLeads()">

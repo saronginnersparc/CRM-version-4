@@ -1141,6 +1141,18 @@ test('Role separation: Admin Leads Overview, Admin Calendar Overview, and IT-onl
           { id: 'L4', agent: 'Mark Reyes', stage: 'Qualifying Stage', source: 'FB' }
         ]);
       }
+      if (url.includes('1iW7QBTdePbT05Id-Dk7scd5vDKe0pO29x7702E7Vtjk')) {
+        const table = {
+          cols: ['Email Address', 'Full Name', 'Team', 'Application Status', 'Suggested Password', 'Agent Image', 'Agent Status'].map(label => ({ label })),
+          rows: [
+            { c: ['bea@test.local', 'Bea Sarong', 'Alpha', 'Active', 'SECRET123', '', 'Class A'].map(v => ({ v })) },
+            { c: ['mark@test.local', 'Mark Reyes', 'Alpha', 'Active', 'SECRET456', '', 'Class B'].map(v => ({ v })) },
+            { c: ['zero@test.local', 'Zero Lead Agent', 'Beta', 'Active', 'SECRET789', '', 'New'].map(v => ({ v })) },
+            { c: ['other@test.local', 'Inactive Other', 'Beta', 'Hold', 'SECRET000', '', 'Resigned'].map(v => ({ v })) }
+          ]
+        };
+        return new Response('google.visualization.Query.setResponse(' + JSON.stringify({ status: 'ok', table }) + ')');
+      }
       if (q.startsWith('Facebook_Post_Log')) {
         return Response.json([
           { _sheet_row: 1, submission: JSON.stringify({ __type: 'agent-calendar-note', id: 'N1', email: 'bea@test.local', date: today, text: 'Call Client A', time: '10:00', doneAt: 0 }) },
@@ -1173,25 +1185,30 @@ test('Role separation: Admin Leads Overview, Admin Calendar Overview, and IT-onl
     assert.equal((await invoke('getAdminLeadsSummaryForSession', agentTok, {})).ok, false);
     assert.equal((await invoke('getAdminCalendarOverview', agentTok, {})).ok, false);
 
-    // Admin Leads Summary uses minimal select (not select=*) and groups counts
+    // Admin Leads Summary uses minimal select (not select=*) and includes 0-lead Class A/B/C/New roster agents without passwords
     const summary = await invoke('getAdminLeadsSummaryForSession', adminTok, {});
     assert.equal(summary.ok, true);
     assert.equal(summary.agents[0].agent, 'Bea Sarong');
     assert.equal(summary.agents[0].total, 3);
     assert.equal(summary.agents[0].closedSales, 1);
     assert.equal(summary.agents[0].activePipeline, 2);
-    assert.ok(queries.some(q => q.startsWith('GMerged_Leads?select=id,agent,stage,source,followUpDate,lead_status,createdAt,db_created_at')));
+    const zeroAgent = summary.agents.find(a => a.agent === 'Zero Lead Agent');
+    assert.ok(zeroAgent, 'Zero-lead New class roster agent must appear');
+    assert.equal(zeroAgent.total, 0);
+    assert.equal(summary.agents.some(a => a.agent === 'Inactive Other'), false);
+    assert.doesNotMatch(JSON.stringify(summary), /SECRET/);
+    assert.ok(queries.some(q => q.startsWith('GMerged_Leads?select=id,agent,stage,source,createdAt,db_created_at')));
 
     // Admin Agent Leads sorts in reversed pipeline order (Closed Sales -> Site Tour -> Inquiry Stage)
     const agentLeads = await invoke('getAdminAgentLeadsForSession', adminTok, 'Bea Sarong', {});
     assert.equal(agentLeads.ok, true);
     assert.deepEqual(agentLeads.data.map(l => l.stage), ['Closed Sales', 'Site Tour', 'Inquiry Stage']);
 
-    // Admin Calendar Overview computes all-agent summary + per-agent grouping
+    // Admin Calendar Overview computes all-agent summary + per-agent grouping using canonical roster (3 active roster agents)
     const cal = await invoke('getAdminCalendarOverview', adminTok, { startDate: '2026-01-01', endDate: '2026-12-31' });
     assert.equal(cal.ok, true);
     assert.equal(cal.summary.agentsWithNotesToday, 1);
-    assert.equal(cal.summary.agentsWithoutNotesToday, 1);
+    assert.equal(cal.summary.agentsWithoutNotesToday, 2);
     assert.equal(cal.summary.totalFollowUpsToday, 1);
     assert.equal(cal.summary.overdueCount, 1);
     assert.equal(cal.agents[0].agentName, 'Bea Sarong');
@@ -1201,4 +1218,20 @@ test('Role separation: Admin Leads Overview, Admin Calendar Overview, and IT-onl
     for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
   }
+});
+
+test('Calendar navigation is non-blocking and Admin Leads UI has no Date/Follow-up filters', () => {
+  const js = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
+  const navBlock = js.slice(js.indexOf('/* ===================== NAV ===================== */'), js.indexOf('function loadPage('));
+  assert.doesNotMatch(navBlock, /if\s*\(\s*CALENDAR\.busy\s*\|\|/);
+
+  const calHtml = fs.readFileSync(path.join(__dirname, '../modules/calendar/AgentCalendar.html'), 'utf8');
+  assert.match(calHtml, /beginLoad\('adminCalendar'\)/);
+  assert.match(calHtml, /if\s*\(isStale\(ticket\)\)\s*return;/);
+
+  const leadsHtml = fs.readFileSync(path.join(__dirname, '../modules/leads/Leads.html'), 'utf8');
+  const adminOv = leadsHtml.slice(leadsHtml.indexOf('id="admin-leads-overview"'), leadsHtml.indexOf('id="admin-agent-view-bar"'));
+  assert.doesNotMatch(adminOv, /admin-leads-filter-date/);
+  assert.doesNotMatch(adminOv, /admin-leads-filter-followup/);
+  assert.match(leadsHtml, /backToAdminLeadsOverview_\(\)/);
 });

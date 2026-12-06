@@ -640,49 +640,104 @@ function isInactiveLead(row) {
 const LEAD_LIST_SELECT = 'select=id,name,contact,email,temperature,source,stage,budget,employment,financing,salaryRange,civilStatus,location,property,agent,lastContact,notes,dpPaid,dpProgress,createdAt,created_time,inbox_url,lead_status,followUpDate,createRequestId,stageEnteredAt,originalAgent,db_created_at,%22Lead%20Source%20Page%22,%22Source%20Sheet%22';
 
 const ADMIN_STAGE_ORDER = ['Closed Sales', 'Site Tour', 'Presentation Stage', 'Qualifying Stage', 'Inquiry Stage'];
-const ADMIN_SUMMARY_SELECT = 'select=id,agent,stage,source,followUpDate,lead_status,createdAt,db_created_at';
+const ADMIN_SUMMARY_SELECT = 'select=id,agent,stage,source,createdAt,db_created_at';
+const CANONICAL_ROSTER_CLASSES = new Set(['class a', 'class b', 'class c', 'new']);
+let LAST_GOOD_ROSTER = null;
+
+async function getCanonicalAgentRoster_(forceRefresh) {
+  const cacheKey = 'roster:allAgents:v1';
+  if (forceRefresh === true) invalidateMemo(cacheKey);
+  try {
+    const roster = await memoRead(cacheKey, 600000, async () => {
+      const url = `https://docs.google.com/spreadsheets/d/${ALL_AGENTS_SHEET_ID}/gviz/tq?tqx=out:json&headers=1&sheet=${encodeURIComponent('All Agents')}`;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 10000);
+      let res;
+      try {
+        res = await fetch(url, { signal: ctrl.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!res.ok) throw new Error(`All Agents sheet read failed (${res.status})`);
+      const text = await res.text();
+      const start = text.indexOf('{');
+      const end = text.lastIndexOf('}');
+      if (start < 0 || end < 0) throw new Error('Unexpected All Agents sheet response.');
+      const json = JSON.parse(text.slice(start, end + 1));
+      if (json.status !== 'ok' || !json.table) throw new Error('All Agents sheet query failed.');
+
+      const cols = (json.table.cols || []).map(c => String(c.label || c.id || '').trim());
+      const findCol = patterns => cols.findIndex(c => patterns.some(p => p.test(c.toLowerCase())));
+      const iEmail = findCol([/^email\s*address$/, /^email/, /e-mail/]);
+      const iName = findCol([/^full\s*name$/, /^name$/, /agent\s*name/]);
+      const iTeam = findCol([/^team$/]);
+      const iAppStatus = findCol([/^application\s*status$/, /app\s*status/]);
+      const iImage = findCol([/^agent\s*image$/, /^image/, /^profile/, /^photo/]);
+      const iAgentStatus = findCol([/^agent\s*status$/]);
+
+      const cellStr = (r, idx) => {
+        if (idx < 0) return '';
+        const cell = r.c && r.c[idx];
+        if (!cell || cell.v === undefined || cell.v === null) return '';
+        return String(cell.f || cell.v).trim();
+      };
+
+      const rows = (json.table.rows || []).map(r => ({
+        email: cellStr(r, iEmail).toLowerCase(),
+        name: cellStr(r, iName),
+        team: cellStr(r, iTeam),
+        applicationStatus: cellStr(r, iAppStatus),
+        image: cellStr(r, iImage),
+        agentStatus: cellStr(r, iAgentStatus)
+      })).filter(a => {
+        const cls = String(a.agentStatus || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        return (a.name || a.email) && CANONICAL_ROSTER_CLASSES.has(cls);
+      });
+      return rows;
+    });
+    LAST_GOOD_ROSTER = roster;
+    return { ok: true, roster, stale: false };
+  } catch (err) {
+    if (LAST_GOOD_ROSTER) {
+      return { ok: true, roster: LAST_GOOD_ROSTER, stale: true, error: String((err && err.message) || err) };
+    }
+    return { ok: false, roster: [], error: String((err && err.message) || err) };
+  }
+}
 
 async function getAdminLeadsSummaryForSession(token, filters = {}) {
   const s = verifySession(token);
   if (s.role !== 'admin') return { ok: false, error: 'Restricted to Admin accounts.' };
 
-  const rawRows = await memoRead('adminLeads:summaryRaw', 30000, () =>
-    sbSelectAll('GMerged_Leads', `${ADMIN_SUMMARY_SELECT}&order=db_created_at.desc,id.desc`)
-  );
+  const [rosterRes, agentAccounts, rawRows] = await Promise.all([
+    getCanonicalAgentRoster_(filters.forceRefresh === true),
+    getCachedAgentsAccounts().catch(() => []),
+    memoRead('adminLeads:summaryRaw', 30000, () =>
+      sbSelectAll('GMerged_Leads', `${ADMIN_SUMMARY_SELECT}&order=db_created_at.desc,id.desc`)
+    )
+  ]);
 
   const fStage = String(filters.stage || '').trim();
   const fSource = String(filters.source || '').trim().toLowerCase();
-  const fDate = String(filters.date || '').trim();
-  const fFollowup = String(filters.followup || '').trim();
-  const nowMs = Date.now();
   const byAgent = new Map();
-  const sourceSet = new Set();
-  let unassignedCount = 0;
-  let totalLeads = 0;
+  const keyLookup = new Map();
+  const accountNameByEmail = new Map();
+  (agentAccounts || []).forEach(a => {
+    const em = String(a.email || '').trim().toLowerCase();
+    const nm = String(a.name || '').trim();
+    if (em && nm) accountNameByEmail.set(em, nm);
+  });
 
-  for (const r of rawRows) {
-    if (isInactiveLead(r)) continue;
-    const rawAgent = String(r.agent || '').trim();
-    const isUnassigned = !rawAgent || rawAgent.toLowerCase() === 'unassigned';
-    const agentKey = isUnassigned ? 'Unassigned' : rawAgent;
-    const funnel = getSalesFunnelStage(r.stage);
-    const src = String(r.source || '').trim();
-    if (src) sourceSet.add(src);
-
-    if (fStage && funnel !== fStage) continue;
-    if (fSource && src.toLowerCase() !== fSource) continue;
-    if (fDate && !String(r.createdAt || r.db_created_at || '').startsWith(fDate)) continue;
-    if (fFollowup === 'needs-followup') {
-      const fuMs = Date.parse(r.followUpDate || r.createdAt || r.db_created_at || '') || 0;
-      if (fuMs && (nowMs - fuMs) < 3 * 86400000) continue;
-    }
-
-    totalLeads++;
-    if (isUnassigned) unassignedCount++;
-    if (!byAgent.has(agentKey)) {
-      byAgent.set(agentKey, {
-        agent: agentKey,
-        isUnassigned,
+  const ensureAgentRec = (name, meta = {}) => {
+    if (!byAgent.has(name)) {
+      byAgent.set(name, {
+        agent: name,
+        email: meta.email || '',
+        team: meta.team || '',
+        agentStatus: meta.agentStatus || '',
+        applicationStatus: meta.applicationStatus || '',
+        image: meta.image || '',
+        isUnassigned: !!meta.isUnassigned,
         total: 0,
         closedSales: 0,
         siteTour: 0,
@@ -692,7 +747,37 @@ async function getAdminLeadsSummaryForSession(token, filters = {}) {
         activePipeline: 0
       });
     }
-    const rec = byAgent.get(agentKey);
+    return byAgent.get(name);
+  };
+
+  (rosterRes.roster || []).forEach(ra => {
+    const displayName = ra.name || accountNameByEmail.get(ra.email) || ra.email;
+    ensureAgentRec(displayName, ra);
+    if (ra.name) keyLookup.set(ra.name.trim().toLowerCase(), displayName);
+    if (ra.email) keyLookup.set(ra.email.trim().toLowerCase(), displayName);
+    const accName = ra.email ? accountNameByEmail.get(ra.email) : '';
+    if (accName) keyLookup.set(accName.toLowerCase(), displayName);
+  });
+
+  const sourceSet = new Set();
+  let unassignedCount = 0;
+  let totalLeads = 0;
+
+  for (const r of rawRows) {
+    if (isInactiveLead(r)) continue;
+    const rawAgent = String(r.agent || '').trim();
+    const isUnassigned = !rawAgent || rawAgent.toLowerCase() === 'unassigned';
+    const mappedName = isUnassigned ? 'Unassigned' : (keyLookup.get(rawAgent.toLowerCase()) || rawAgent);
+    const funnel = getSalesFunnelStage(r.stage);
+    const src = String(r.source || '').trim();
+    if (src) sourceSet.add(src);
+
+    if (fStage && funnel !== fStage) continue;
+    if (fSource && src.toLowerCase() !== fSource) continue;
+
+    totalLeads++;
+    if (isUnassigned) unassignedCount++;
+    const rec = ensureAgentRec(mappedName, { isUnassigned });
     rec.total++;
     if (funnel === 'Closed Sales') rec.closedSales++;
     else if (funnel === 'Site Tour') { rec.siteTour++; rec.activePipeline++; }
@@ -707,6 +792,8 @@ async function getAdminLeadsSummaryForSession(token, filters = {}) {
     agents,
     unassignedCount,
     totalLeads,
+    rosterOk: rosterRes.ok,
+    rosterError: rosterRes.error || '',
     sources: Array.from(sourceSet).sort((a, b) => a.localeCompare(b))
   };
 }
@@ -1774,22 +1861,31 @@ async function getAdminCalendarOverview(token, params = {}) {
     const filterEmail = String(params.agentEmail || '').trim().toLowerCase();
     const search = String(params.search || '').trim().toLowerCase();
 
-    const [allNotes, agentAccounts] = await Promise.all([
+    const [allNotes, agentAccounts, rosterRes] = await Promise.all([
       loadAllCalendarNotes_(),
-      getCachedAgentsAccounts().catch(() => [])
+      getCachedAgentsAccounts().catch(() => []),
+      getCanonicalAgentRoster_(params.forceRefresh === true)
     ]);
 
     const nameByEmail = new Map();
-    const activeAgents = [];
+    const activeAgentsMap = new Map();
+    (rosterRes.roster || []).forEach(ra => {
+      const em = String(ra.email || '').trim().toLowerCase();
+      const nm = String(ra.name || em).trim();
+      if (!em) return;
+      nameByEmail.set(em, nm);
+      activeAgentsMap.set(em, { email: em, name: nm, agentStatus: ra.agentStatus || '' });
+    });
     (agentAccounts || []).forEach(a => {
       const em = String(a.email || '').trim().toLowerCase();
       const nm = String(a.name || em).trim();
       if (!em) return;
-      nameByEmail.set(em, nm);
-      if (String(a.status || 'active').trim().toLowerCase() === 'active') {
-        activeAgents.push({ email: em, name: nm });
+      if (!nameByEmail.has(em)) nameByEmail.set(em, nm);
+      if (!rosterRes.ok && String(a.status || 'active').trim().toLowerCase() === 'active' && !activeAgentsMap.has(em)) {
+        activeAgentsMap.set(em, { email: em, name: nm, agentStatus: '' });
       }
     });
+    const activeAgents = Array.from(activeAgentsMap.values());
 
     const agentsWithToday = new Set();
     let totalFollowUpsToday = 0;

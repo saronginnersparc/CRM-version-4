@@ -730,38 +730,78 @@
   }
 
   var ADMIN_LEADS_SUMMARY_ = null;
-  var ADMIN_AGENT_LEADS_CACHE_ = Object.create(null);
-  var ADMIN_STAGE_ORDER_ = ['Closed Sales', 'Site Tour', 'Presentation Stage', 'Qualifying Stage', 'Inquiry Stage'];
+  var ADMIN_SELECTED_AGENT_ = null;
 
-  function setAdminLeadsMode_(enabled) {
+  function setAdminLeadsMode_(mode) {
+    // mode: 'overview' | 'agent-leads' | false (Agent operational)
     var addBtn = document.getElementById('btn-add-lead');
-    if (addBtn) addBtn.style.display = (enabled || (typeof isItRole === 'function' && isItRole())) ? 'none' : '';
+    if (addBtn) addBtn.style.display = (mode || (typeof isItRole === 'function' && isItRole())) ? 'none' : '';
     var titleEl = document.getElementById('leads-page-title');
     var subEl = document.getElementById('leads-page-subtitle');
-    if (titleEl) titleEl.textContent = enabled ? 'Leads Overview' : 'Leads';
-    if (subEl) subEl.textContent = enabled ? 'Agent workload, pipeline stages, and assigned leads' : 'Prospective buyers and inquiries';
+    if (titleEl) titleEl.textContent = mode === 'overview' ? 'Leads Overview' : (mode === 'agent-leads' ? (ADMIN_SELECTED_AGENT_ + ' — Leads') : 'Leads');
+    if (subEl) subEl.textContent = mode === 'overview' ? 'Canonical agent roster, workload, and pipeline stages'
+      : (mode === 'agent-leads' ? 'Assigned leads for selected agent' : 'Prospective buyers and inquiries');
+
     var adminWrap = document.getElementById('admin-leads-overview');
-    if (adminWrap) adminWrap.hidden = !enabled;
+    if (adminWrap) adminWrap.hidden = (mode !== 'overview');
+    var agentBar = document.getElementById('admin-agent-view-bar');
+    if (agentBar) agentBar.hidden = (mode !== 'agent-leads');
+
+    var showLeadTable = (mode !== 'overview');
     ['#page-leads > .search-bar', '#page-leads .leads-view-toolbar', '#leads-table-view', '#leads-board', '#leads-pagination'].forEach(function (sel) {
       var el = document.querySelector(sel);
-      if (el) el.style.display = enabled ? 'none' : '';
+      if (el) el.style.display = showLeadTable ? '' : 'none';
     });
+    var unassBtn = document.getElementById('unassigned-toggle-btn');
+    if (unassBtn) unassBtn.style.display = mode ? 'none' : '';
+  }
+
+  function backToAdminLeadsOverview_() {
+    ADMIN_SELECTED_AGENT_ = null;
+    loadAdminLeadsOverview_();
+  }
+
+  function openAdminAgentLeads_(agentName) {
+    ADMIN_SELECTED_AGENT_ = agentName;
+    setAdminLeadsMode_('agent-leads');
+    var title = document.getElementById('admin-agent-view-title');
+    if (title) title.textContent = agentName + ' — Leads';
+    var metaEl = document.getElementById('admin-agent-view-meta');
+    var info = ADMIN_LEADS_SUMMARY_ && (ADMIN_LEADS_SUMMARY_.agents || []).find(function (a) { return a.agent === agentName; });
+    if (metaEl) metaEl.textContent = info ? [info.agentStatus, info.team].filter(Boolean).join(' · ') : '';
+
+    var ticket = beginLoad('leads');
+    renderLeadsTableHeader();
+    showLeadsSkeleton_();
+    google.script.run.withSuccessHandler(function (res) {
+      if (isStale(ticket) || ADMIN_SELECTED_AGENT_ !== agentName) return;
+      if (!res || !res.ok) { onError(res); showLeadsLoadError_(res); return; }
+      LEADS = res.data || [];
+      LEADS_LOADED_AT = Date.now();
+      populateLeadFilterOptions();
+      renderLeads();
+    }).withFailureHandler(function (err) {
+      if (!isStale(ticket)) { onError(err); showLeadsLoadError_(err); }
+    }).getAdminAgentLeadsForSession(CURRENT_USER.calendarToken, agentName, {});
   }
 
   function loadAdminLeadsOverview_(callback) {
     var ticket = beginLoad('leads');
-    setAdminLeadsMode_(true);
-    ADMIN_AGENT_LEADS_CACHE_ = Object.create(null);
+    ADMIN_SELECTED_AGENT_ = null;
+    setAdminLeadsMode_('overview');
     var filters = {
       stage: (document.getElementById('admin-leads-filter-stage') || {}).value || '',
-      source: (document.getElementById('admin-leads-filter-source') || {}).value || '',
-      date: (document.getElementById('admin-leads-filter-date') || {}).value || '',
-      followup: (document.getElementById('admin-leads-filter-followup') || {}).value || ''
+      source: (document.getElementById('admin-leads-filter-source') || {}).value || ''
     };
     google.script.run.withSuccessHandler(function (res) {
-      if (isStale(ticket)) return;
+      if (isStale(ticket) || ADMIN_SELECTED_AGENT_) return;
       if (!res || !res.ok) { onError(res); return; }
       ADMIN_LEADS_SUMMARY_ = res;
+      var errEl = document.getElementById('admin-roster-error');
+      if (errEl) {
+        errEl.hidden = !res.rosterError;
+        if (res.rosterError) errEl.textContent = 'Roster warning: ' + res.rosterError;
+      }
       var agentSel = document.getElementById('admin-leads-filter-agent');
       if (agentSel) {
         var cur = agentSel.value;
@@ -803,91 +843,26 @@
     if (distBody) {
       distBody.innerHTML = list.length
         ? list.map(function (a) {
-            return '<tr><td><strong>' + escapeHtml(a.agent) + '</strong></td><td>' + a.total + '</td><td>' + a.closedSales + '</td><td>' + a.activePipeline + '</td></tr>';
+            return '<tr>' +
+              '<td><button type="button" class="btn-link" style="background:none;border:none;padding:0;color:#1a2b6d;font-weight:700;cursor:pointer;text-decoration:underline;" onclick="openAdminAgentLeads_(\'' + escapeHtml(a.agent).replace(/'/g, "\\'") + '\')">' + escapeHtml(a.agent) + '</button></td>' +
+              '<td>' + escapeHtml(a.agentStatus || (a.isUnassigned ? 'Unassigned' : '—')) + '</td>' +
+              '<td>' + escapeHtml(a.team || '—') + '</td>' +
+              '<td><strong>' + a.total + '</strong></td>' +
+              '<td>' + a.closedSales + '</td>' +
+              '<td>' + a.activePipeline + '</td>' +
+            '</tr>';
           }).join('')
-        : '<tr><td colspan="4" style="text-align:center;color:#64748b;padding:16px;">No matching leads found.</td></tr>';
+        : '<tr><td colspan="6" style="text-align:center;color:#64748b;padding:16px;">No matching agents or leads found.</td></tr>';
     }
-
-    var groupsEl = document.getElementById('admin-agent-groups');
-    if (groupsEl) {
-      groupsEl.innerHTML = list.map(function (a) {
-        var safeId = 'admin-agent-' + encodeURIComponent(a.agent).replace(/[^a-zA-Z0-9_-]/g, '_');
-        return '<div class="card" style="padding:14px 16px;">' +
-          '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;cursor:pointer;" onclick="toggleAdminAgentCard_(\'' + escapeHtml(a.agent).replace(/'/g, "\\'") + '\', \'' + safeId + '\')">' +
-            '<div><strong style="font-size:15px;">' + escapeHtml(a.agent) + ' — ' + a.total + ' leads</strong></div>' +
-            '<div style="display:flex;gap:6px;flex-wrap:wrap;font-size:12px;">' +
-              '<span class="pill pill-closed">' + a.closedSales + ' Closed</span>' +
-              '<span class="pill">' + a.siteTour + ' Site Tour</span>' +
-              '<span class="pill">' + a.presentation + ' Presentation</span>' +
-              '<span class="pill">' + a.qualifying + ' Qualifying</span>' +
-              '<span class="pill">' + a.inquiry + ' Inquiry</span>' +
-            '</div>' +
-          '</div>' +
-          '<div id="' + safeId + '" hidden style="margin-top:12px;border-top:1px solid #e2e8f0;padding-top:10px;"></div>' +
-        '</div>';
-      }).join('');
-    }
-  }
-
-  function toggleAdminAgentCard_(agentName, containerId) {
-    var box = document.getElementById(containerId);
-    if (!box) return;
-    if (!box.hidden) { box.hidden = true; return; }
-    box.hidden = false;
-    if (ADMIN_AGENT_LEADS_CACHE_[agentName]) {
-      renderAdminAgentExpandedLeads_(box, ADMIN_AGENT_LEADS_CACHE_[agentName]);
-      return;
-    }
-    box.innerHTML = '<div style="color:#64748b;font-size:13px;">Loading ' + escapeHtml(agentName) + ' leads…</div>';
-    var filters = {
-      stage: (document.getElementById('admin-leads-filter-stage') || {}).value || '',
-      source: (document.getElementById('admin-leads-filter-source') || {}).value || '',
-      date: (document.getElementById('admin-leads-filter-date') || {}).value || '',
-      search: (document.getElementById('admin-leads-search') || {}).value || ''
-    };
-    google.script.run.withSuccessHandler(function (res) {
-      if (!res || !res.ok) { box.innerHTML = '<div style="color:var(--danger);">' + escapeHtml((res && res.error) || 'Failed to load agent leads.') + '</div>'; return; }
-      ADMIN_AGENT_LEADS_CACHE_[agentName] = res.data || [];
-      (res.data || []).forEach(function (l) {
-        if (!LEADS.some(function (x) { return String(x.id) === String(l.id); })) LEADS.push(l);
-      });
-      renderAdminAgentExpandedLeads_(box, ADMIN_AGENT_LEADS_CACHE_[agentName]);
-    }).withFailureHandler(function (err) {
-      box.innerHTML = '<div style="color:var(--danger);">' + escapeHtml((err && err.message) || 'Failed to load agent leads.') + '</div>';
-    }).getAdminAgentLeadsForSession(CURRENT_USER.calendarToken, agentName, filters);
-  }
-
-  function renderAdminAgentExpandedLeads_(box, rows) {
-    var q = ((document.getElementById('admin-leads-search') || {}).value || '').trim().toLowerCase();
-    var filtered = q ? rows.filter(function (r) {
-      return ((r.name || '') + ' ' + (r.contact || '') + ' ' + (r.email || '') + ' ' + (r.location || '')).toLowerCase().indexOf(q) !== -1;
-    }) : rows;
-    if (!filtered.length) { box.innerHTML = '<div style="color:#64748b;font-size:13px;">No leads match the current filters.</div>'; return; }
-    var html = '';
-    ADMIN_STAGE_ORDER_.forEach(function (stage) {
-      var group = filtered.filter(function (l) { return getSalesFunnelStage(l.stage) === stage; });
-      if (!group.length) return;
-      html += '<div style="margin-bottom:10px;"><div style="font-size:12px;font-weight:700;color:#475569;margin-bottom:4px;">' + escapeHtml(stage) + ' (' + group.length + ')</div>' +
-        '<div class="table-wrap"><table><thead><tr><th>Name</th><th>Contact</th><th>Project</th><th>Budget</th><th>Source</th><th>Action</th></tr></thead><tbody>' +
-        group.map(function (l) {
-          return '<tr><td><strong>' + escapeHtml(l.name) + '</strong></td><td>' + escapeHtml(l.contact || l.email || '—') + '</td><td>' + escapeHtml(l.location || '—') + '</td><td>' + fmtMoney(l.budget) + '</td><td>' + escapeHtml(l.source || '—') + '</td><td><button type="button" class="btn btn-outline" style="padding:4px 10px;font-size:12px;" onclick="openLeadDetails(\'' + escapeHtml(l.id) + '\')">View / Reassign</button></td></tr>';
-        }).join('') +
-        '</tbody></table></div></div>';
-    });
-    box.innerHTML = html;
-  }
-
-  function filterAdminExpandedLeads_() {
-    Object.keys(ADMIN_AGENT_LEADS_CACHE_).forEach(function (agentName) {
-      var safeId = 'admin-agent-' + encodeURIComponent(agentName).replace(/[^a-zA-Z0-9_-]/g, '_');
-      var box = document.getElementById(safeId);
-      if (box && !box.hidden) renderAdminAgentExpandedLeads_(box, ADMIN_AGENT_LEADS_CACHE_[agentName]);
-    });
   }
 
   // ============= LOAD LEADS (FIXED: shows button for both roles) =============
   function loadLeads(callback) {
     if (typeof isAdmin === 'function' && isAdmin()) {
+      if (ADMIN_SELECTED_AGENT_) {
+        openAdminAgentLeads_(ADMIN_SELECTED_AGENT_);
+        return;
+      }
       loadAdminLeadsOverview_(callback);
       return;
     }

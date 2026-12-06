@@ -906,9 +906,10 @@ function setAdminCalendarMode_(enabled) {
 }
 
 function loadAdminCalendarOverview_() {
+  var ticket = beginLoad('adminCalendar');
   setAdminCalendarMode_(true);
   var body = document.getElementById('admin-calendar-body');
-  if (body && !ADMIN_CAL_DATA_) body.innerHTML = '<div class="empty-state">Loading team calendar notes…</div>';
+  if (body) body.innerHTML = '<div class="empty-state">Loading team calendar notes…</div>';
   var params = {
     agentEmail: (document.getElementById('acal-filter-agent') || {}).value || '',
     startDate: (document.getElementById('acal-start-date') || {}).value || '',
@@ -916,6 +917,7 @@ function loadAdminCalendarOverview_() {
     search: (document.getElementById('acal-search') || {}).value || ''
   };
   google.script.run.withSuccessHandler(function (res) {
+    if (isStale(ticket)) return;
     if (!res || !res.ok) {
       if (body) body.innerHTML = '<div class="empty-state" style="color:var(--danger);">' + calendarEscape((res && res.error) || 'Unable to load admin calendar.') + '</div>';
       return;
@@ -935,6 +937,7 @@ function loadAdminCalendarOverview_() {
     }
     renderAdminCalendarOverview_();
   }).withFailureHandler(function (err) {
+    if (isStale(ticket)) return;
     if (body) body.innerHTML = '<div class="empty-state" style="color:var(--danger);">' + calendarEscape((err && err.message) || 'Unable to load admin calendar.') + '</div>';
   }).getAdminCalendarOverview(CURRENT_USER.calendarToken, params);
 }
