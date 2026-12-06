@@ -6,6 +6,7 @@
 // Old Main Lead Center spreadsheet is retired and never accessed.
 // Includes in-flight & short-window duplicate-lead guards for addLeadForSession.
 const crypto = require('crypto');
+const landingPages = require('../lib/landing-pages');
 
 const SUPABASE_URL = String(process.env.SUPABASE_URL || '').replace(/\/$/, '');
 const SUPABASE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY || '');
@@ -8799,7 +8800,41 @@ async function markAllNotificationsRead(token) {
   }
 }
 
+async function runLandingPageSync(token, opts = {}) {
+  const user = verifyItRoleForFbPages_(token);
+  if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
+  const report = await landingPages.syncLandingPageSources({ sbSelectAll, sbFetch }, opts || {});
+  if (report && (report.inserted > 0 || report.enriched > 0)) invalidateMemo('leads:');
+  return report;
+}
+
+async function getLandingPageSyncStatus(token) {
+  const user = verifyItRoleForFbPages_(token);
+  if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
+  const rows = await sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.desc').catch(() => []);
+  let state = { updatedAt: '', sources: {} };
+  for (const r of rows) {
+    try {
+      const p = JSON.parse(r.submission || '{}');
+      if (p && p.__type === 'landing-page-sync-state') {
+        state = p;
+        break;
+      }
+    } catch {}
+  }
+  const summary = {
+    configured: landingPages.LANDING_PAGE_SOURCE_REGISTRY.length,
+    buyerCandidates: landingPages.LANDING_PAGE_SOURCE_REGISTRY.filter(s => landingPages.BUYER_FAMILIES.has(s.family)).length,
+    recruitmentExcluded: landingPages.LANDING_PAGE_SOURCE_REGISTRY.filter(s => s.family === 'RECRUITMENT').length,
+    enabled: landingPages.LANDING_PAGE_SOURCE_REGISTRY.filter(s => s.enabled).length,
+    blockedOrNeedsMapping: landingPages.LANDING_PAGE_SOURCE_REGISTRY.filter(s => !s.enabled && !s.excluded).length
+  };
+  return { ok: true, summary, lastSync: state.updatedAt || '', sources: state.sources || {} };
+}
+
 const HANDLERS = {
+  runLandingPageSync,
+  getLandingPageSyncStatus,
   getSupportReportCatalog,
   submitProblemReport,
   getSupportReports,
