@@ -1572,6 +1572,36 @@ async function fetchGa4DirectBatch_(pid, days, accessToken) {
   }
 }
 
+async function callAnalyticsBridge_(days) {
+  const bridgeUrl = String(process.env.ANALYTICS_BRIDGE_WEBAPP_URL || '').trim();
+  if (!bridgeUrl) return null;
+  const bridgeSecret = String(
+    process.env.ANALYTICS_BRIDGE_SECRET ||
+    process.env.CRM_BRIDGE_SECRET ||
+    ''
+  ).trim();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 10000);
+  try {
+    const res = await fetch(bridgeUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      redirect: 'follow',
+      body: JSON.stringify({ action: 'getAnalyticsReport', days, bridgeSecret }),
+      signal: ctrl.signal
+    });
+    if (!res.ok) throw new Error(`Analytics bridge HTTP ${res.status}`);
+    const json = await res.json();
+    if (!json || !json.ok) throw new Error((json && json.error) || 'Analytics bridge rejected request.');
+    return json;
+  } catch (err) {
+    if (err && err.name === 'AbortError') throw new Error('Analytics bridge request timed out after 10s.');
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function getAnalyticsReport(adminEmail, days, forceRefresh) {
   try {
     await requireActiveAdmin(adminEmail);
@@ -1580,10 +1610,18 @@ async function getAnalyticsReport(adminEmail, days, forceRefresh) {
     if (forceRefresh === true) invalidateMemo(cacheKey);
 
     return await memoRead(cacheKey, GA_CACHE_TTL_MS, async () => {
+      if (String(process.env.ANALYTICS_BRIDGE_WEBAPP_URL || '').trim()) {
+        const bridged = await callAnalyticsBridge_(d);
+        if (bridged && bridged.data && !bridged.data.fetchedAt) {
+          bridged.data.fetchedAt = new Date().toISOString();
+        }
+        return bridged;
+      }
+
       const pid = String(process.env.GA4_PROPERTY_ID || '').trim();
       const saRaw = String(process.env.GA4_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '').trim();
       if (!pid || !saRaw) {
-        throw new Error('GA4 analytics is not configured on Vercel (set GA4_PROPERTY_ID and GA4_SERVICE_ACCOUNT_JSON).');
+        throw new Error('GA4 analytics is not configured (set ANALYTICS_BRIDGE_WEBAPP_URL or GA4_PROPERTY_ID + GA4_SERVICE_ACCOUNT_JSON).');
       }
       const accessToken = await getGoogleServiceAccountAccessToken_(saRaw);
       const report = await fetchGa4DirectBatch_(pid, d, accessToken);

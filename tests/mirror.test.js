@@ -965,3 +965,112 @@ test('GoogleAnalytics UI renders Retry button on error/timeout and caches repeat
   ctx.loadAnalyticsPage(false);
   assert.equal(rpcCalls, 2);
 });
+
+test('Apps Script analytics bridge + Vercel ANALYTICS_BRIDGE_WEBAPP_URL route works without GA4_SERVICE_ACCOUNT_JSON', async () => {
+  const gaGas = fs.readFileSync(path.join(project, 'GoogleAnalytics.gs'), 'utf8');
+  const props = new Map([['ANALYTICS_BRIDGE_SECRET', 'analytics-sec'], ['GA4_PROPERTY_ID', '987654321']]);
+  let gaMode = 'ok';
+  const gasCtx = vm.createContext({
+    Date,
+    PropertiesService: { getScriptProperties: () => ({ getProperty: k => props.get(k) }) },
+    AnalyticsData: { Properties: { runReport: (body, prop) => {
+      assert.equal(prop, 'properties/987654321');
+      if (gaMode === 'error') throw new Error('GA4 quota exceeded');
+      if (body.dimensions?.[0]?.name === 'eventName') return { rows: [{ dimensionValues: [{ value: 'crm_opened' }], metricValues: [{ value: '9' }, { value: '3' }] }] };
+      if (body.dimensions?.[0]?.name === 'date') return { rows: [{ dimensionValues: [{ value: '20261206' }], metricValues: [{ value: '9' }] }] };
+      if (body.dimensions?.[0]?.name === 'customEvent:user_role') return { rows: [{ dimensionValues: [{ value: 'Admin' }], metricValues: [{ value: '7' }] }] };
+      return { rows: [{ metricValues: [{ value: '3' }, { value: '9' }, { value: '22' }, { value: '30' }] }] };
+    } } },
+    bridgeJsonOutput_: x => x
+  });
+  vm.runInContext(gaGas, gasCtx);
+  vm.runInContext(dispatcher, gasCtx);
+
+  const callBridge = payload => JSON.parse(JSON.stringify(gasCtx.handleBuyerPortalBridgePost_({
+    postData: { contents: JSON.stringify({ action: 'getAnalyticsReport', ...payload }) }
+  })));
+
+  // Wrong secret rejected
+  assert.equal(callBridge({ bridgeSecret: 'wrong', days: 7 }).ok, false);
+  // Invalid days rejected directly at bridge
+  assert.match(callBridge({ bridgeSecret: 'analytics-sec', days: 999 }).error, /Unsupported analytics range/);
+  // Missing GA4_PROPERTY_ID returns explicit error
+  props.delete('GA4_PROPERTY_ID');
+  assert.match(callBridge({ bridgeSecret: 'analytics-sec', days: 28 }).error, /GA4_PROPERTY_ID/);
+  props.set('GA4_PROPERTY_ID', '987654321');
+  // GA4 API error returns explicit error
+  gaMode = 'error';
+  assert.match(callBridge({ bridgeSecret: 'analytics-sec', days: 28 }).error, /GA4 quota exceeded/);
+  gaMode = 'ok';
+
+  // Full Vercel -> ANALYTICS_BRIDGE_WEBAPP_URL -> Apps Script flow without GA4_SERVICE_ACCOUNT_JSON
+  const env = {
+    SUPABASE_URL: 'https://source.invalid',
+    SUPABASE_SERVICE_ROLE_KEY: 'fixture-key',
+    ANALYTICS_BRIDGE_WEBAPP_URL: 'https://analytics-bridge.invalid/exec',
+    ANALYTICS_BRIDGE_SECRET: 'analytics-sec',
+    MIRROR_BRIDGE_WEBAPP_URL: 'https://mirror-bridge.invalid/exec',
+    BUYER_PORTAL_BRIDGE_URL: 'https://buyer-portal.invalid/exec',
+    COPY_BRIDGE_WEBAPP_URL: 'https://copy-bridge.invalid/exec',
+    GA4_PROPERTY_ID: '',
+    GA4_SERVICE_ACCOUNT_JSON: '',
+    GOOGLE_SERVICE_ACCOUNT_JSON: ''
+  };
+  const oldEnv = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
+  const rpcPath = require.resolve('../api/rpc');
+  const prevRpc = require.cache[rpcPath], prevFetch = global.fetch;
+  let bridgeCalls = 0, sbMetricsCalls = 0, otherBridgeCalls = 0, timeoutMode = false;
+  try {
+    Object.assign(process.env, env);
+    global.fetch = async (url, opts) => {
+      if (url === env.ANALYTICS_BRIDGE_WEBAPP_URL) {
+        bridgeCalls++;
+        if (timeoutMode) { const e = new Error('aborted'); e.name = 'AbortError'; throw e; }
+        return Response.json(callBridge(JSON.parse(opts.body)));
+      }
+      if (url.startsWith(env.SUPABASE_URL + '/rest/v1/Admin_Accounts')) {
+        return Response.json([{ email: 'admin@test.local', status: 'active' }]);
+      }
+      if (url.startsWith(env.SUPABASE_URL)) { sbMetricsCalls++; return Response.json([]); }
+      otherBridgeCalls++;
+      return Response.json({ ok: false });
+    };
+    delete require.cache[rpcPath];
+    const rpc = require(rpcPath);
+    const invoke = (method, ...args) => new Promise(resolve => {
+      rpc({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+
+    for (const d of [7, 28, 90]) {
+      const r = await invoke('getAnalyticsReport', 'admin@test.local', d, false);
+      assert.equal(r.ok, true);
+      assert.equal(r.data.days, d);
+      assert.equal(r.data.totals.activeUsers, 3);
+      assert.equal(r.data.events[0].name, 'crm_opened');
+      assert.equal(r.data.daily[0].date, '20261206');
+      assert.equal(r.data.roles[0].role, 'Admin');
+    }
+    assert.equal(bridgeCalls, 3);
+    assert.equal(sbMetricsCalls, 0);
+    assert.equal(otherBridgeCalls, 0);
+
+    // Cached second request does not call bridge
+    const cached = await invoke('getAnalyticsReport', 'admin@test.local', 28, false);
+    assert.equal(cached.ok, true);
+    assert.equal(bridgeCalls, 3);
+
+    // Refresh bypasses cache
+    await invoke('getAnalyticsReport', 'admin@test.local', 28, true);
+    assert.equal(bridgeCalls, 4);
+
+    // Timeout returns clean error
+    timeoutMode = true;
+    const timedOut = await invoke('getAnalyticsReport', 'admin@test.local', 7, true);
+    assert.equal(timedOut.ok, false);
+    assert.match(timedOut.error, /timed out/);
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});
