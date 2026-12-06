@@ -817,6 +817,22 @@
     System Monitor
   </div>
 
+  <div
+    class="nav-item"
+    id="nav-it-fb-pages"
+    data-page="it-fb-pages"
+    role="button"
+    tabindex="0"
+    style="display:none;"
+  >
+    <span class="ic">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z"/>
+      </svg>
+    </span>
+    Facebook Pages
+  </div>
+
   <div class="crm-sidebar-bottom">
     <button
       type="button"
@@ -1135,7 +1151,6 @@
           <div class="page-header-actions" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
             <a class="btn btn-outline" href="https://docs.google.com/spreadsheets/d/1iW7QBTdePbT05Id-Dk7scd5vDKe0pO29x7702E7Vtjk/edit?gid=0#gid=0" target="_blank" rel="noopener noreferrer">Open Spreadsheet &#8599;</a>
             <button type="button" class="btn btn-outline" onclick="loadAgentsPage(true)">&#8635; Refresh</button>
-            <button type="button" class="btn btn-outline" id="btn-manage-fb-pages" style="display:none;" onclick="openGlobalFbPagesModal()">Manage Facebook Pages</button>
             <button type="button" class="btn btn-primary" id="btn-add-agent" onclick="openAddAgentModal()">+ Add Agent</button>
           </div>
         </div>
@@ -1295,9 +1310,10 @@
               <h3 style="margin:0;font-size:15px;">Messenger Capture (Separate from Database Mirror)</h3>
               <small style="color:#64748b;">Facebook Page inbox lead capture runs independently of Supabase &rarr; Google Sheets sync.</small>
             </div>
-            <div style="display:flex;align-items:center;gap:8px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <span id="it-job-cap-status">Not Run Yet</span>
               <button type="button" id="it-btn-capture" class="btn btn-outline" onclick="triggerItManualCapture()">Run Messenger Capture</button>
+              <button type="button" class="btn btn-outline" onclick="loadPage('it-fb-pages')">Facebook Pages &rarr;</button>
             </div>
           </div>
           <div id="it-job-cap-meta" style="padding:10px 16px 14px;font-size:12.5px;color:#475569;line-height:1.5;">Waiting for data…</div>
@@ -1328,6 +1344,82 @@
           <summary style="cursor:pointer;font-weight:600;color:#334155;">Technical details</summary>
           <div id="it-tech-details-body" style="margin-top:10px;white-space:pre-wrap;font-family:monospace;font-size:11.5px;line-height:1.5;">No technical details loaded yet.</div>
         </details>
+      </div>
+
+      <!-- ---------------- IT FACEBOOK PAGES (IT ONLY) ---------------- -->
+      <div class="page" id="page-it-fb-pages">
+        <div class="page-head">
+          <div>
+            <h1>Facebook Pages</h1>
+            <p class="subtitle">Manage Meta Page connections, tokens, webhooks, and Agent assignments.</p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="btn btn-outline" id="gfb-verify-all-btn" onclick="loadGlobalFbPages_(true)">&#8635; Verify All Pages</button>
+            <button type="button" class="btn btn-primary" onclick="toggleGlobalFbSingleForm_(true)">+ Add Facebook Page</button>
+          </div>
+        </div>
+
+        <div id="gfb-single-panel" class="card" hidden style="margin-bottom:16px;background:#f8fafc;border:1px solid var(--border);">
+          <h3 id="gfb-single-title" style="margin:0 0 12px;font-size:15px;">Add / Update Facebook Page</h3>
+          <input type="hidden" id="gfb-editing-id" value="">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;">
+            <div class="field"><label>Page Name</label><input id="gfb-page-name" placeholder="e.g. Inner SPARC Cavite"></div>
+            <div class="field"><label>Page ID</label><input id="gfb-page-id" inputmode="numeric" placeholder="Numeric Facebook Page ID"></div>
+            <div class="field"><label>Page Access Token</label><input id="gfb-page-token" type="password" autocomplete="off" placeholder="Paste Page access token"></div>
+            <div class="field"><label>Meta API Version</label><input id="gfb-page-version" value="v26.0" placeholder="v26.0"></div>
+            <div class="field"><label>Status</label><select id="gfb-page-status"><option value="active">Active</option><option value="inactive">Inactive</option></select></div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;align-items:center;">
+            <button type="button" class="btn btn-primary" id="gfb-single-save-btn" onclick="submitGlobalFbSinglePage()">Verify &amp; Save Page</button>
+            <button type="button" class="btn btn-outline" onclick="toggleGlobalFbSingleForm_(false)">Cancel</button>
+            <span id="gfb-single-status" style="font-size:13px;color:var(--text-soft);"></span>
+          </div>
+        </div>
+
+        <details id="gfb-bulk-panel" class="card" style="margin-bottom:16px;background:#f8fafc;border:1px solid var(--border);">
+          <summary style="cursor:pointer;font-weight:700;font-size:15px;color:var(--navy-dark);">Bulk Add Pages (Meta Graph API JSON)</summary>
+          <p style="font-size:13px;color:var(--text-soft);margin:10px 0;">Paste the JSON output from Meta Graph API Explorer (<code>me/accounts?fields=id,name,access_token</code>). Existing <code>page_id</code> records are updated safely without duplicates.</p>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+            <label style="font-size:13px;font-weight:600;">API Version: <input id="gfb-bulk-version" value="v26.0" style="width:96px;margin-left:4px;padding:6px 10px;border:1px solid var(--border);border-radius:8px;"></label>
+          </div>
+          <textarea id="gfb-bulk-json" rows="4" style="width:100%;padding:10px;border:1px solid var(--border);border-radius:8px;font-family:monospace;font-size:12.5px;" placeholder='{ "data": [ { "id": "123456789", "name": "My Page", "access_token": "..." } ] }'></textarea>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;">
+            <button type="button" class="btn btn-primary" id="gfb-bulk-btn" onclick="submitGlobalFbBulkImport()">Import &amp; Verify Pages</button>
+            <span id="gfb-bulk-status" style="font-size:13px;color:var(--text-soft);"></span>
+          </div>
+          <div id="gfb-bulk-report" class="table-wrap" hidden style="margin-top:12px;">
+            <table>
+              <thead><tr><th>Page</th><th>Added</th><th>Token</th><th>Webhook</th><th>Auto-Capture</th></tr></thead>
+              <tbody id="gfb-bulk-report-body"></tbody>
+            </table>
+          </div>
+        </details>
+
+        <div class="search-bar" style="margin-bottom:12px;align-items:center;">
+          <input type="search" id="gfb-dir-search" placeholder="Search connected Pages by name or ID..." oninput="renderGlobalFbPagesDirectory_()">
+          <span id="gfb-dir-summary" style="font-size:13px;color:var(--text-soft);white-space:nowrap;"></span>
+        </div>
+
+        <div class="card">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Page Name</th>
+                  <th>Page ID</th>
+                  <th>Token Status</th>
+                  <th>Messenger / Webhook</th>
+                  <th>Assigned Agents</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="gfb-dir-body">
+                <tr><td colspan="7" style="text-align:center;padding:20px;color:var(--text-soft);">Loading Facebook Pages…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
 
       <!-- ---------------- IT AGENT ACTIVITY & RAFFLE RANK ---------------- -->
@@ -1514,84 +1606,6 @@
       <div class="modal-actions">
         <button type="button" class="btn btn-outline" onclick="closeModal('modal-agent-fb-pages')">Cancel</button>
         <button type="button" class="btn btn-primary" id="agent-fb-save-btn" onclick="saveAgentFbPageAccess()">Save Page Access</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Global Facebook Page Manager Modal (Admin) -->
-  <div class="modal-overlay" id="modal-global-fb-pages">
-    <div class="modal" style="max-width:920px;">
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
-        <div>
-          <h2 style="margin:0;">Facebook Pages</h2>
-          <p style="margin:4px 0 0;font-size:13px;color:var(--text-soft);">Add, bulk-import, verify, and manage connected Facebook Pages. Tokens are never displayed after save.</p>
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button type="button" class="btn btn-outline" id="gfb-verify-all-btn" onclick="loadGlobalFbPages_(true)">&#8635; Verify All Pages</button>
-          <button type="button" class="btn btn-primary" onclick="toggleGlobalFbSingleForm_(true)">+ Add Facebook Page</button>
-        </div>
-      </div>
-
-      <div id="gfb-single-panel" class="card" hidden style="margin-bottom:14px;padding:16px;background:#f8fafc;border:1px solid var(--border);">
-        <h3 id="gfb-single-title" style="margin:0 0 10px;font-size:15px;">Add / Update Facebook Page</h3>
-        <input type="hidden" id="gfb-editing-id" value="">
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;">
-          <div class="field"><label>Page Name</label><input id="gfb-page-name" placeholder="e.g. Inner SPARC Cavite"></div>
-          <div class="field"><label>Page ID</label><input id="gfb-page-id" inputmode="numeric" placeholder="Numeric Facebook Page ID"></div>
-          <div class="field"><label>Page Access Token</label><input id="gfb-page-token" type="password" autocomplete="off" placeholder="Paste Page access token"></div>
-          <div class="field"><label>Meta API Version</label><input id="gfb-page-version" value="v26.0" placeholder="v26.0"></div>
-          <div class="field"><label>Status</label><select id="gfb-page-status"><option value="active">Active</option><option value="inactive">Inactive</option></select></div>
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center;">
-          <button type="button" class="btn btn-primary" id="gfb-single-save-btn" onclick="submitGlobalFbSinglePage()">Verify &amp; Save Page</button>
-          <button type="button" class="btn btn-outline" onclick="toggleGlobalFbSingleForm_(false)">Cancel</button>
-          <span id="gfb-single-status" style="font-size:12.5px;color:var(--text-soft);"></span>
-        </div>
-      </div>
-
-      <details id="gfb-bulk-panel" style="margin-bottom:14px;padding:12px 14px;background:#f8fafc;border:1px solid var(--border);border-radius:10px;">
-        <summary style="cursor:pointer;font-weight:700;font-size:14px;color:var(--navy-dark);">Bulk Add Pages (Meta Graph API JSON)</summary>
-        <p style="font-size:12.5px;color:var(--text-soft);margin:8px 0;">Paste the JSON output from Meta Graph API Explorer (<code>me/accounts?fields=id,name,access_token</code>). Existing <code>page_id</code> records are updated safely without duplicates.</p>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
-          <label style="font-size:12.5px;font-weight:600;">API Version: <input id="gfb-bulk-version" value="v26.0" style="width:90px;margin-left:4px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;"></label>
-        </div>
-        <textarea id="gfb-bulk-json" rows="4" style="width:100%;padding:10px;border:1px solid var(--border);border-radius:8px;font-family:monospace;font-size:12px;" placeholder='{ "data": [ { "id": "123456789", "name": "My Page", "access_token": "..." } ] }'></textarea>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;">
-          <button type="button" class="btn btn-primary" id="gfb-bulk-btn" onclick="submitGlobalFbBulkImport()">Import &amp; Verify Pages</button>
-          <span id="gfb-bulk-status" style="font-size:12.5px;color:var(--text-soft);"></span>
-        </div>
-        <div id="gfb-bulk-report" class="table-wrap" hidden style="margin-top:10px;">
-          <table>
-            <thead><tr><th>Page</th><th>Added</th><th>Token</th><th>Webhook</th><th>Auto-Capture</th></tr></thead>
-            <tbody id="gfb-bulk-report-body"></tbody>
-          </table>
-        </div>
-      </details>
-
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
-        <input type="search" id="gfb-dir-search" placeholder="Search connected Pages by name or ID..." oninput="renderGlobalFbPagesDirectory_()" style="flex:1;min-width:200px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px;">
-        <span id="gfb-dir-summary" style="font-size:12.5px;color:var(--text-soft);"></span>
-      </div>
-      <div class="table-wrap" style="max-height:360px;overflow:auto;">
-        <table>
-          <thead>
-            <tr>
-              <th>Page Name</th>
-              <th>Page ID</th>
-              <th>Token Status</th>
-              <th>Messenger / Webhook</th>
-              <th>Assigned Agents</th>
-              <th>Status</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody id="gfb-dir-body">
-            <tr><td colspan="7" style="text-align:center;padding:18px;color:var(--text-soft);">Loading Facebook Pages…</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <div class="modal-actions" style="margin-top:14px;">
-        <button type="button" class="btn btn-outline" onclick="closeModal('modal-global-fb-pages')">Close</button>
       </div>
     </div>
   </div>

@@ -3764,6 +3764,7 @@ async function getBulkPageAccessMatrix(token) {
       pages: pages.map(p => ({
         id: p.id,
         name: p.name,
+        status: p.status || 'active',
         agentEmails: Array.isArray(p.agentEmails) ? p.agentEmails : []
       })),
       agents: activeAgents
@@ -4128,10 +4129,16 @@ async function syncFbPageAccessRow_(pageId, pageName, updatedBy) {
   } catch (ignore) {}
 }
 
+function verifyItRoleForFbPages_(token) {
+  const session = verifySession(token);
+  if (session.role !== 'it') return null;
+  return { email: String(session.email || '').trim().toLowerCase(), role: 'it' };
+}
+
 async function connectFacebookPage(token, data) {
   try {
-    const user = await inboxVerifyUser(token);
-    if (!user.admin) return { ok: false, error: 'Only an admin can connect Facebook Pages.' };
+    const user = verifyItRoleForFbPages_(token);
+    if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
     const input = data || {};
     const id = String(input.id || '').trim();
     const inputName = String(input.name || '').trim();
@@ -4216,8 +4223,8 @@ async function connectFacebookPage(token, data) {
 
 async function disconnectFacebookPage(token, id) {
   try {
-    const user = await inboxVerifyUser(token);
-    if (!user.admin) return { ok: false, error: 'Only an admin can disconnect Pages.' };
+    const user = verifyItRoleForFbPages_(token);
+    if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
     const pageId = String(id || '').trim();
     if (!/^\d{1,30}$/.test(pageId)) return { ok: false, error: 'Invalid Facebook Page ID.' };
     const allPages = await loadAllFacebookPages();
@@ -4283,8 +4290,8 @@ async function saveFacebookPageAssignments(token, id, emails) {
 
 async function bulkImportFacebookPages(token, rawJson, versionInput) {
   try {
-    const user = await inboxVerifyUser(token);
-    if (!user.admin) return { ok: false, error: 'Only an admin can import Facebook Pages.' };
+    const user = verifyItRoleForFbPages_(token);
+    if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
     const version = String(versionInput || process.env.FACEBOOK_API_VERSION || 'v26.0').trim() || 'v26.0';
     if (!/^v\d{1,2}\.\d$/.test(version)) {
       return { ok: false, error: 'Enter a valid Meta Graph API version (e.g. v26.0).' };
@@ -4393,8 +4400,8 @@ async function bulkImportFacebookPages(token, rawJson, versionInput) {
 
 async function getFacebookPagesDirectory(token, verifyLive) {
   try {
-    const user = await inboxVerifyUser(token);
-    if (!user.admin) return { ok: false, error: 'Only admins can manage Facebook Pages.' };
+    const user = verifyItRoleForFbPages_(token);
+    if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
     const pages = await loadAllFacebookPages();
     const out = [];
     for (let i = 0; i < pages.length; i++) {
@@ -4432,8 +4439,8 @@ async function getFacebookPagesDirectory(token, verifyLive) {
 
 async function verifySingleFacebookPage(token, pageId) {
   try {
-    const user = await inboxVerifyUser(token);
-    if (!user.admin) return { ok: false, error: 'Only admins can verify Facebook Pages.' };
+    const user = verifyItRoleForFbPages_(token);
+    if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
     const id = String(pageId || '').trim();
     const pages = await loadAllFacebookPages();
     const p = pages.find(x => x.id === id);

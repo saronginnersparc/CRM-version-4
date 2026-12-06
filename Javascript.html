@@ -383,13 +383,15 @@
     if (itOnlyLabel) itOnlyLabel.style.display = itRole ? 'block' : 'none';
     var navItMonitor = document.getElementById('nav-it-monitor');
     if (navItMonitor) navItMonitor.style.display = itRole ? 'flex' : 'none';
+    var navItFbPages = document.getElementById('nav-it-fb-pages');
+    if (navItFbPages) navItFbPages.style.display = itRole ? 'flex' : 'none';
     var navItRaffle = document.getElementById('nav-it-raffle');
     if (navItRaffle) navItRaffle.style.display = (itRole || adminRole) ? 'flex' : 'none';
 
     if (itRole) {
       var savedIt = null;
       try { savedIt = JSON.parse(localStorage.getItem('innersparc_page') || 'null'); } catch (e) {}
-      if (savedIt && ['it-monitor', 'it-raffle', 'tech-reports', 'analytics', 'database-storage'].indexOf(savedIt.page) !== -1) {
+      if (savedIt && ['it-monitor', 'it-fb-pages', 'it-raffle', 'tech-reports', 'analytics', 'database-storage'].indexOf(savedIt.page) !== -1) {
         restoreLastPage_();
       } else {
         showItDefaultPage_();
@@ -1067,7 +1069,7 @@
   });
 
     function loadPage(page) {
-    if (['database-storage', 'tech-reports', 'it-monitor'].indexOf(page) !== -1 && !isItRole()) {
+    if (['database-storage', 'tech-reports', 'it-monitor', 'it-fb-pages'].indexOf(page) !== -1 && !isItRole()) {
       showToast('Restricted to IT accounts.', true);
       return;
     }
@@ -1095,6 +1097,7 @@
     if (page === 'tech-reports' && typeof loadTechReportsPage === 'function') loadTechReportsPage();
     if (page === 'database-storage' && typeof loadDatabaseStoragePage === 'function') loadDatabaseStoragePage();
     if (page === 'it-monitor' || page === 'it-raffle') loadItMonitorAndRaffle(false);
+    if (page === 'it-fb-pages' && typeof openItFbPagesPage === 'function') openItFbPagesPage();
   }
 
   var IT_REPORT_CACHE_ = null;
@@ -2695,8 +2698,6 @@
     var cols = admin ? 7 : 6;
     var fbCol = document.getElementById('agents-fb-col');
     if (fbCol) fbCol.style.display = admin ? '' : 'none';
-    var manageFbBtn = document.getElementById('btn-manage-fb-pages');
-    if (manageFbBtn) manageFbBtn.style.display = admin ? '' : 'none';
     var searchEl = document.getElementById('agents-search');
     var search = (searchEl ? searchEl.value : '').toLowerCase();
     var statusFilter = document.getElementById('agents-filter-status').value;
@@ -2740,12 +2741,11 @@
     }).join('');
   }
 
-  /* ===================== GLOBAL FACEBOOK PAGE MANAGER ===================== */
+  /* ===================== IT FACEBOOK PAGES CONTROLLER ===================== */
   var GLOBAL_FB_PAGES_ = [];
 
-  function openGlobalFbPagesModal() {
-    if (!isAdmin()) return;
-    document.getElementById('modal-global-fb-pages').classList.add('active');
+  function openItFbPagesPage() {
+    if (!isItRole()) return;
     toggleGlobalFbSingleForm_(false);
     loadGlobalFbPages_(false);
   }
@@ -2782,6 +2782,7 @@
   }
 
   function loadGlobalFbPages_(verifyLive) {
+    if (!isItRole()) return;
     var btn = document.getElementById('gfb-verify-all-btn');
     var body = document.getElementById('gfb-dir-body');
     if (btn) { btn.disabled = true; btn.textContent = verifyLive ? 'Verifying…' : 'Loading…'; }
@@ -2857,6 +2858,7 @@
   }
 
   function verifyGlobalFbPage(pageId) {
+    if (!isItRole()) return;
     google.script.run.withSuccessHandler(function (res) {
       if (!res || !res.ok) { showToast((res && res.error) || 'Verification failed.', true); return; }
       var idx = GLOBAL_FB_PAGES_.findIndex(function (x) { return String(x.id) === String(pageId); });
@@ -2872,6 +2874,7 @@
   }
 
   function submitGlobalFbSinglePage() {
+    if (!isItRole()) return;
     var btn = document.getElementById('gfb-single-save-btn');
     var st = document.getElementById('gfb-single-status');
     var data = {
@@ -2904,6 +2907,7 @@
   }
 
   function submitGlobalFbBulkImport() {
+    if (!isItRole()) return;
     var btn = document.getElementById('gfb-bulk-btn');
     var st = document.getElementById('gfb-bulk-status');
     var raw = (document.getElementById('gfb-bulk-json').value || '').trim();
@@ -2944,6 +2948,7 @@
   }
 
   function disconnectGlobalFbPage(pageId, pageName) {
+    if (!isItRole()) return;
     if (!confirm('Disconnect ' + (pageName || pageId) + ' from the CRM?')) return;
     google.script.run.withSuccessHandler(function (res) {
       if (!res || !res.ok) { showToast((res && res.error) || 'Failed to disconnect.', true); return; }
