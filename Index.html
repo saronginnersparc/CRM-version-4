@@ -1398,11 +1398,17 @@
             <div class="lp-section-title">Source Information</div>
             <div class="gfb-form-grid">
               <div class="field">
-                <label for="it-lp-add-agent">Agent *</label>
+                <div class="lp-label-row">
+                  <label for="it-lp-add-agent">Agent *</label>
+                  <button type="button" class="lp-help-btn" aria-label="Agent help" data-lp-help="Select the CRM Agent who owns this landing page. Leads imported from this source will initially be assigned to this Agent.">?</button>
+                </div>
                 <input type="text" id="it-lp-add-agent" placeholder="e.g. Cynthia Mabilin Martin" />
               </div>
               <div class="field">
-                <label for="it-lp-add-family">Source Family *</label>
+                <div class="lp-label-row">
+                  <label for="it-lp-add-family">Source Family *</label>
+                  <button type="button" class="lp-help-btn" aria-label="Source Family help" data-lp-help="Choose the type of landing page: Personal Branding / Leads Landing Page, ALARA, SAVIA, or Recruitment. Recruitment sources are excluded from buyer CRM Leads.">?</button>
+                </div>
                 <select id="it-lp-add-family">
                   <option value="LEADS_LANDING_PAGE">Personal Branding / Leads Landing Page</option>
                   <option value="ALARA">ALARA</option>
@@ -1411,18 +1417,28 @@
                 </select>
               </div>
               <div class="field">
-                <label for="it-lp-add-label">Landing Page Name *</label>
+                <div class="lp-label-row">
+                  <label for="it-lp-add-label">Landing Page Name *</label>
+                  <button type="button" class="lp-help-btn" aria-label="Landing Page Name help" data-lp-help="Enter the public or recognizable name of the landing page, such as MPF Landing Page or Home Partners PH. This is stored as the lead source page.">?</button>
+                </div>
                 <input type="text" id="it-lp-add-label" placeholder="e.g. MPF Landing Page" />
               </div>
               <div class="field">
-                <label for="it-lp-add-gid">Tab / gid *</label>
+                <div class="lp-label-row">
+                  <label for="it-lp-add-gid">Tab / gid *</label>
+                  <button type="button" class="lp-help-btn" aria-label="Tab / gid help" data-lp-help="Unique ID of the Google Sheet tab containing submissions. It appears after gid= in the Sheet URL. Inspect Source should detect it automatically.">?</button>
+                </div>
                 <input type="text" id="it-lp-add-gid" placeholder="e.g. 70694963" />
               </div>
               <div class="field gfb-field-full">
-                <label for="it-lp-add-url">Google Spreadsheet URL / ID *</label>
+                <div class="lp-label-row">
+                  <label for="it-lp-add-url">Google Spreadsheet URL / ID *</label>
+                  <button type="button" class="lp-help-btn" aria-label="Google Spreadsheet URL help" data-lp-help="Open the Google Sheet where this landing page stores submissions and paste the full Google Sheets URL here. CRM reads this Sheet only and never modifies it.">?</button>
+                </div>
                 <div class="lp-url-row">
                   <input type="text" id="it-lp-add-url" placeholder="https://docs.google.com/spreadsheets/d/.../edit#gid=0" />
                   <button type="button" class="btn btn-outline" id="it-lp-inspect-btn" onclick="inspectItLpSource()">Inspect Source</button>
+                  <button type="button" class="lp-help-btn" aria-label="Inspect Source help" data-lp-help="Reads the Google Sheet in read-only mode and discovers available tabs, gids, and headers. Use this before manually entering mappings.">?</button>
                 </div>
               </div>
               <div class="field gfb-field-full" id="it-lp-tab-select-wrap" hidden>
@@ -1430,11 +1446,17 @@
                 <select id="it-lp-tab-select" onchange="onItLpTabSelected_()"></select>
               </div>
               <div class="field">
-                <label for="it-lp-add-tab">Tab Name</label>
+                <div class="lp-label-row">
+                  <label for="it-lp-add-tab">Tab Name</label>
+                  <button type="button" class="lp-help-btn" aria-label="Tab Name help" data-lp-help="Exact Google Sheet tab name containing the landing-page submissions, such as Leads, EmailList, Inquiries, or Consultations.">?</button>
+                </div>
                 <input type="text" id="it-lp-add-tab" placeholder="e.g. EmailList" />
               </div>
               <div class="field" id="it-lp-edit-enabled-wrap" hidden>
-                <label>Sync Status</label>
+                <div class="lp-label-row">
+                  <label>Sync Status</label>
+                  <button type="button" class="lp-help-btn" aria-label="Enabled for Landing Page Sync help" data-lp-help="Enable only after Inspect Source and Preview Source confirm the source and mappings are correct.">?</button>
+                </div>
                 <label class="lp-checkbox-field">
                   <input type="checkbox" id="it-lp-edit-enabled" />
                   <span>Enabled for Landing Page Sync</span>
@@ -1449,31 +1471,52 @@
             </div>
             <div class="gfb-form-grid">
               <div class="field">
-                <label for="it-lp-map-name">Name *</label>
+                <div class="lp-label-row">
+                  <label for="it-lp-map-name">Name *</label>
+                  <button type="button" class="lp-help-btn" aria-label="Name help" data-lp-help="Required. Select the source column containing the lead's full name.">?</button>
+                </div>
                 <div id="it-lp-map-name-wrap"></div>
               </div>
               <div class="field">
-                <label for="it-lp-map-email">Email *</label>
+                <div class="lp-label-row">
+                  <label for="it-lp-map-email">Email *</label>
+                  <button type="button" class="lp-help-btn" aria-label="Email help" data-lp-help="Required. Select the source column containing the lead's email address. Name + Email are required for CRM promotion.">?</button>
+                </div>
                 <div id="it-lp-map-email-wrap"></div>
               </div>
               <div class="field">
-                <label for="it-lp-map-contact">Phone / Contact</label>
+                <div class="lp-label-row">
+                  <label for="it-lp-map-contact">Phone / Contact</label>
+                  <button type="button" class="lp-help-btn" aria-label="Phone / Contact help" data-lp-help="Optional. Select the source column containing the lead's phone or mobile number if available.">?</button>
+                </div>
                 <div id="it-lp-map-contact-wrap"></div>
               </div>
               <div class="field">
-                <label for="it-lp-map-createdAt">Timestamp</label>
+                <div class="lp-label-row">
+                  <label for="it-lp-map-createdAt">Timestamp</label>
+                  <button type="button" class="lp-help-btn" aria-label="Timestamp help" data-lp-help="Optional but recommended. Select the submission date/time column such as Timestamp, FirstSeenDate, Submitted At, or Created At.">?</button>
+                </div>
                 <div id="it-lp-map-createdAt-wrap"></div>
               </div>
               <div class="field">
-                <label for="it-lp-map-budget">Budget</label>
+                <div class="lp-label-row">
+                  <label for="it-lp-map-budget">Budget</label>
+                  <button type="button" class="lp-help-btn" aria-label="Budget help" data-lp-help="Optional. Map only if the landing page collects the buyer's budget.">?</button>
+                </div>
                 <div id="it-lp-map-budget-wrap"></div>
               </div>
               <div class="field">
-                <label for="it-lp-map-location">Location</label>
+                <div class="lp-label-row">
+                  <label for="it-lp-map-location">Location</label>
+                  <button type="button" class="lp-help-btn" aria-label="Location help" data-lp-help="Optional. Map only if the landing page collects the buyer's preferred location or area.">?</button>
+                </div>
                 <div id="it-lp-map-location-wrap"></div>
               </div>
               <div class="field">
-                <label for="it-lp-map-property">Property</label>
+                <div class="lp-label-row">
+                  <label for="it-lp-map-property">Property</label>
+                  <button type="button" class="lp-help-btn" aria-label="Property help" data-lp-help="Optional. Map only if the landing page collects property or project interest.">?</button>
+                </div>
                 <div id="it-lp-map-property-wrap"></div>
               </div>
             </div>

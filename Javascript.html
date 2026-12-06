@@ -1667,6 +1667,9 @@
     var reg = (IT_LP_STATUS_CACHE_ && IT_LP_STATUS_CACHE_.registry) || [];
     var row = reg.find(function (r) { return r.key === key; });
     if (!row) return;
+    var fmtTs = function (v) { return v ? new Date(v).toLocaleString() : '—'; };
+    var addedBy = row.addedByName || row.addedByEmail || 'Built-in Registry';
+    var editedBy = row.updatedByName || row.updatedByEmail || '—';
     var details = [
       'Source: ' + (row.label || row.key),
       'Agent: ' + (row.agentLabel || '—'),
@@ -1675,6 +1678,10 @@
       'Tab / gid: ' + (row.tabName || '—') + ' (gid=' + (row.gid !== '' ? row.gid : '—') + ')',
       'Enabled: ' + (row.enabled ? 'YES' : 'NO'),
       'Last Sync: ' + (row.lastSuccessAt ? new Date(row.lastSuccessAt).toLocaleString() : 'Never'),
+      'Added by: ' + addedBy,
+      'Added at: ' + fmtTs(row.addedAt),
+      'Last edited by: ' + editedBy,
+      'Last edited at: ' + fmtTs(row.updatedAt),
       row.reason ? ('Note: ' + row.reason) : ''
     ].filter(Boolean).join('\n');
     alert(details);
@@ -1782,19 +1789,21 @@
             actions.push('<button type="button" class="btn btn-outline btn-sm" onclick="showItLpSourceDetails_(\'' + safeKey + '\')">Details</button>');
           }
 
+          var addedByTxt = r.addedByName || r.addedByEmail || 'Built-in';
           return '<tr>' +
             '<td><strong>' + escapeHtml(r.agentLabel || '—') + '</strong></td>' +
             '<td>' + escapeHtml(r.label || r.key) + '</td>' +
             '<td><small>' + tabTxt + '</small></td>' +
             '<td>' + lpStatusBadge_(r) + '</td>' +
+            '<td><small>' + escapeHtml(addedByTxt) + '</small></td>' +
             '<td><small>' + escapeHtml(syncTxt) + '</small></td>' +
             '<td>' + escapeHtml(rowsTxt) + '</td>' +
             '<td><div class="lp-actions">' + actions.join('') + '</div></td>' +
           '</tr>';
-        }).join('') : '<tr><td colspan="7" style="text-align:center;padding:14px;color:#64748b;">No sources configured in this group.</td></tr>';
+        }).join('') : '<tr><td colspan="8" style="text-align:center;padding:14px;color:#64748b;">No sources configured in this group.</td></tr>';
 
         var tableHtml = '<div class="table-wrap"><table><thead><tr>' +
-          '<th>Agent</th><th>Source</th><th>Tab</th><th>Status</th><th>Last Sync</th><th>Rows</th><th>Actions</th>' +
+          '<th>Agent</th><th>Source</th><th>Tab</th><th>Status</th><th>Added By</th><th>Last Sync</th><th>Rows</th><th>Actions</th>' +
           '</tr></thead><tbody>' + bodyRowsHtml + '</tbody></table></div>';
 
         if (g.recruit) {
@@ -1966,9 +1975,74 @@
   }
 
   function closeItLpSourceModal() {
+    hideLpHelpPopover_();
     var modal = document.getElementById('it-lp-source-modal');
     if (modal) modal.classList.remove('active');
   }
+
+  var LP_HELP_ACTIVE_BTN_ = null;
+  function getLpHelpPopover_() {
+    var pop = document.getElementById('lp-help-popover');
+    if (!pop) {
+      pop = document.createElement('div');
+      pop.id = 'lp-help-popover';
+      pop.className = 'lp-help-popover';
+      pop.setAttribute('role', 'tooltip');
+      pop.hidden = true;
+      document.body.appendChild(pop);
+    }
+    return pop;
+  }
+  function showLpHelpPopover_(btn) {
+    var text = btn && btn.getAttribute('data-lp-help');
+    if (!text) return;
+    var pop = getLpHelpPopover_();
+    pop.textContent = text;
+    pop.hidden = false;
+    LP_HELP_ACTIVE_BTN_ = btn;
+    var r = btn.getBoundingClientRect();
+    var pw = pop.offsetWidth || 260;
+    var ph = pop.offsetHeight || 60;
+    var left = Math.min(Math.max(12, r.left + r.width / 2 - pw / 2), window.innerWidth - pw - 12);
+    var top = (r.top - ph - 8 >= 12) ? (r.top - ph - 8) : Math.min(window.innerHeight - ph - 12, r.bottom + 8);
+    pop.style.left = left + 'px';
+    pop.style.top = top + 'px';
+  }
+  function hideLpHelpPopover_() {
+    var pop = document.getElementById('lp-help-popover');
+    if (pop) pop.hidden = true;
+    LP_HELP_ACTIVE_BTN_ = null;
+  }
+  document.addEventListener('mouseover', function (e) {
+    var btn = e.target && e.target.closest && e.target.closest('.lp-help-btn');
+    if (btn) showLpHelpPopover_(btn);
+  });
+  document.addEventListener('mouseout', function (e) {
+    var btn = e.target && e.target.closest && e.target.closest('.lp-help-btn');
+    if (btn && LP_HELP_ACTIVE_BTN_ === btn) hideLpHelpPopover_();
+  });
+  document.addEventListener('focusin', function (e) {
+    var btn = e.target && e.target.closest && e.target.closest('.lp-help-btn');
+    if (btn) showLpHelpPopover_(btn);
+  });
+  document.addEventListener('focusout', function (e) {
+    var btn = e.target && e.target.closest && e.target.closest('.lp-help-btn');
+    if (btn) hideLpHelpPopover_();
+  });
+  document.addEventListener('click', function (e) {
+    var btn = e.target && e.target.closest && e.target.closest('.lp-help-btn');
+    if (btn) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (LP_HELP_ACTIVE_BTN_ === btn && !getLpHelpPopover_().hidden) hideLpHelpPopover_();
+      else showLpHelpPopover_(btn);
+      return;
+    }
+    if (LP_HELP_ACTIVE_BTN_) hideLpHelpPopover_();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') hideLpHelpPopover_();
+  });
 
   function closeItLpAddSourceModal() {
     closeItLpSourceModal();

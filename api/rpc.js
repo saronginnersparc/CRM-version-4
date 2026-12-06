@@ -9055,6 +9055,14 @@ async function getLandingPageSyncStatus(token) {
       excluded: !!s.excluded,
       status: s.status || (s.enabled ? 'ENABLED' : 'DISABLED'),
       reason: s.reason || '',
+      addedByName: s.addedByName || '',
+      addedByEmail: s.addedByEmail || s.createdBy || '',
+      addedByUserId: s.addedByUserId || '',
+      addedAt: s.addedAt || s.createdAt || '',
+      updatedByName: s.updatedByName || '',
+      updatedByEmail: s.updatedByEmail || s.updatedBy || '',
+      updatedByUserId: s.updatedByUserId || '',
+      updatedAt: s.updatedAt || '',
       lastSuccessAt: st.lastSuccessAt || '',
       processed: Number(st.processed || 0),
       inserted: Number(st.inserted || 0),
@@ -9153,6 +9161,33 @@ async function saveLandingPageSource(token, data = {}) {
 
   const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 28) || 'source';
   const key = existingKey || `custom-${slug}-${parsedRef.gid !== null ? parsedRef.gid : '0'}-${Date.now().toString(36)}`;
+  const session = verifySession(token);
+  const actorName = (await resolveActorDisplayName(user.email, '')) || user.email;
+  const actorUserId = String((session && (session.userId || session.id || session.sub)) || '').trim();
+
+  const existingRows = await sbSelectAll(
+    'Facebook_Post_Log',
+    `select=submission,_sheet_row&submission=like.*${encodeURIComponent('"__type":"landing-page-custom-source"')}*&order=_sheet_row.desc`
+  ).catch(() => []);
+  let prevParsed = null;
+  const matchRow = existingRows.find(r => {
+    try {
+      const p = JSON.parse(r.submission || '{}');
+      if (p && p.__type === 'landing-page-custom-source' && p.key === key) {
+        prevParsed = p;
+        return true;
+      }
+      return false;
+    } catch { return false; }
+  });
+
+  const nowIso = new Date().toISOString();
+  const audit = landingPages.buildLandingSourceAuditFields(prevParsed, {
+    name: actorName,
+    email: user.email,
+    userId: actorUserId
+  }, nowIso);
+
   const source = {
     __type: 'landing-page-custom-source',
     archivedAt: '__config__',
@@ -9179,20 +9214,18 @@ async function saveLandingPageSource(token, data = {}) {
     excluded,
     status,
     reason,
-    updatedBy: user.email,
-    updatedAt: new Date().toISOString()
+    addedByName: audit.addedByName,
+    addedByEmail: audit.addedByEmail,
+    addedByUserId: audit.addedByUserId,
+    addedAt: audit.addedAt,
+    updatedByName: audit.updatedByName,
+    updatedByEmail: audit.updatedByEmail,
+    updatedByUserId: audit.updatedByUserId,
+    updatedAt: audit.updatedAt,
+    createdBy: audit.addedByEmail,
+    createdAt: audit.addedAt,
+    updatedBy: audit.updatedByEmail
   };
-
-  const existingRows = await sbSelectAll(
-    'Facebook_Post_Log',
-    `select=submission,_sheet_row&submission=like.*${encodeURIComponent('"__type":"landing-page-custom-source"')}*&order=_sheet_row.desc`
-  ).catch(() => []);
-  const matchRow = existingRows.find(r => {
-    try {
-      const p = JSON.parse(r.submission || '{}');
-      return p && p.__type === 'landing-page-custom-source' && p.key === key;
-    } catch { return false; }
-  });
 
   if (matchRow && matchRow._sheet_row) {
     await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(matchRow._sheet_row))}`, {
