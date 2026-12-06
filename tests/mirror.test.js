@@ -544,3 +544,58 @@ test('workbook guard pins strictly to MIRROR_SPREADSHEET_ID for both staging and
   assert.equal(failClosed.ok, false);
   assert.match(failClosed.error, /configured mirror workbook/);
 });
+
+test('Buyer Portal actions route to BUYER_PORTAL_BRIDGE_URL while mirror actions stay isolated on MIRROR_BRIDGE_WEBAPP_URL', async () => {
+  const env = {
+    SUPABASE_URL: 'https://source.invalid',
+    SUPABASE_SERVICE_ROLE_KEY: 'fixture-key',
+    COPY_BRIDGE_WEBAPP_URL: 'https://copy-bridge.invalid/exec',
+    COPY_BRIDGE_SECRET: 'copy-secret',
+    BUYER_PORTAL_BRIDGE_URL: 'https://buyer-portal.invalid/exec',
+    BUYER_PORTAL_BRIDGE_SECRET: 'buyer-secret',
+    MIRROR_BRIDGE_WEBAPP_URL: 'https://mirror-bridge.invalid/exec',
+    MIRROR_BRIDGE_SECRET: 'mirror-secret',
+    MIRROR_SPREADSHEET_ID: dest
+  };
+  const oldEnv = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
+  const rpcPath = require.resolve('../api/rpc');
+  const prevRpc = require.cache[rpcPath], prevFetch = global.fetch;
+  const calls = [];
+  try {
+    Object.assign(process.env, env);
+    global.fetch = async (url, opts) => {
+      const body = opts?.body ? JSON.parse(opts.body) : null;
+      calls.push({ url, action: body?.action, secret: body?.bridgeSecret });
+      if (url === env.MIRROR_BRIDGE_WEBAPP_URL) {
+        return Response.json({ ok: true, spreadsheetId: dest, op: body.op, owner: body.owner, state: { latest: {}, verified: null } });
+      }
+      return Response.json({ ok: true, success: true, buyer: { ClientReferenceCode: 'REF1' }, milestones: [] });
+    };
+    delete require.cache[rpcPath];
+    const rpc = require(rpcPath);
+    const tokenPayload = Buffer.from(JSON.stringify({ role: 'admin', email: 'admin@test.local', exp: Date.now() + 60000 })).toString('base64url');
+    const token = tokenPayload + '.' + crypto.createHmac('sha256', env.SUPABASE_SERVICE_ROLE_KEY).update(tokenPayload).digest('base64url');
+    const invoke = (method, ...args) => new Promise(resolve => {
+      rpc({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+
+    await invoke('uploadBuyerPortalFileForCRM', 'admin@test.local', 'admin', 'REF1', 'ms1', 'doc1', 1, 'data:text/plain;base64,QQ==', 'a.txt', 'text/plain', 'Receipt');
+    await invoke('removeBuyerPortalFileForCRM', 'admin@test.local', 'admin', 'REF1', 'file1');
+    await invoke('replaceBuyerPortalFileForCRM', 'admin@test.local', 'admin', 'REF1', 'file1', 'data:text/plain;base64,QQ==', 'b.txt', 'text/plain');
+    await invoke('approveBuyerPortalMilestoneForCRM', 'admin@test.local', 'admin', 'REF1', 'ms1');
+    await mirror.bridge('mirrorControl', { op: 'status', backupSpreadsheetId: dest });
+
+    const buyerCalls = calls.filter(c => c.url === env.BUYER_PORTAL_BRIDGE_URL);
+    assert.deepEqual(buyerCalls.map(c => c.action), ['uploadFile', 'removeFile', 'replaceFile', 'approveMilestone']);
+    assert.ok(buyerCalls.every(c => c.secret === env.BUYER_PORTAL_BRIDGE_SECRET));
+
+    const mirrorCalls = calls.filter(c => c.url === env.MIRROR_BRIDGE_WEBAPP_URL);
+    assert.deepEqual(mirrorCalls.map(c => c.action), ['mirrorControl']);
+    assert.ok(mirrorCalls.every(c => c.secret === env.MIRROR_BRIDGE_SECRET));
+    assert.equal(calls.filter(c => c.url === env.COPY_BRIDGE_WEBAPP_URL).length, 0);
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});

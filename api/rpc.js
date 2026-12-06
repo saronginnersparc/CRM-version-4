@@ -2096,21 +2096,34 @@ async function getBuyerPortalCaseDataForCRM(userEmail, userRole, clientRef) {
   return caseData;
 }
 
+const BUYER_PORTAL_ACTIONS = new Set([
+  'createBuyerAccount',
+  'ensureBuyerMilestones',
+  'getBuyerCaseData',
+  'uploadFile',
+  'removeFile',
+  'replaceFile',
+  'approveMilestone',
+  'requestMilestoneRevision',
+  'approveDownpaymentMonth',
+  'requestDownpaymentMonthRevision',
+  'updateDownpaymentTerm'
+]);
+
 async function callBuyerPortalWebApp(action, payload) {
+  const isBuyerAction = BUYER_PORTAL_ACTIONS.has(String(action || '').trim());
   const webAppUrl = String(
-    process.env.COPY_BRIDGE_WEBAPP_URL ||
-    process.env.BACKUP_BRIDGE_URL ||
-    process.env.BUYER_PORTAL_BRIDGE_URL ||
-    process.env.BUYER_PORTAL_WEBAPP_URL ||
-    ''
+    isBuyerAction
+      ? (process.env.BUYER_PORTAL_BRIDGE_URL || process.env.BUYER_PORTAL_WEBAPP_URL || process.env.COPY_BRIDGE_WEBAPP_URL || process.env.BACKUP_BRIDGE_URL || '')
+      : (process.env.COPY_BRIDGE_WEBAPP_URL || process.env.BACKUP_BRIDGE_URL || process.env.BUYER_PORTAL_BRIDGE_URL || process.env.BUYER_PORTAL_WEBAPP_URL || '')
   ).trim();
   if (!webAppUrl) {
-    return { ok: false, error: 'Bridge Web App URL is not configured (set COPY_BRIDGE_WEBAPP_URL or BUYER_PORTAL_BRIDGE_URL in Vercel Env).' };
+    return { ok: false, error: 'Bridge Web App URL is not configured (set BUYER_PORTAL_BRIDGE_URL or COPY_BRIDGE_WEBAPP_URL in Vercel Env).' };
   }
   const bridgeSecret = String(
-    process.env.COPY_BRIDGE_SECRET ||
-    process.env.BUYER_PORTAL_BRIDGE_SECRET ||
-    ''
+    isBuyerAction
+      ? (process.env.BUYER_PORTAL_BRIDGE_SECRET || process.env.COPY_BRIDGE_SECRET || '')
+      : (process.env.COPY_BRIDGE_SECRET || process.env.BUYER_PORTAL_BRIDGE_SECRET || '')
   ).trim();
   const bodyObj = Object.assign({ action }, payload || {});
   if (bridgeSecret) bodyObj.bridgeSecret = bridgeSecret;
