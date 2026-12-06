@@ -1,6 +1,6 @@
 <script>
     /* ===================== ENVIRONMENT GUARD ===================== */
-    // Javascript.html
+    // Javascript.html — CRM client and verified mirror monitor
   /* GA safety net: analytics must never break the CRM */
   (function () {
     ['gaTrackLogin', 'gaTrackLogout', 'gaTrackSection', 'trackAnalyticsEvent'].forEach(function (n) {
@@ -1093,18 +1093,30 @@
       .getItSystemAndRaffleReport({ token: CURRENT_USER.calendarToken, period: period, forceRefresh: !!forceRefresh });
   }
   function renderItMonitorAndRaffle_(res) {
-    var syncedLabel = 'Last Synced: ' + formatItDateTime_(res.lastSyncedAt);
+    var report = res.mirrorReport || {};
+    var syncedLabel = report.unavailable ? 'Mirror status unavailable' : res.lastSyncedAt
+      ? 'Last verified mirror sync · ' + formatItDateTime_(res.lastSyncedAt) : 'No verified mirror sync';
+    var link = document.getElementById('it-mirror-link');
+    if (link) { link.hidden = !res.mirrorSheetUrl; if (res.mirrorSheetUrl) link.href = res.mirrorSheetUrl; }
     setText('it-last-synced-text', syncedLabel);
     setText('it-raffle-last-synced', syncedLabel);
-    setText('it-raffle-total-tickets', 'Total Raffle Tickets: ' + (res.totalRaffleTickets || 0));
+    setText('it-raffle-total-tickets', res.activityUnavailable ? 'Activity sheet unavailable' : 'Total Raffle Tickets: ' + (res.totalRaffleTickets || 0));
 
-    var syncJob = res.jobs && res.jobs.SYS_CRON_SYNC;
-    setText('it-job-sync-status', syncJob ? syncJob.status : 'NO RUNS YET');
-    setText('it-job-sync-meta', syncJob ? (formatItDateTime_(syncJob.timestamp) + ' — ' + syncJob.message) : 'Waiting for first 15-min sync run.');
+    function showRun(prefix, run) {
+      setText(prefix + '-status', run ? run.status : report.unavailable ? 'UNAVAILABLE' : 'No runs yet');
+      var c = run && run.counts;
+      setText(prefix + '-meta', run ? [formatItDateTime_(run.timestamp), run.mode,
+        'Destination ' + run.destination, c && (c.inserted + ' inserted · ' + c.updated + ' updated · ' +
+        c.unchanged + ' unchanged · ' + c.rejected + ' rejected'),
+        run.failedTables && run.failedTables.length && ('Affected tables: ' + run.failedTables.join(', ')),
+        run.error].filter(Boolean).join(' | ') : '');
+    }
+    showRun('it-job-sync', report.automatic);
+    showRun('it-job-manual', report.manual);
 
     var capJob = res.jobs && res.jobs.SYS_MSG_AUTOCAPTURE;
     setText('it-job-cap-status', capJob ? capJob.status : 'NO RUNS YET');
-    setText('it-job-cap-meta', capJob ? (formatItDateTime_(capJob.timestamp) + ' — ' + capJob.message) : 'Waiting for Messenger auto-capture run.');
+    setText('it-job-cap-meta', capJob ? (formatItDateTime_(capJob.timestamp) + ' — ' + capJob.message) : (res.activityUnavailable ? 'Activity sheet unavailable' : 'Waiting for Messenger auto-capture run.'));
 
     var logsBody = document.getElementById('it-job-logs-body');
     if (logsBody) {
@@ -1134,7 +1146,7 @@
               '<td>' + (bd.notes || 0) + '</td>' +
             '</tr>';
           }).join('')
-        : '<tr><td colspan="7" style="text-align:center;color:#64748b;padding:20px;">No agent CRM entries found for this period.</td></tr>';
+        : '<tr><td colspan="7" style="text-align:center;color:#64748b;padding:20px;">' + (res.activityUnavailable ? 'Activity sheet unavailable' : 'No agent CRM entries found for this period.') + '</td></tr>';
     }
 
     var feedBody = document.getElementById('it-activity-feed-body');
@@ -1144,24 +1156,26 @@
         ? feed.map(function (f) {
             return '<tr><td>' + escIt_(formatItDateTime_(f.createdAt)) + '</td><td><strong>' + escIt_(f.agentName) + '</strong></td><td>' + escIt_(f.type) + '</td><td>' + escIt_(f.leadId) + '</td><td>' + escIt_(f.description) + '</td></tr>';
           }).join('')
-        : '<tr><td colspan="5" style="text-align:center;color:#64748b;padding:20px;">No agent activity found for this period.</td></tr>';
+        : '<tr><td colspan="5" style="text-align:center;color:#64748b;padding:20px;">' + (res.activityUnavailable ? 'Activity sheet unavailable' : 'No agent activity found for this period.') + '</td></tr>';
     }
   }
   function triggerItManualSync() {
     var btn = document.getElementById('it-btn-sync');
     if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
-    google.script.run.withSuccessHandler(function (r) {
-      if (btn) { btn.disabled = false; btn.textContent = 'Run Sync Now'; }
-      if (!r || !r.ok) { showToast((r && r.error) || 'Sync failed.', true); return; }
-      var checked = Number(r.fetchedTotal || 0);
-      var msg = 'Sync complete (' + checked + ' checked, ' + (r.synced || 0) + ' new, ' + (r.updated || 0) + ' updated).';
-      if (r.bridgeNotice) msg += ' ' + r.bridgeNotice;
-      showToast(msg);
+    function finish() {
+      if (btn) { btn.disabled = false; btn.textContent = 'Run Manual Sample'; }
       loadItMonitorAndRaffle(true);
-    }).withFailureHandler(function (err) {
-      if (btn) { btn.disabled = false; btn.textContent = 'Run Sync Now'; }
-      onError(err);
-    }).runItManualSync(CURRENT_USER.calendarToken);
+    }
+    function step() {
+      google.script.run.withSuccessHandler(function (r) {
+        if (r && r.ok && !r.done) { step(); return; }
+        finish();
+        if (!r || !r.ok) { showToast((r && r.error) || 'Mirror sample failed.', true); return; }
+        showToast('Sample complete · ' + r.counts.inserted + ' inserted · ' + r.counts.updated +
+          ' updated · ' + r.counts.unchanged + ' unchanged · ' + r.counts.rejected + ' rejected');
+      }).withFailureHandler(function(err) { finish(); onError(err); }).runItManualSync(CURRENT_USER.calendarToken);
+    }
+    step();
   }
   function triggerItManualCapture() {
     var btn = document.getElementById('it-btn-capture');

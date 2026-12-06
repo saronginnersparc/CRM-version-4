@@ -1,6 +1,6 @@
 /**
  * api/cron-sync.js
- * Lightweight scheduled sync endpoint:
+ * Runs independent capture and resumable mirror work within the scheduled invocation.
  * 1. Runs autoCaptureMessengerContactsBatch() to capture PH mobile numbers &
  *    emails from recent Messenger Inbox threads into Supabase GMerged_Leads.
  * 2. Runs runIncrementalCopySync() to mirror recent Supabase updates into
@@ -31,12 +31,13 @@ module.exports = async function handler(req, res) {
   }
 
   try {
-    const messengerCapture = typeof rpcHandler.autoCaptureMessengerContactsBatch === 'function'
-      ? await rpcHandler.autoCaptureMessengerContactsBatch({ force: true }).catch(e => ({ ok: false, error: e.message }))
-      : { ok: false, skipped: true };
     const forceSync = String((req.query && req.query.force) || '') === '1';
-    const copySync = await rpcHandler.runIncrementalCopySync({ force: forceSync });
-    res.status(200).json(Object.assign({}, copySync, { messengerCapture }));
+    const [copySync, messengerCapture] = await Promise.all([
+      rpcHandler.runIncrementalCopySync({ force: forceSync }),
+      rpcHandler.autoCaptureMessengerContactsBatch({ force: true }).catch(e => ({ ok: false, error: e.message }))
+    ]);
+    const statusCode = copySync.ok ? (copySync.done ? 200 : 202) : (copySync.status === 'BUSY' ? 409 : 502);
+    res.status(statusCode).json({ ...copySync, messengerCapture });
   } catch (err) {
     res.status(500).json({ ok: false, error: String((err && err.message) || err) });
   }

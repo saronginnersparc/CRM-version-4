@@ -1,6 +1,7 @@
 // Plain Node.js Vercel Serverless API for Inner SPARC CRM v4
 // Connects directly to Supabase (vrghumdniniprisqrvan) REST API using Vercel Environment Variables.
-// Primary Mirror/Bridge Spreadsheet: 1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc (gid=596312028; Agent_Accounts, Admin_Accounts, Lead_Activities, etc.).
+// Staging mirror runs use lib/mirror and a pinned, isolated bridge.
+// Legacy shared Bridge Spreadsheet: 1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc (gid=596312028; Agent_Accounts, Admin_Accounts, Lead_Activities, etc.).
 // Strictly READ-ONLY on All Agents (1iW7QBTdePbT05Id-Dk7scd5vDKe0pO29x7702E7Vtjk) & Buyer's Portal (1IAVKGT3ZG2mi5dHTyneWPD6iAMerZjJKdGb21qn8Zho).
 // Old Main Lead Center spreadsheet is retired and never accessed.
 // Includes in-flight & short-window duplicate-lead guards for addLeadForSession.
@@ -65,6 +66,7 @@ async function sbFetchInner(pathAndQuery, options = {}) {
         continue;
       }
     }
+    if (options.mirrorRead) throw new Error('Mirror source read failed (HTTP ' + res.status + ').');
     if (res.status >= 400 && /54000|disk full|storage|quota|exceeded|out of space/i.test(text)) {
       if (typeof maybeAutoArchiveWhenNearQuota === 'function') {
         maybeAutoArchiveWhenNearQuota('quota-error').catch(() => {});
@@ -99,39 +101,14 @@ function invalidateMemo(prefix) {
 
 // ---------- Backup Spreadsheet mirror (Supabase -> Backup Google Spreadsheet via Copy CRM bridge) ----------
 // Writes to these tables are queued by sbFetch, then flushed AFTER the RPC response is sent so the UI stays fast.
-const MIRROR_TABLES = {
-  GMerged_Leads: 'id',
-  Aftersales_Tracker: 'id',
-  Lead_Activities: '_sheet_row',
-  Admin_Accounts: 'id',
-  Agent_Accounts: 'id',
-  Agents: 'name',
-  FB_Page_Access: 'page_id',
-  Agent_Calendar_Notes: '_sheet_row',
-  Landing_Page_Leads: 'id',
-  Lead_Transfer_Requests: 'requestId'
-};
-const MIRROR_SYNC_ORDER = [
-  ['Admin_Accounts', 'id'],
-  ['Agent_Accounts', 'id'],
-  ['Agents', 'name'],
-  ['FB_Page_Access', 'page_id'],
-  ['Agent_Calendar_Notes', '_sheet_row'],
-  ['Landing_Page_Leads', 'id'],
-  ['Lead_Transfer_Requests', 'requestId'],
-  ['Aftersales_Tracker', 'id'],
-  ['Lead_Activities', '_sheet_row'],
-  ['GMerged_Leads', 'id']
-];
-const MIRROR_SYNC_CHUNK = 250;
-const MIRROR_FORCE_LIMIT = 150;
-const MIRROR_BRIDGE_CORE_TABLES = new Set(['GMerged_Leads', 'Aftersales_Tracker', 'Lead_Activities']);
+const mirror = require('../lib/mirror');
+const MIRROR_TABLES = Object.fromEntries(mirror.TABLES.map(t => [t.name, t.pk]));
+const mirrorDestination = () => String(process.env.MIRROR_SPREADSHEET_ID || '').trim();
 const MIRROR_PENDING = { pks: new Map(), filters: new Map() };
 const PENDING_BG_TASKS = [];
-let INCREMENTAL_CRON_SYNC_LOCK = null;
 
 const COPY_BRIDGE_SPREADSHEET_ID = '1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc';
-const COPY_BRIDGE_DEFAULT_GID = '596312028';
+
 
 function backupSheetId() {
   return String(
@@ -141,24 +118,9 @@ function backupSheetId() {
   ).trim();
 }
 
-function normalizeMirrorTableRows_(table, rows) {
-  const list = Array.isArray(rows) ? rows : [];
-  if (table !== 'Lead_Activities') return list;
-  return list.map(r => ({
-    id: String((r && r.id) || ''),
-    leadId: String((r && r.leadId) || ''),
-    type: String((r && r.type) || 'Note'),
-    description: String((r && r.description) || ''),
-    agent: String((r && (r.agent || r.author)) || ''),
-    createdAt: String((r && r.createdAt) || ''),
-    _sheet_row: (r && r._sheet_row != null) ? r._sheet_row : '',
-    author: String((r && (r.author || r.agent)) || '')
-  }));
-}
-
 function enqueueBackupMirror(table, method, pathAndQuery, body) {
   try {
-    if (process.env.BACKUP_MIRROR_DISABLED === '1') return;
+    if (process.env.BACKUP_MIRROR_DISABLED === '1' || !mirrorDestination() || !process.env.MIRROR_BRIDGE_WEBAPP_URL) return;
     const pk = MIRROR_TABLES[table];
     if (!pk || method === 'DELETE') return;
     if (method === 'POST') {
@@ -181,320 +143,62 @@ async function flushBackupMirror() {
   if (!pkMap.size && !filterMap.size) return null;
   MIRROR_PENDING.pks = new Map();
   MIRROR_PENDING.filters = new Map();
+  const dest = mirrorDestination();
+  const owner = crypto.randomUUID();
+  const control = op => mirror.bridge('mirrorControl', { op, backupSpreadsheetId: dest, owner, origin: 'background' });
+  let locked = false;
   try {
-    const tables = [];
+    await control('claim');
+    locked = true;
+    // Immediate delivery is best effort. Broad changes are picked up by the
+    // resumable scheduled window, which is the sole owner of scheduled progress.
     for (const [table, pk] of Object.entries(MIRROR_TABLES)) {
-      const rowsByKey = new Map();
-      const pks = Array.from((pkMap.get(table) || new Set()));
-      for (let i = 0; i < pks.length; i += 50) {
-        const chunk = pks.slice(i, i + 50);
-        const list = pk === '_sheet_row' ? chunk.join(',') : chunk.map(v => `"${String(v).replace(/"/g, '\\"')}"`).join(',');
-        const rows = await sbFetch(`${encodeURIComponent(table)}?select=*&${encodeURIComponent(pk)}=in.(${encodeURIComponent(list)})`);
-        (rows || []).forEach(r => rowsByKey.set(String(r[pk]), r));
+      const filters = Array.from(filterMap.get(table) || []);
+      const ids = Array.from(pkMap.get(table) || []);
+      for (let i = 0; i < ids.length; i += mirror.PAGE_SIZE) {
+        const list = ids.slice(i, i + mirror.PAGE_SIZE).map(mirror.quote).join(',');
+        filters.push(new URLSearchParams({ [pk]: 'in.(' + list + ')' }).toString());
       }
-      for (const q of Array.from(filterMap.get(table) || [])) {
-        const base = q.split('&').filter(p => !/^(select|limit|offset|order)=/.test(p)).join('&');
-        const rows = await sbFetch(`${encodeURIComponent(table)}?select=*&${base}&limit=200`);
-        (rows || []).forEach(r => rowsByKey.set(String(r[pk]), r));
+      for (const filter of filters) {
+        const query = new URLSearchParams(filter);
+        query.set('select', '*');
+        query.set('limit', String(mirror.PAGE_SIZE + 1));
+        const rows = await readMirrorSource(table + '?' + query);
+        if (!Array.isArray(rows)) throw Error('Invalid background source response.');
+        if (!rows.length || rows.length > mirror.PAGE_SIZE) continue;
+        await mirror.verifySourceKeys(readMirrorSource, table, pk, rows.map(r => r[pk]));
+        const batch = { name: table, pk, rows: mirror.wireRows(rows) };
+        const [result] = await mirror.sendBatch(mirror.bridge, dest, owner, owner, crypto.randomUUID(), [batch]);
+        if (result.error) throw Error(result.error);
       }
-      if (rowsByKey.size) tables.push({ name: table, pk, rows: normalizeMirrorTableRows_(table, Array.from(rowsByKey.values())) });
     }
-    if (!tables.length) return null;
-    const res = await callBuyerPortalWebApp('mirrorUpsertRows', { backupSpreadsheetId: backupSheetId(), tables });
-    if (!res || !res.ok) console.warn('[backup-mirror] bridge rejected sync:', res && res.error);
-    return res;
   } catch (err) {
-    console.warn('[backup-mirror] flush failed (use Sync to Spreadsheet Now to catch up):', err && err.message);
-    return null;
+    console.warn('[backup-mirror] Background write deferred to scheduled coverage:', err.message);
+  } finally {
+    if (locked) await control('release').catch(() => {});
   }
 }
 
-async function getBackupSyncCheckpoint_() {
-  try {
-    const rows = await sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.desc');
-    for (let i = 0; i < rows.length; i++) {
-      const cfg = parsePostJsonCell(rows[i].submission);
-      if (cfg && cfg.__type === 'backup-sync-checkpoint') {
-        return {
-          lastBackupSyncAt: String(cfg.lastBackupSyncAt || ''),
-          _sheet_row: rows[i]._sheet_row
-        };
-      }
-    }
-  } catch (ignore) {}
-  return { lastBackupSyncAt: '', _sheet_row: null };
+function runIncrementalCopySync(options = {}) {
+  const sample = options.force === true;
+  return mirror.runWindow({ origin: sample ? 'manual' : 'automatic', mode: sample ? 'sample' : 'delta',
+    dest: mirrorDestination(), read: readMirrorSource });
 }
 
-async function saveBackupSyncCheckpoint_(isoTimestamp, sheetRowOpt) {
-  const payload = {
-    __type: 'backup-sync-checkpoint',
-    archivedAt: '__checkpoint__',
-    lastBackupSyncAt: String(isoTimestamp || new Date().toISOString()),
-    updatedAt: new Date().toISOString()
-  };
-  if (sheetRowOpt) {
-    await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(sheetRowOpt))}`, {
-      method: 'PATCH',
-      body: { submission: JSON.stringify(payload), db_updated_at: payload.updatedAt }
-    }).catch(() => {});
-  } else {
-    await sbFetch('Facebook_Post_Log', {
-      method: 'POST',
-      body: [{ _sheet_row: Date.now(), submission: JSON.stringify(payload) }]
-    }).catch(() => {});
-  }
+function readMirrorSource(path, options = {}) {
+  return sbFetchInner(path, { ...options, mirrorRead: true });
 }
 
-async function getMirrorTableCounts_(sinceIso) {
-  const cacheKey = `mirrorCounts:${sinceIso || 'all'}`;
-  return memoRead(cacheKey, 60000, async () => {
-    const counts = {};
-    const filter = sinceIso
-      ? `&or=(db_updated_at.gte.${encodeURIComponent(sinceIso)},db_created_at.gte.${encodeURIComponent(sinceIso)})`
-      : '';
-    await Promise.all(MIRROR_SYNC_ORDER.map(async ([table, pk]) => {
-      try {
-        const r = await sbFetch(`${encodeURIComponent(table)}?select=${encodeURIComponent(pk)}${filter}&limit=1`, { headers: { Prefer: 'count=exact' }, withMeta: true });
-        const m = String((r && r.contentRange) || '').match(/\/(\d+)$/);
-        counts[table] = m ? Number(m[1]) : 0;
-      } catch (ignore) {
-        counts[table] = 0;
-      }
-    }));
-    return counts;
-  });
-}
-
-async function syncToBackupSpreadsheet(token, tableIndex, offset, fullSync) {
-  try {
-    const s = verifySession(token);
-    if (s.role !== 'admin') throw new Error('Only admins can sync to the Backup Spreadsheet.');
-    const ti = Math.max(0, Math.floor(Number(tableIndex) || 0));
-    const off = Math.max(0, Math.floor(Number(offset) || 0));
-
-    const checkpoint = await getBackupSyncCheckpoint_();
-    let sinceIso = '';
-    if (fullSync !== true && checkpoint.lastBackupSyncAt) {
-      const parsedMs = Date.parse(checkpoint.lastBackupSyncAt);
-      if (isFinite(parsedMs)) {
-        // 5-minute overlap safety buffer so zero rows are missed
-        sinceIso = new Date(parsedMs - 5 * 60 * 1000).toISOString();
-      }
-    }
-    const mode = sinceIso ? 'delta' : 'full';
-
-    const tableCounts = await getMirrorTableCounts_(sinceIso);
-    const overallTotal = MIRROR_SYNC_ORDER.reduce((sum, [t]) => sum + (Number(tableCounts[t]) || 0), 0);
-    if (ti >= MIRROR_SYNC_ORDER.length) {
-      return { ok: true, done: true, mode, table: '', processed: 0, processedRows: 0, totalRows: 0, overallTotal, overallProcessed: overallTotal, synced: 0, updated: 0, skipped: 0, nextTableIndex: ti, nextOffset: 0 };
-    }
-    const [table, pk] = MIRROR_SYNC_ORDER[ti];
-    const totalRows = Number(tableCounts[table]) || 0;
-    const filter = sinceIso
-      ? `&or=(db_updated_at.gte.${encodeURIComponent(sinceIso)},db_created_at.gte.${encodeURIComponent(sinceIso)})`
-      : '';
-    const rows = await sbFetch(`${encodeURIComponent(table)}?select=*${filter}&order=${encodeURIComponent(pk)}.asc&limit=${MIRROR_SYNC_CHUNK}&offset=${off}`);
-    const list = Array.isArray(rows) ? rows : [];
-    let counts = { synced: 0, updated: 0, skipped: 0 };
-    if (list.length) {
-      const res = await callBuyerPortalWebApp('mirrorUpsertRows', {
-        backupSpreadsheetId: backupSheetId(),
-        tables: [{ name: table, pk, rows: normalizeMirrorTableRows_(table, list) }]
-      });
-      if (!res || !res.ok) {
-        return { ok: false, error: (res && res.error) || 'Backup sync failed.', retryable: !!(res && res.retryable) };
-      }
-      const c = (res.results || [])[0] || {};
-      if (c.error) return { ok: false, error: c.error };
-      counts = { synced: Number(c.synced) || 0, updated: Number(c.updated) || 0, skipped: Number(c.skipped) || 0 };
-    }
-    const more = list.length === MIRROR_SYNC_CHUNK;
-    const nextTableIndex = more ? ti : ti + 1;
-    const processedRows = off + list.length;
-    const doneBefore = MIRROR_SYNC_ORDER.slice(0, ti).reduce((sum, [t]) => sum + (Number(tableCounts[t]) || 0), 0);
-    const isDone = !more && nextTableIndex >= MIRROR_SYNC_ORDER.length;
-    if (isDone) {
-      await saveBackupSyncCheckpoint_(new Date().toISOString(), checkpoint._sheet_row);
-      invalidateMemo('mirrorCounts:');
-    }
-    return {
-      ok: true,
-      mode,
-      table,
-      processed: list.length,
-      processedRows,
-      totalRows: Math.max(totalRows, processedRows),
-      overallTotal: Math.max(overallTotal, doneBefore + processedRows),
-      overallProcessed: isDone ? Math.max(overallTotal, doneBefore + processedRows) : doneBefore + processedRows,
-      tableIndex: ti,
-      tableCount: MIRROR_SYNC_ORDER.length,
-      synced: counts.synced,
-      updated: counts.updated,
-      skipped: counts.skipped,
-      done: isDone,
-      nextTableIndex,
-      nextOffset: more ? off + MIRROR_SYNC_CHUNK : 0
-    };
-  } catch (e) {
-    const msg = String((e && e.message) || e);
-    if (msg.startsWith('SESSION_EXPIRED:')) throw e;
-    return { ok: false, error: msg };
-  }
-}
-
-async function runIncrementalCopySync(options) {
-  if (INCREMENTAL_CRON_SYNC_LOCK) {
-    return { ok: true, skipped: true, reason: 'Incremental sync already in progress.' };
-  }
-  const startedAt = Date.now();
-  const runStartedIso = new Date(startedAt).toISOString();
-  INCREMENTAL_CRON_SYNC_LOCK = (async () => {
-    try {
-      const checkpoint = await getBackupSyncCheckpoint_();
-      const lookbackMs = Math.max(5, Number((options && options.lookbackMinutes) || 20)) * 60 * 1000;
-      let sinceIso = new Date(startedAt - lookbackMs).toISOString();
-      if (checkpoint.lastBackupSyncAt) {
-        const parsedMs = Date.parse(checkpoint.lastBackupSyncAt);
-        if (isFinite(parsedMs)) {
-          sinceIso = new Date(parsedMs - 5 * 60 * 1000).toISOString();
-        }
-      }
-
-      const filter = `&or=(db_updated_at.gte.${encodeURIComponent(sinceIso)},db_created_at.gte.${encodeURIComponent(sinceIso)})`;
-      const forceFullRecent = !!(options && options.force);
-      const SMALL_SYNC_TABLES = new Set([
-        'Admin_Accounts', 'Agent_Accounts', 'Agents', 'FB_Page_Access',
-        'Agent_Calendar_Notes', 'Landing_Page_Leads', 'Lead_Transfer_Requests', 'Aftersales_Tracker'
-      ]);
-      const coreTables = [];
-      const extraTables = [];
-      const perTableCounts = {};
-
-      for (const [table, pk] of MIRROR_SYNC_ORDER) {
-        try {
-          let rows;
-          if (SMALL_SYNC_TABLES.has(table)) {
-            rows = await sbFetch(`${encodeURIComponent(table)}?select=*&order=${encodeURIComponent(pk)}.asc&limit=${MIRROR_FORCE_LIMIT}`);
-          } else if (forceFullRecent) {
-            try {
-              rows = await sbFetch(`${encodeURIComponent(table)}?select=*&order=db_updated_at.desc.nullslast,${encodeURIComponent(pk)}.desc&limit=${MIRROR_FORCE_LIMIT}`);
-            } catch (sortErr) {
-              rows = await sbFetch(`${encodeURIComponent(table)}?select=*&order=${encodeURIComponent(pk)}.desc&limit=${MIRROR_FORCE_LIMIT}`);
-            }
-          } else {
-            rows = await sbFetch(`${encodeURIComponent(table)}?select=*${filter}&order=${encodeURIComponent(pk)}.asc&limit=${MIRROR_FORCE_LIMIT}`);
-          }
-          const list = Array.isArray(rows) ? rows : [];
-          perTableCounts[table] = list.length;
-          if (list.length > 0) {
-            const spec = { name: table, pk, rows: normalizeMirrorTableRows_(table, list) };
-            if (MIRROR_BRIDGE_CORE_TABLES.has(table)) coreTables.push(spec);
-            else extraTables.push(spec);
-          }
-        } catch (err) {
-          perTableCounts[table] = 0;
-        }
-      }
-
-      const mode = forceFullRecent ? 'full-snapshot' : 'incremental';
-      const fetchedTotal = Object.values(perTableCounts).reduce((sum, n) => sum + (Number(n) || 0), 0);
-
-      // Write SYS_CRON_SYNC row to Supabase AND include it directly in the Lead_Activities mirror batch
-      // so Last Synced & SYS_CRON_SYNC appear in the Mirror Sheet atomically in the same bridge call.
-      const provisionalDurationMs = Date.now() - startedAt;
-      const syncLogRow = await logSystemExecution(
-        'SYS_CRON_SYNC',
-        'SUCCESS',
-        `[${mode}] Syncing ${fetchedTotal} checked row(s) (${provisionalDurationMs}ms)`,
-        { mode, fetchedTotal, perTableCounts, lastSyncedAt: runStartedIso }
-      ).catch(() => null);
-
-      if (syncLogRow && syncLogRow.row) {
-        let laSpec = coreTables.find(t => t.name === 'Lead_Activities');
-        if (!laSpec) {
-          laSpec = { name: 'Lead_Activities', pk: '_sheet_row', rows: [] };
-          coreTables.push(laSpec);
-        }
-        laSpec.rows = normalizeMirrorTableRows_('Lead_Activities', [syncLogRow.row].concat(laSpec.rows));
-      }
-
-      let synced = 0;
-      let updated = 0;
-      let skipped = 0;
-      const tableErrors = [];
-
-      if (coreTables.length > 0) {
-        const res = await callBuyerPortalWebApp('mirrorUpsertRows', {
-          backupSpreadsheetId: backupSheetId(),
-          tables: coreTables
-        });
-        if (!res || !res.ok) {
-          const errMsg = (res && res.error) || 'Incremental Copy/Bridge sync failed.';
-          await logSystemExecution('SYS_CRON_SYNC', 'ERROR', errMsg, { perTableCounts }).catch(() => {});
-          return { ok: false, error: errMsg, sinceIso, perTableCounts };
-        }
-        (res.results || []).forEach(c => {
-          if (c && c.error) tableErrors.push(`${c.tableName || 'table'}: ${c.error}`);
-          synced += Number(c.synced) || 0;
-          updated += Number(c.updated) || 0;
-          skipped += Number(c.skipped) || 0;
-        });
-      }
-
-      // Also attempt extra tables (e.g. Admin_Accounts, Agent_Accounts); if bridge rejects them with
-      // "Table not allowed.", report cleanly in bridgeNotice without failing the core mirror sync.
-      const extraRejected = [];
-      if (extraTables.length > 0) {
-        const extraRes = await callBuyerPortalWebApp('mirrorUpsertRows', {
-          backupSpreadsheetId: backupSheetId(),
-          tables: extraTables
-        }).catch(e => ({ ok: false, error: e.message }));
-        if (extraRes && extraRes.ok && Array.isArray(extraRes.results)) {
-          extraRes.results.forEach(c => {
-            if (c && c.error) extraRejected.push(`${c.tableName}: ${c.error}`);
-            else {
-              synced += Number(c.synced) || 0;
-              updated += Number(c.updated) || 0;
-              skipped += Number(c.skipped) || 0;
-            }
-          });
-        } else if (extraRes && extraRes.error) {
-          extraRejected.push(extraRes.error);
-        }
-      }
-
-      if (tableErrors.length > 0) {
-        const errMsg = tableErrors.join('; ');
-        await logSystemExecution('SYS_CRON_SYNC', 'ERROR', errMsg, { perTableCounts }).catch(() => {});
-        return { ok: false, error: errMsg, sinceIso, perTableCounts };
-      }
-
-      await saveBackupSyncCheckpoint_(runStartedIso, checkpoint._sheet_row);
-      const bridgeNotice = extraRejected.length
-        ? `Note: ${extraRejected.length} extra table(s) skipped by bridge allowlist (${extraRejected[0]}).`
-        : '';
-      const summary = {
-        ok: true,
-        mode,
-        sinceIso,
-        lastSyncedAt: runStartedIso,
-        fetchedTotal,
-        synced,
-        updated,
-        skipped,
-        perTableCounts,
-        bridgeNotice,
-        durationMs: Date.now() - startedAt
-      };
-      return summary;
-    } catch (err) {
-      await logSystemExecution('SYS_CRON_SYNC', 'ERROR', String((err && err.message) || err), {}).catch(() => {});
-      throw err;
-    } finally {
-      INCREMENTAL_CRON_SYNC_LOCK = null;
-    }
-  })();
-  return INCREMENTAL_CRON_SYNC_LOCK;
+async function syncToBackupSpreadsheet(token, fullOrLegacyTableIndex, _legacyOffset, legacyFull) {
+  const session = verifySession(token);
+  if (session.role !== 'admin') return { ok: false, error: 'Only admins can sync to the Backup Spreadsheet.' };
+  const full = fullOrLegacyTableIndex === true || legacyFull === true;
+  const result = await mirror.runWindow({ origin: 'manual', mode: full ? 'full' : 'delta',
+    dest: mirrorDestination(), read: readMirrorSource, maxPages: 1 });
+  if (!result.ok) return result;
+  const c = result.pageCounts;
+  return { ...result, overallProcessed: mirror.total(result.counts), processed: mirror.total(c),
+    synced: c.inserted, updated: c.updated, skipped: c.unchanged, nextTableIndex: result.tableIndex, nextOffset: 0 };
 }
 
 // Big tables are read in full by many RPCs (Leads, Dashboard, Unassigned, Aftersales eligibility).
@@ -6176,7 +5880,7 @@ async function updateSupportReportStatus(adminEmail, id, status, adminNotes) {
 async function readMirrorSheetTab(sheetName, ttlMs, bypassCache) {
   if (bypassCache) invalidateMemo(`mirrorTab:${sheetName}`);
   return memoRead(`mirrorTab:${sheetName}`, ttlMs || 30000, async () => {
-    const sheetId = backupSheetId();
+    const sheetId = mirrorDestination() || backupSheetId();
     const cacheBust = bypassCache ? `&_t=${Date.now()}` : '';
     const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=out:json&headers=1&sheet=${encodeURIComponent(sheetName)}${cacheBust}`;
     const res = await fetch(url);
@@ -6238,10 +5942,12 @@ async function getItSystemAndRaffleReport(paramsOrToken, periodOpt, forceRefresh
     }
     if (forceRefresh) invalidateMemo('mirrorTab:');
 
-    // ZERO Supabase egress: read exclusively from Primary Mirror Spreadsheet (1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc)
-    const [rawActivities, rawAgents] = await Promise.all([
-      readMirrorSheetTab('Lead_Activities', 30000, forceRefresh),
-      readMirrorSheetTab('Agent_Accounts', 60000, forceRefresh).catch(() => [])
+    // Raffle and capture data still come from the activity sheet. Mirror status is fetched independently.
+    const [rawActivities, rawAgents, mirrorReport] = await Promise.all([
+      readMirrorSheetTab('Lead_Activities', 30000, forceRefresh).catch(() => null),
+      readMirrorSheetTab('Agent_Accounts', 60000, forceRefresh).catch(() => []),
+      mirror.bridge('mirrorControl', { op: 'status', backupSpreadsheetId: mirrorDestination() })
+        .then(r => mirror.monitor(r.state)).catch(() => ({ unavailable: true }))
     ]);
 
     const emailToAgentName = new Map();
@@ -6254,8 +5960,8 @@ async function getItSystemAndRaffleReport(paramsOrToken, periodOpt, forceRefresh
     });
 
     const jobLogs = [];
-    const latestJob = { SYS_CRON_SYNC: null, SYS_MSG_AUTOCAPTURE: null };
-    let lastSyncedAt = '';
+    const latestJob = { SYS_MSG_AUTOCAPTURE: null };
+
     const cutoffMs = getManilaDateBounds_(period);
     const activityFeed = [];
     const raffleByKey = new Map();
@@ -6276,7 +5982,8 @@ async function getItSystemAndRaffleReport(paramsOrToken, periodOpt, forceRefresh
       const agentCol = String(r.agent || '').trim();
       const ts = Date.parse(createdAt) || 0;
 
-      if (leadId === 'SYS_CRON_SYNC' || leadId === 'SYS_MSG_AUTOCAPTURE' || type.toLowerCase() === 'system' || author.toUpperCase() === 'SYSTEM' || agentCol.toUpperCase() === 'SYSTEM') {
+      if (leadId === 'SYS_CRON_SYNC') return; // Legacy activity rows include provisional successes.
+      if (leadId === 'SYS_MSG_AUTOCAPTURE' || type.toLowerCase() === 'system' || author.toUpperCase() === 'SYSTEM' || agentCol.toUpperCase() === 'SYSTEM') {
         let parsed = null;
         try { parsed = JSON.parse(desc); } catch (ignore) {}
         const jobEntry = {
@@ -6287,11 +5994,8 @@ async function getItSystemAndRaffleReport(paramsOrToken, periodOpt, forceRefresh
           timestamp: (parsed && parsed.timestamp) || createdAt
         };
         if (jobLogs.length < 40) jobLogs.push(jobEntry);
-        if ((leadId === 'SYS_CRON_SYNC' || leadId === 'SYS_MSG_AUTOCAPTURE') && !latestJob[leadId]) {
+        if (leadId === 'SYS_MSG_AUTOCAPTURE' && !latestJob[leadId]) {
           latestJob[leadId] = jobEntry;
-        }
-        if (leadId === 'SYS_CRON_SYNC' && jobEntry.status === 'SUCCESS' && !lastSyncedAt) {
-          lastSyncedAt = (jobEntry.counts && jobEntry.counts.lastSyncedAt) || jobEntry.timestamp || createdAt;
         }
         return;
       }
@@ -6336,9 +6040,12 @@ async function getItSystemAndRaffleReport(paramsOrToken, periodOpt, forceRefresh
       else rec.breakdown.notes += 1;
     });
 
-    if (!lastSyncedAt && sorted.length) {
-      lastSyncedAt = String(sorted[0].createdAt || '');
+    for (const run of [mirrorReport.automatic, mirrorReport.manual].filter(Boolean)) {
+      const jobId = run.origin === 'automatic' ? 'SYS_CRON_SYNC' : 'MANUAL_MIRROR_' + String(run.mode || 'RUN').toUpperCase();
+      jobLogs.push({ jobId, timestamp: run.timestamp,
+        status: run.status, message: run.error || run.mode || run.status });
     }
+    jobLogs.sort((a,b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
 
     const allAgentsRaffle = Array.from(raffleByKey.values())
       .sort((a, b) => b.tickets - a.tickets || a.name.localeCompare(b.name))
@@ -6346,10 +6053,12 @@ async function getItSystemAndRaffleReport(paramsOrToken, periodOpt, forceRefresh
 
     return {
       ok: true,
-      source: 'Mirror Spreadsheet (Zero Supabase Egress)',
-      mirrorSheetUrl: `https://docs.google.com/spreadsheets/d/${backupSheetId()}/edit?gid=${COPY_BRIDGE_DEFAULT_GID}#gid=${COPY_BRIDGE_DEFAULT_GID}`,
+      source: 'Mirror run state and activity spreadsheet',
+      mirrorSheetUrl: mirrorDestination() ? `https://docs.google.com/spreadsheets/d/${encodeURIComponent(mirrorDestination())}/edit` : null,
       period,
-      lastSyncedAt,
+      lastSyncedAt: mirrorReport.lastSyncedAt || null,
+      mirrorReport,
+      activityUnavailable: rawActivities === null,
       jobs: latestJob,
       jobLogs,
       top15: allAgentsRaffle.slice(0, 15),
@@ -6493,7 +6202,6 @@ const HANDLERS = {
   previewDatabaseArchive,
   transferToSpreadsheetDatabase,
   syncToBackupSpreadsheet,
-  runIncrementalCopySync,
   searchArchivedRecords,
   getBulkPageAccessMatrix,
   saveBulkPageAccessMatrix,

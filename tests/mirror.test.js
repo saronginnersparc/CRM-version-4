@@ -1,0 +1,546 @@
+// Offline integration tests. Load the actual sibling Apps Script candidate in a VM.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const crypto = require('node:crypto');
+const mirror = require('../lib/mirror');
+const project = path.resolve(__dirname, '../../CRM-version-4-appscript-bridge/current-head');
+const gas = fs.readFileSync(path.join(project, 'DatabaseStorage.gs'), 'utf8');
+const code = fs.readFileSync(path.join(project, 'Code.gs'), 'utf8');
+const dispatcher = code.slice(code.indexOf('function handleBuyerPortalBridgePost_(')).split(/\nfunction /)[0];
+const dest = 'fixture-workbook';
+const stamp = '2024-02-01T12:00:00.123456Z';
+const first = mirror.TABLES[0].name;
+const second = 'Second_Table';
+
+class Sheet {
+  constructor(name, matrix) {
+    this.name = name;
+    this.matrix = matrix;
+    this.formulas = new Map();
+    this.formats = new Map();
+    this.writes = [];
+  }
+  getName() { return this.name; }
+  getLastColumn() { return this.matrix[0].length; }
+  getLastRow() { return this.matrix.length; }
+  getMaxRows() { return 10000; }
+  getRange(row, col, height = 1, width = 1) {
+    const cells = fn => Array.from({ length: height }, (_, i) =>
+      Array.from({ length: width }, (_, j) => fn(row + i, col + j)));
+    const write = (r, c, v, isRichText = false) => {
+      let stored = v;
+      if (isRichText && typeof v === 'string' && this.formats.get(r + ',' + c) !== '@' && /^-?\d+(\.\d+)?$/.test(v)) {
+        stored = Number(v);
+      }
+      this.writes.push([r, c, stored]);
+      (this.matrix[r - 1] ||= [])[c - 1] = stored;
+      this.formulas.delete(r + ',' + c);
+    };
+    const range = {
+      getValues: () => {
+        this.beforeRead?.(row, col, height, width);
+        return cells((r, c) => this.matrix[r - 1]?.[c - 1] ?? '');
+      },
+      getFormulas: () => cells((r, c) => this.formulas.get(r + ',' + c) || ''),
+      setNumberFormat: fmt => { cells((r, c) => this.formats.set(r + ',' + c, fmt)); return range; },
+      setRichTextValue: v => write(row, col, v.text, true),
+      setRichTextValues: arr => cells((r, c) => write(r, c, arr[r-row][c-col].text, true)),
+      setValue: v => write(row, col, v),
+      clearContent: () => write(row, col, '')
+    };
+    return range;
+  }
+}
+
+function fixture() {
+  const props = new Map([['MIRROR_SPREADSHEET_ID', dest], ['MIRROR_BRIDGE_SECRET', 'fixture-secret'], ['CRM_BRIDGE_SECRET', 'other-fixture-secret']]);
+  const sheets = new Map(mirror.TABLES.map(t => [t.name, new Sheet(t.name,
+    [t.name === first ? ['id','name','createdAt','contact','sheetOwned'] : ['id','buyerName']])]));
+  const ss = { getId: () => dest, getSheetByName: n => sheets.get(n) };
+  let opens = 0;
+  const ctx = vm.createContext({
+    Date, PropertiesService: { getScriptProperties: () => ({
+      getProperty: k => props.get(k), setProperty: (k,v) => props.set(k,v), deleteProperty: k => props.delete(k)
+    }) }, LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
+    SpreadsheetApp: {
+      openById: key => { assert.equal(key, dest); opens++; return ss; },
+      flush() {}, newRichTextValue: () => ({ setText: text => ({ build: () => ({ text }) }) })
+    }, bridgeJsonOutput_: x => x
+  });
+  vm.runInContext(gas, ctx);
+  vm.runInContext(dispatcher, ctx);
+  const request = (action, args) => JSON.parse(JSON.stringify(ctx.handleBuyerPortalBridgePost_({
+    postData: { contents: JSON.stringify({ action, bridgeSecret: 'fixture-secret', backupSpreadsheetId: dest, ...args }) }
+  })));
+  const call = (action,args) => mirror.bridge(action,args, async (_url,options) => {
+    const p = JSON.parse(options.body);
+    return Response.json(request(p.action,p));
+  }, { MIRROR_BRIDGE_WEBAPP_URL:'https://mirror.invalid', MIRROR_BRIDGE_SECRET:'fixture-secret' });
+  const batch = (rows, name = first) => {
+    const claim = request('mirrorControl', { op:'claim', owner:'test', origin:'manual' });
+    assert.ok(claim.ok);
+    const res = request('mirrorUpsertRows', { owner:'test', runId:'run', batchId:'batch', tables:[{ name, pk:'id', rows }] });
+    request('mirrorControl', { op:'release', owner:'test' });
+    assert.ok(res.ok, res.error);
+    return res.results[0];
+  };
+  return { ctx, props, sheets, request, call, batch, opens: () => opens,
+    state: () => JSON.parse(props.get('mirror.v2.' + dest + '.state') || '{}') };
+}
+
+const names = [first, second];
+const req = { backupSpreadsheetId:dest, runId:'run', batchId:'batch', tables:names.map(name => ({ name, pk:'id', rows:[{ id:'1' }] })) };
+const receipt = () => ({ ok:true, spreadsheetId:dest, runId:'run', batchId:'batch',
+  results:names.map(n => ({ tableName:n, sheetName:n, spreadsheetId:dest, inputRows:1, inserted:0, updated:0, unchanged:1, rejected:0, errors:[] })) });
+
+test('HTTP 500 with a JSON success body fails; only the dedicated URL receives mirror traffic', async () => {
+  const env = { MIRROR_BRIDGE_WEBAPP_URL:'https://mirror.invalid', COPY_BRIDGE_WEBAPP_URL:'https://shared.invalid', MIRROR_BRIDGE_SECRET:'fixture' };
+  const fetch = async url => { assert.equal(url, env.MIRROR_BRIDGE_WEBAPP_URL); return new Response(JSON.stringify(receipt()), { status:500 }); };
+  await assert.rejects(mirror.bridge('mirrorUpsertRows',req,fetch,env), /HTTP 500/);
+  delete env.MIRROR_BRIDGE_WEBAPP_URL;
+  await assert.rejects(mirror.bridge('mirrorUpsertRows',req,fetch,env), /Configure/);
+});
+
+for (const [label, change] of Object.entries({
+  'bare ok': () => ({ ok:true }),
+  'missing table': r => { r.results.pop(); },
+  'duplicate table': r => { r.results[1] = r.results[0]; },
+  'unexpected table': r => { r.results[0].tableName = 'Unknown'; },
+  'wrong tab': r => { r.results[0].sheetName = 'Elsewhere'; },
+  'wrong workbook': r => { r.spreadsheetId = 'wrong'; },
+  'wrong run': r => { r.runId = 'other'; },
+  'wrong batch': r => { r.batchId = 'other'; },
+  'input/output accounting mismatch': r => { r.results[0].updated++; },
+  'wrong submitted input count': r => { r.results[0].inputRows++; r.results[0].updated++; },
+  'negative counter': r => { r.results[0].rejected--; },
+  'fractional counter': r => { r.results[0].updated = 0.5; },
+  'missing counter': r => { delete r.results[0].unchanged; },
+  'numeric string counter': r => { r.results[0].inserted = '0'; }
+})) {
+  test('rejects ' + label, () => {
+    const r = receipt();
+    assert.throws(() => mirror.validateReceipt(req, change(r) || r));
+  });
+}
+
+test('missing, duplicate, and malformed input keys reject the batch before any write', () => {
+  for (const rows of [[{}], [{id:' '}], [{id:5}], [{id:'a'},{id:'a'}], [null]]) {
+    const f = fixture(), r = f.batch(rows);
+    assert.equal(r.rejected, rows.length);
+    assert.ok(r.errors.length);
+    assert.equal(f.sheets.get(first).writes.length, 0);
+  }
+});
+
+test('duplicate destination key fails even for an empty source page', () => {
+  const f = fixture(), s = f.sheets.get(first);
+  s.matrix.push(['x'],['x']);
+  for (const rows of [[],[{id:'x'}]]) {
+    assert.match(f.batch(rows).errors[0], /duplicate destination/);
+    assert.equal(s.writes.length, 0);
+  }
+});
+
+test('same-sized reordered sheet rebuilds the key index; a moved target fails revalidation', () => {
+  const f = fixture(), s = f.sheets.get(first);
+  s.matrix.push(['a','A'],['b','B']);
+  assert.equal(f.batch([{id:'a',name:'A'}]).unchanged,1);
+  const swap = () => { [s.matrix[1],s.matrix[2]] = [s.matrix[2],s.matrix[1]]; };
+  swap();
+  assert.equal(f.batch([{id:'a',name:'new'}]).updated,1);
+  assert.equal(s.matrix[2][1],'new');
+  s.beforeRead = (r,c,h,w) => { if (r === 3 && w === 5) { swap(); s.beforeRead = null; } };
+  assert.match(f.batch([{id:'a',name:'wrong'}]).errors[0], /moved/);
+  assert.equal(s.matrix[2][1],'B');
+});
+
+test('formula, sheet-owned cell and adjacent unchanged row survive writes and replay', () => {
+  const f = fixture(), s = f.sheets.get(first);
+  s.matrix.push(['a','old','','formula value','leave'], ['b','same']);
+  s.formulas.set('2,4','=123');
+  const rows = [{ id:'a', name:'=literal', contact:'new contact' }, { id:'b', name:'same' }];
+  const r = f.batch(rows);
+  assert.equal(r.updated,1); assert.equal(r.unchanged,1);
+  assert.deepEqual(s.writes,[[2,2,'=literal']]); assert.equal(s.formulas.get('2,4'),'=123');
+  assert.equal(s.matrix[1][4],'leave');
+  assert.equal(f.batch(rows).unchanged,2); assert.equal(s.writes.length,1);
+});
+
+test('timestamp comparison preserves time, offsets and sub-millisecond precision', () => {
+  const f = fixture(), s = f.sheets.get(first);
+  s.matrix.push(['a','',new Date('2024-02-01T12:00:00.123Z')]);
+  assert.equal(f.batch([{id:'a',createdAt:'2024-02-01T13:00:00.123+01:00'}]).unchanged,1);
+  assert.equal(f.batch([{id:'a',createdAt:stamp}]).updated,1);
+  assert.equal(f.batch([{id:'a',createdAt:'2024-02-01T13:00:00.123456Z'}]).updated,1);
+});
+
+test('numeric-looking identifiers stay distinct, including during retry', () => {
+  const f = fixture(), s = f.sheets.get(first);
+  assert.equal(f.batch([{id:'001',contact:'001'},{id:'1',contact:'1'}]).inserted,2);
+  assert.equal(f.batch([{id:'001',contact:'1'}]).updated,1);
+  assert.deepEqual(s.matrix.slice(1).map(r=>r[0]),['001','1']);
+  assert.equal(f.batch([{id:'001',contact:'1'}]).unchanged,1);
+});
+
+test('missing tab, missing key header, missing writable header and unknown source column reject', () => {
+  const f = fixture(), s = f.sheets.get(first);
+  assert.match(f.batch([{id:'a',unexpected:'x'}]).errors[0], /column/);
+  assert.match(f.batch([{id:'a',notes:'x'}]).errors[0], /header/);
+  s.matrix[0][0] = 'other';
+  assert.match(f.batch([{id:'a'}]).errors[0], /header/);
+  f.sheets.delete(first);
+  assert.match(f.batch([{id:'a'}]).errors[0], /tab/);
+});
+
+test('explicitly disabled tables reject; wrong workbook, credential and lease never open a workbook', () => {
+  assert.deepEqual(mirror.TABLES.map(t => t.name), ['GMerged_Leads']);
+  assert.ok(Object.hasOwn(mirror.DISABLED, 'Aftersales_Tracker'));
+  const f = fixture();
+  for (const name of Object.keys(mirror.DISABLED)) assert.equal(f.batch([{id:'abc'}],name).rejected,1);
+  const before = f.opens();
+  for (const args of [{ backupSpreadsheetId:'other' }, { bridgeSecret:'wrong' }, { owner:'late' }]) {
+    assert.equal(f.request('mirrorUpsertRows',args).ok,false);
+  }
+  assert.equal(f.opens(),before);
+});
+
+test('readback mismatch fails an attempted write', () => {
+  const f = fixture(), s = f.sheets.get(first);
+  s.beforeRead = (r,c,h,w) => { if (r === 2 && w === 5 && s.writes.length) s.matrix[1][1] = 'wrong'; };
+  const r = f.batch([{id:'a',name:'value'}]);
+  assert.equal(r.rejected,1); assert.equal(r.inserted,0); assert.match(r.errors[0], /readback/);
+});
+
+// Emulates the PostgREST query contract, including exact key counts and upper/lower bounds.
+function source(data, calls = []) {
+  return async (url, options) => {
+    const [table, search] = url.split('?'), q = new URLSearchParams(search);
+    let rows = data[table] || [];
+    if (q.get('id')?.startsWith('in.')) {
+      assert.equal(options.headers.Prefer,'count=exact');
+      const ids = JSON.parse('[' + q.get('id').slice(4,-1) + ']');
+      const matches = rows.filter(r => ids.includes(r.id));
+      return { data:matches.slice(0,+q.get('limit')).map(r=>({id:r.id})), contentRange:'0-0/' + matches.length };
+    }
+    if (!q.has('order')) return rows.filter(r => !r.id || (!r.db_created_at && !r.db_updated_at)).slice(0,1);
+    const field = q.get('order').split('.')[0];
+    const desc = q.get('order') === field + '.desc,id.desc';
+    if (!desc) assert.equal(q.get('order'),field + '.asc,id.asc');
+    if (field === 'db_created_at') { assert.equal(q.get('db_updated_at'),'is.null'); rows = rows.filter(r=>!r.db_updated_at); }
+    const bounds = q.getAll(field);
+    calls.push({table, bounds});
+    rows = rows.filter(r => r[field] && bounds.every(b => b.startsWith('lte.') ? r[field] <= b.slice(4) : r[field] >= b.slice(4)));
+    const or = q.get('or');
+    if (or) {
+      const [t,t2,id] = [...or.matchAll(/"(?:[^"\\]|\\.)*"/g)].map(m=>JSON.parse(m[0]));
+      assert.equal(t,t2); rows = rows.filter(r=>r[field] > t || r[field] === t && r.id > id);
+    }
+    rows = rows.slice().sort((a,b) => a[field].localeCompare(b[field]) || (a.id > b.id ? 1 : -1));
+    return (desc ? rows.reverse() : rows).slice(0,+q.get('limit'));
+  };
+}
+const row = i => ({id:'ID-' + String(i).padStart(4,'0'), db_updated_at:stamp, db_created_at:stamp});
+const args = f => ({ origin:'automatic', mode:'delta', dest, call:f.call, read:source({}) });
+
+test('backlog over 150, equal timestamps, short invocations and created-only rows reach exhaustion at one bound', async () => {
+  const f = fixture(), calls = [], data = Array.from({length:183},(_,i)=>row(i)).reverse();
+  data.push({...row(184),db_updated_at:null},{...row(185),db_updated_at:'2099-01-01T00:00:00Z'});
+  const opt = {...args(f), read:source({[first]:data},calls), maxPages:2};
+  let r;
+  for (let i=0;i<20;i++) {
+    r = await mirror.runWindow(opt); assert.ok(r.ok,r.error);
+    if (r.done) break;
+    assert.equal(f.state().checkpoints.required,undefined);
+    assert.equal(f.state().verified,undefined);
+  }
+  assert.equal(r.status,'SUCCESS'); assert.equal(r.counts.inserted,184);
+  assert.equal(new Set(calls.map(c=>c.bounds[0])).size,1);
+  assert.equal(f.state().checkpoints.required.upper,r.startedAt); assert.ok(f.state().verified);
+  assert.equal(f.sheets.get(first).getLastRow(),185);
+});
+
+test('interrupted page after destination write resumes durably and is idempotent', async () => {
+  const f = fixture(), input = {...args(f), read:source({[first]:[row(1)]})};
+  const r = await mirror.runWindow({...input, call:async (action,p) => {
+    const reply = await f.call(action,p);
+    if (action === 'mirrorUpsertRows') throw Error('response lost');
+    return reply;
+  }});
+  assert.equal(r.status,'FAILED'); assert.equal(f.state().checkpoints.required,undefined);
+  assert.equal(f.sheets.get(first).getLastRow(),2);
+  const retry = await mirror.runWindow(input);
+  assert.equal(retry.status,'SUCCESS'); assert.equal(retry.runId,r.runId); assert.equal(retry.counts.unchanged,1);
+  assert.equal(f.sheets.get(first).getLastRow(),2);
+});
+
+function withSecondTable(f, group = 'required') {
+  f.sheets.set(second, new Sheet(second, [['id', 'buyerName']]));
+  vm.runInContext(`DB_MIRROR_ALLOWED_TABLES_[${JSON.stringify(second)}] = { tab: ${JSON.stringify(second)}, key: 'id', group: ${JSON.stringify(group)}, compare: 'typed', columns: ['id', 'buyerName'] };`, f.ctx);
+  return [...mirror.TABLES, { name: second, pk: 'id', group }];
+}
+
+test('required table error blocks checkpoint after earlier verified work; source errors also block', async () => {
+  for (const fault of ['result','source']) {
+    const f = fixture(), opt = { ...args(f), tables: withSecondTable(f, 'required') };
+    if (fault === 'result') opt.call = async (a,p) => {
+      const r = await f.call(a,p);
+      if (p.tables?.[0].name === second) r.results[0].error = 'bad';
+      return r;
+    };
+    else opt.read = async (...a) => { if (a[0].startsWith(second)) throw Error('read failed'); return source({})(...a); };
+    const r = await mirror.runWindow(opt);
+    assert.equal(r.status,'PARTIAL'); assert.deepEqual(r.failedTables,[second]);
+    assert.equal(f.state().checkpoints.required,undefined); assert.equal(f.state().verified,undefined);
+  }
+});
+
+test('optional error is PARTIAL; required verification survives with independent optional progress', async () => {
+  const f = fixture();
+  const opt = {...args(f), tables: withSecondTable(f, 'optional')};
+  const r = await mirror.runWindow({...opt, call:async (a,p) => {
+    const r = await f.call(a,p);
+    if (p.tables?.[0].name === second) r.results[0].errors = ['fixture rejection'];
+    return r;
+  }});
+  assert.equal(r.ok,false); assert.equal(r.status,'PARTIAL'); assert.deepEqual(r.failedTables,[second]);
+  assert.ok(f.state().checkpoints.required); assert.equal(f.state().checkpoints.optional,undefined);
+  assert.ok(f.state().verified);
+  assert.equal((await mirror.runWindow(opt)).status,'SUCCESS'); assert.ok(f.state().checkpoints.optional);
+});
+
+test('manual sample cannot advance scheduled progress or verified time; exhaustive manual run has its own cursor', async () => {
+  const f = fixture(), opt = {...args(f),read:source({[first]:[row(1)]})};
+  const scheduled = await mirror.runWindow({...opt,maxPages:1});
+  assert.equal(scheduled.status,'STARTED');
+  const pending = f.state().windows['automatic-delta'];
+  assert.equal((await mirror.runWindow({...opt,origin:'manual',mode:'sample'})).status,'SUCCESS');
+  assert.deepEqual(f.state().checkpoints,{}); assert.equal(f.state().verified,undefined);
+  assert.deepEqual(f.state().windows['automatic-delta'],pending);
+  assert.equal((await mirror.runWindow({...opt,origin:'manual',mode:'full'})).status,'SUCCESS');
+  assert.ok(f.state().verified); assert.deepEqual(f.state().checkpoints,{});
+});
+
+test('concurrent claim reports BUSY; stale owner cannot release or save another lease', async () => {
+  const f = fixture();
+  f.request('mirrorControl',{op:'claim',owner:'first'});
+  assert.equal((await mirror.runWindow(args(f))).status,'BUSY');
+  assert.equal(f.request('mirrorControl',{op:'status'}).state.latest.automatic.status,'BUSY');
+  assert.equal(f.request('mirrorControl',{op:'release',owner:'other'}).ok,false);
+  assert.equal(f.request('mirrorControl',{op:'save',owner:'other',state:{}}).ok,false);
+});
+
+test('monitor RPC ignores ordinary activity and legacy SUCCESS, retains raffle and distinguishes unavailable status', async () => {
+  const handler = require('../api/rpc');
+  const payload = Buffer.from(JSON.stringify({role:'it',exp:Date.now()+60000})).toString('base64url');
+  const sig = crypto.createHmac('sha256',process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY || 'crm-v4').update(payload).digest('base64url');
+  const oldFetch = global.fetch;
+  const env = ['MIRROR_BRIDGE_WEBAPP_URL','MIRROR_BRIDGE_SECRET','MIRROR_SPREADSHEET_ID'];
+  const before = env.map(k=>process.env[k]);
+  const f = fixture();
+  let offline = false;
+  try {
+    [process.env[env[0]],process.env[env[1]],process.env[env[2]]] = ['https://mirror.invalid','fixture-secret',dest];
+    global.fetch = async (url,opt) => {
+      if (url === 'https://mirror.invalid') {
+        if (offline) throw Error('offline');
+        const body = JSON.parse(opt.body);
+        return Response.json(f.request(body.action,body));
+      }
+      assert.match(url,/\/gviz\/tq/);
+      const entries = url.includes('Lead_Activities') ? [['lead1','Note','2026-12-01','Agent','note'],
+        ['SYS_CRON_SYNC','System','2026-12-02','SYSTEM','{"status":"SUCCESS"}']] : [];
+      const table = {cols:['leadId','type','createdAt','agent','description'].map(label=>({label})),
+        rows:entries.map(arr=>({c:arr.map(v=>({v}))}))};
+      return new Response('cb('+ JSON.stringify({status:'ok',table}) +')');
+    };
+    async function report() {
+      let result;
+      await handler({method:'POST',body:{method:'getItSystemAndRaffleReport',args:[{token:payload+'.'+sig,forceRefresh:true}]}},
+        {status(){return this;},json:r=>{result=r.result;}});
+      assert.ok(result.ok,result.error); return result;
+    }
+    const r = await report();
+    assert.equal(r.lastSyncedAt,null); assert.equal(r.totalRaffleTickets,1);
+    assert.equal(r.jobLogs.length,0);
+    offline = true; assert.equal((await report()).mirrorReport.unavailable,true);
+  } finally {
+    global.fetch = oldFetch;
+    env.forEach((k,i)=>{ if (before[i] === undefined) delete process.env[k]; else process.env[k] = before[i]; });
+  }
+});
+
+for (const defect of ['HTTP 500','invalid JSON','bare ok','missing result','misidentified batch','counter mismatch','transport']) {
+  test(defect + ' leaves the durable required cursor and checkpoint unadvanced', async () => {
+    const f = fixture(), opt = {...args(f),read:source({[first]:[row(1)]})};
+    opt.call = (action,p) => {
+      if (action !== 'mirrorUpsertRows') return f.call(action,p);
+      return mirror.bridge(action,p,async () => {
+        if (defect === 'transport') throw Error('offline');
+        if (defect === 'invalid JSON') return new Response('not json');
+        if (defect === 'bare ok') return Response.json({ok:true});
+        const out = f.request(action,p);
+        if (defect === 'missing result') out.results = [];
+        if (defect === 'misidentified batch') out.batchId += '-other';
+        if (defect === 'counter mismatch') out.results[0].unchanged++;
+        return Response.json(out,{status:defect === 'HTTP 500' ? 500 : 200});
+      },{MIRROR_BRIDGE_WEBAPP_URL:'https://fixture.invalid', MIRROR_BRIDGE_SECRET:'fixture-secret'});
+    };
+    const r = await mirror.runWindow(opt);
+    assert.equal(r.ok,false); assert.equal(r.status,'FAILED');
+    const state = f.state();
+    assert.deepEqual(state.checkpoints,{}); assert.equal(state.verified,undefined);
+    assert.equal(state.windows['automatic-delta'].cursor,null);
+  });
+}
+
+test('source duplicate across a page boundary fails before that page writes', async () => {
+  const f = fixture(), data = Array.from({length:mirror.PAGE_SIZE},(_,i)=>row(i));
+  data.push({...data.at(-1)});
+  const r = await mirror.runWindow({...args(f),read:source({[first]:data})});
+  assert.equal(r.status,'FAILED'); assert.deepEqual(f.state().checkpoints,{});
+  assert.equal(f.sheets.get(first).writes.length,0);
+});
+
+test('invalid commit acknowledgement cannot produce a reported successful page', async () => {
+  const f = fixture(), opt = args(f);
+  opt.call = (a,p) => {
+    if (p.op !== 'save') return f.call(a,p);
+    return mirror.bridge(a,p,async () => Response.json({ok:true,spreadsheetId:dest,owner:p.owner,op:p.op}),
+      {MIRROR_BRIDGE_WEBAPP_URL:'https://fixture.invalid',MIRROR_BRIDGE_SECRET:'fixture-secret'});
+  };
+  assert.equal((await mirror.runWindow(opt)).ok,false);
+  assert.equal(f.sheets.get(first).writes.length,0); assert.equal(f.state().verified,undefined);
+});
+
+test('an interrupted final checkpoint acknowledgement never overwrites a durable success with stale state', async () => {
+  const f = fixture(), opt = args(f);
+  const r = await mirror.runWindow({...opt,call:async (a,p) => {
+    const out = await f.call(a,p);
+    if (p.op === 'save' && p.state.latest.automatic.status === 'SUCCESS') throw Error('ack lost');
+    return out;
+  }});
+  assert.equal(r.ok,false); assert.equal(f.state().latest.automatic.status,'SUCCESS');
+  assert.ok(f.state().verified); assert.ok(f.state().checkpoints.required);
+});
+
+test('monitor UI shows empty, unavailable, and separate manual/automatic evidence', () => {
+  const js = fs.readFileSync(path.join(__dirname,'../Javascript.html'),'utf8');
+  const start = js.indexOf('  function renderItMonitorAndRaffle_(');
+  const end = js.indexOf('  function triggerItManualSync', start);
+  const values = {};
+  const ctx = vm.createContext({setText:(id,v)=>{values[id]=v;},formatItDateTime_:s=>s,document:{getElementById:()=>null}});
+  vm.runInContext(js.slice(start,end),ctx);
+  ctx.renderItMonitorAndRaffle_({mirrorReport:{}});
+  assert.equal(values['it-last-synced-text'],'No verified mirror sync');
+  ctx.renderItMonitorAndRaffle_({mirrorReport:{unavailable:true}});
+  assert.equal(values['it-job-sync-status'],'UNAVAILABLE');
+  const run = {timestamp:stamp,status:'PARTIAL',destination:dest,counts:{inserted:2,updated:3,unchanged:4,rejected:1},failedTables:[second]};
+  ctx.renderItMonitorAndRaffle_({lastSyncedAt:stamp, mirrorReport:{automatic:run,manual:{...run,status:'SUCCESS',mode:'sample'}}});
+  assert.match(values['it-last-synced-text'],/Last verified mirror sync/);
+  assert.equal(values['it-job-sync-status'],'PARTIAL');
+  for (const value of [dest,'2 inserted','3 updated','4 unchanged','1 rejected',second]) assert.ok(values['it-job-sync-meta'].includes(value));
+  assert.equal(values['it-job-manual-status'],'SUCCESS'); assert.match(values['it-job-manual-meta'],/sample/);
+});
+
+test('status remains readable and records BUSY while the spreadsheet writer holds the script lock', async () => {
+  const f = fixture();
+  f.ctx.LockService.getScriptLock = () => ({ tryLock:() => false });
+  const r = await mirror.runWindow(args(f));
+  assert.equal(r.status,'BUSY');
+  const out = await f.call('mirrorControl',{op:'status',backupSpreadsheetId:dest});
+  assert.equal(out.state.latest.automatic.status,'BUSY'); assert.equal(out.state.verified,null);
+});
+
+test('scheduled route resumes, admin full and IT sample use independent progress through the actual RPC dispatcher', async () => {
+  const f = fixture(), read = source({[first]:Array.from({length:110},(_,i)=>row(i))});
+  const env = { SUPABASE_URL:'https://source.invalid', SUPABASE_SERVICE_ROLE_KEY:'fixture-key',
+    MIRROR_BRIDGE_WEBAPP_URL:'https://writer.invalid', MIRROR_BRIDGE_SECRET:'fixture-secret',
+    MIRROR_SPREADSHEET_ID:dest, CRON_SECRET:'test-cron' };
+  const oldEnv = Object.fromEntries(Object.keys(env).map(k=>[k,process.env[k]]));
+  const rpcPath = require.resolve('../api/rpc'), cronPath = require.resolve('../api/cron-sync');
+  const previousRpc = require.cache[rpcPath], previousCron = require.cache[cronPath], previousFetch = global.fetch;
+  try {
+    Object.assign(process.env,env);
+    global.fetch = async (url,opts) => {
+      if (url === env.MIRROR_BRIDGE_WEBAPP_URL) {
+        const p = JSON.parse(opts.body);
+        return Response.json(f.request(p.action,p));
+      }
+      assert.ok(url.startsWith(env.SUPABASE_URL + '/rest/v1/'));
+      assert.equal(opts.method,'GET');
+      const result = await read(url.split('/rest/v1/')[1], opts);
+      if (result.contentRange) return Response.json(result.data,{headers:{'content-range':result.contentRange}});
+      return Response.json(result);
+    };
+    delete require.cache[rpcPath]; delete require.cache[cronPath];
+    const rpc = require(rpcPath);
+    rpc.autoCaptureMessengerContactsBatch = async () => ({ok:true});
+    const cron = require(cronPath);
+    const response = () => ({status(n){this.code=n; return this;},json(data){this.body=data;}});
+    const token = role => {
+      const payload = Buffer.from(JSON.stringify({role,exp:Date.now()+60000})).toString('base64url');
+      return payload+'.'+crypto.createHmac('sha256',env.SUPABASE_SERVICE_ROLE_KEY).update(payload).digest('base64url');
+    };
+    async function invoke(method, ...args) {
+      const res = response(); await rpc({method:'POST',body:{method,args}},res); return res.body.result;
+    }
+    const denied = await invoke('syncToBackupSpreadsheet',token('agent'),true);
+    assert.equal(denied.ok,false); assert.deepEqual(f.state(),{});
+    const automatic = async () => { const r=response(); await cron({method:'GET',headers:{authorization:'Bearer test-cron'}},r); return r; };
+    const pending = await automatic();
+    assert.equal(pending.code,202); assert.equal(pending.body.status,'STARTED');
+    const cursor = f.state().windows['automatic-delta'];
+    const admin = await invoke('syncToBackupSpreadsheet',token('admin'),true);
+    assert.equal(admin.mode,'full'); assert.equal(admin.done,false);
+    assert.ok(f.state().windows['manual-full']); assert.deepEqual(f.state().windows['automatic-delta'],cursor);
+    const sample = await invoke('runItManualSync',token('it'));
+    assert.equal(sample.status,'SUCCESS'); assert.equal(sample.mode,'sample');
+    assert.equal(sample.counts.unchanged,25);
+    assert.deepEqual(f.state().checkpoints,{}); assert.equal(f.state().verified,undefined);
+    const finish = await automatic();
+    assert.equal(finish.code,200); assert.equal(finish.body.status,'SUCCESS');
+    assert.equal(f.state().verified.runId,pending.body.runId);
+    assert.equal(f.sheets.get(first).getLastRow(),111);
+  } finally {
+    global.fetch = previousFetch;
+    for (const [k,v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k]=v; }
+    if (previousRpc) require.cache[rpcPath]=previousRpc; else delete require.cache[rpcPath];
+    if (previousCron) require.cache[cronPath]=previousCron; else delete require.cache[cronPath];
+  }
+});
+
+test('workbook guard pins strictly to MIRROR_SPREADSHEET_ID for both staging and production', () => {
+  const prodId = '1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc';
+  const stagingId = 'staging-workbook-id';
+
+  const fStaging = fixture();
+  fStaging.props.set('MIRROR_SPREADSHEET_ID', stagingId);
+  const okStaging = fStaging.request('mirrorControl', { op: 'status', backupSpreadsheetId: stagingId });
+  assert.equal(okStaging.ok, true);
+  assert.equal(okStaging.spreadsheetId, stagingId);
+
+  const rejectProdOnStaging = fStaging.request('mirrorControl', { op: 'status', backupSpreadsheetId: prodId });
+  assert.equal(rejectProdOnStaging.ok, false);
+  assert.match(rejectProdOnStaging.error, /configured mirror workbook/);
+
+  const rejectRandomOnStaging = fStaging.request('mirrorControl', { op: 'status', backupSpreadsheetId: 'random-workbook-id' });
+  assert.equal(rejectRandomOnStaging.ok, false);
+
+  const fProd = fixture();
+  fProd.props.set('MIRROR_SPREADSHEET_ID', prodId);
+  const okProd = fProd.request('mirrorControl', { op: 'status', backupSpreadsheetId: prodId });
+  assert.equal(okProd.ok, true);
+  assert.equal(okProd.spreadsheetId, prodId);
+
+  const rejectRandomOnProd = fProd.request('mirrorControl', { op: 'status', backupSpreadsheetId: 'random-workbook-id' });
+  assert.equal(rejectRandomOnProd.ok, false);
+
+  const fMissing = fixture();
+  fMissing.props.delete('MIRROR_SPREADSHEET_ID');
+  const failClosed = fMissing.request('mirrorControl', { op: 'status', backupSpreadsheetId: prodId });
+  assert.equal(failClosed.ok, false);
+  assert.match(failClosed.error, /configured mirror workbook/);
+});
