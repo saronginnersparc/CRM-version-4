@@ -7447,7 +7447,7 @@ async function sendWebPushToSub_(sub, payloadJson, vapid) {
         'Content-Encoding': 'aes128gcm',
         'Content-Type': 'application/octet-stream',
         TTL: '86400',
-        Urgency: 'normal'
+        Urgency: 'high'
       },
       body,
       signal: ctrl.signal
@@ -7475,40 +7475,46 @@ async function dispatchPushNotificationHook_(row) {
     }
 
     const payloadJson = buildConcisePushPayload_(row);
-    const nowIso = new Date().toISOString();
+    const dispatchStartedAt = new Date().toISOString();
     let sent = 0;
     const deliveryLogs = [];
     await Promise.allSettled(subs.map(async (sub) => {
       const devSummary = sub.device_label || sub.platform || 'unknown';
+      const platform = sub.platform || '';
+      const attemptAt = new Date().toISOString();
       try {
         const res = await sendWebPushToSub_(sub, payloadJson, vapid);
+        const invalidSubscription = res.status === 404 || res.status === 410;
         let revoked = false;
-        if (res.status === 404 || res.status === 410) {
+        if (invalidSubscription) {
           revoked = true;
           await sbFetch(`Push_Subscriptions?id=eq.${encodeURIComponent(sub.id)}`, {
             method: 'PATCH',
-            body: { revoked_at: nowIso, updated_at: nowIso }
+            body: { revoked_at: attemptAt, updated_at: attemptAt }
           }).catch(() => {});
         } else if (res.ok) {
           sent++;
           await sbFetch(`Push_Subscriptions?id=eq.${encodeURIComponent(sub.id)}`, {
             method: 'PATCH',
-            body: { last_used_at: nowIso, updated_at: nowIso }
+            body: { last_used_at: attemptAt, updated_at: attemptAt }
           }).catch(() => {});
         }
-        deliveryLogs.push({ device: devSummary, status: res.status, ok: res.ok, revoked });
+        deliveryLogs.push({ device: devSummary, platform, status: res.status, ok: res.ok, invalidSubscription, revoked });
       } catch (e) {
-        deliveryLogs.push({ device: devSummary, status: 0, ok: false, revoked: false, error: e && e.message });
+        deliveryLogs.push({ device: devSummary, platform, status: 0, ok: false, invalidSubscription: false, revoked: false, error: e && e.message });
       }
     }));
+    const dispatchCompletedAt = new Date().toISOString();
     console.log('[WebPush]', JSON.stringify({
       notificationId: row.id,
       recipient: email,
       activeSubCount: subs.length,
       sent,
+      dispatchStartedAt,
+      dispatchCompletedAt,
       deliveries: deliveryLogs
     }));
-    return { sent, total: subs.length, deliveries: deliveryLogs };
+    return { sent, total: subs.length, dispatchStartedAt, dispatchCompletedAt, deliveries: deliveryLogs };
   } catch (e) {
     console.warn('[WebPush] dispatch failed:', e && e.message);
     return { sent: 0 };
