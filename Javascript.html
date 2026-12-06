@@ -524,6 +524,12 @@
         var trigger = document.getElementById('crm-menu-toggle');
         if (trigger) trigger.focus();
       }
+      if (typeof closeGfbAddMenu_ === 'function') closeGfbAddMenu_();
+      ['modal-gfb-single', 'modal-gfb-bulk'].forEach(function (mid) {
+        var mEl = document.getElementById(mid);
+        if (mEl && mEl.classList.contains('active')) closeModal(mid);
+      });
+      }
     });
   /* ===================== AUTH ===================== */
   function showLoginError(msg) {
@@ -2779,16 +2785,39 @@
     }).getMessengerBackfillStatus(CURRENT_USER && CURRENT_USER.calendarToken);
   }
 
-  function toggleGlobalFbSingleForm_(show, pageObj) {
-    var panel = document.getElementById('gfb-single-panel');
-    if (!panel) return;
-    panel.hidden = !show;
+  function closeGfbAddMenu_() {
+    var menu = document.getElementById('gfb-add-menu');
+    var btn = document.getElementById('gfb-add-menu-btn');
+    if (menu) menu.hidden = true;
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  }
+
+  function toggleGfbAddMenu_(event) {
+    if (event && event.stopPropagation) event.stopPropagation();
+    var menu = document.getElementById('gfb-add-menu');
+    var btn = document.getElementById('gfb-add-menu-btn');
+    if (!menu) return;
+    var nextOpen = !!menu.hidden;
+    menu.hidden = !nextOpen;
+    if (btn) btn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+  }
+
+  document.addEventListener('click', function (ev) {
+    var wrap = document.getElementById('gfb-add-menu-wrap');
+    if (wrap && !wrap.contains(ev.target)) closeGfbAddMenu_();
+  });
+
+  function openGfbSingleModal_(pageObj) {
+    closeGfbAddMenu_();
+    var modal = document.getElementById('modal-gfb-single');
+    if (!modal) return;
     var editEl = document.getElementById('gfb-editing-id');
     var nameEl = document.getElementById('gfb-page-name');
     var idEl = document.getElementById('gfb-page-id');
     var tokEl = document.getElementById('gfb-page-token');
     var verEl = document.getElementById('gfb-page-version');
     var stEl = document.getElementById('gfb-page-status');
+    var saveBtn = document.getElementById('gfb-single-save-btn');
     var statusTxt = document.getElementById('gfb-single-status');
     if (statusTxt) statusTxt.textContent = '';
     if (pageObj) {
@@ -2798,7 +2827,8 @@
       if (tokEl) { tokEl.value = ''; tokEl.placeholder = 'Leave blank to keep saved token'; }
       if (verEl) verEl.value = pageObj.version || 'v26.0';
       if (stEl) stEl.value = pageObj.status || 'active';
-      setText('gfb-single-title', 'Edit Facebook Page (' + (pageObj.name || pageObj.id) + ')');
+      setText('gfb-single-title', 'Edit Facebook Page \u2014 ' + (pageObj.name || pageObj.id));
+      if (saveBtn) saveBtn.textContent = 'Verify & Save Page';
     } else {
       if (editEl) editEl.value = '';
       if (nameEl) nameEl.value = '';
@@ -2807,7 +2837,21 @@
       if (verEl) verEl.value = 'v26.0';
       if (stEl) stEl.value = 'active';
       setText('gfb-single-title', 'Add Facebook Page');
+      if (saveBtn) saveBtn.textContent = 'Verify & Add Page';
     }
+    modal.classList.add('active');
+    if (nameEl) setTimeout(function () { nameEl.focus(); }, 20);
+  }
+
+  function openGfbBulkModal_() {
+    closeGfbAddMenu_();
+    var modal = document.getElementById('modal-gfb-bulk');
+    if (!modal) return;
+    var st = document.getElementById('gfb-bulk-status');
+    if (st) st.textContent = '';
+    modal.classList.add('active');
+    var ta = document.getElementById('gfb-bulk-json');
+    if (ta) setTimeout(function () { ta.focus(); }, 20);
   }
 
   function loadGlobalFbPages_(verifyLive) {
@@ -2904,7 +2948,7 @@
 
   function editGlobalFbPage(pageId) {
     var p = GLOBAL_FB_PAGES_.find(function (x) { return String(x.id) === String(pageId); });
-    if (p) toggleGlobalFbSingleForm_(true, p);
+    if (p) openGfbSingleModal_(p);
   }
 
   function verifyGlobalFbPage(pageId) {
@@ -2944,7 +2988,7 @@
         if (st) st.textContent = (res && res.error) || 'Could not save Page.';
         return;
       }
-      toggleGlobalFbSingleForm_(false);
+      closeModal('modal-gfb-single');
       showToast((res.page && res.page.name ? res.page.name : data.id) + ' saved (' + (res.page && res.page.readiness ? res.page.readiness : 'Connected') + ').');
       FB_ACCESS_STATE_.loaded = false;
       loadFbPageAccessCounts_();
