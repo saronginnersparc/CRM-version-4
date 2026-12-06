@@ -1159,6 +1159,108 @@ async function getLeadsPageDataForSession(token) {
   };
 }
 
+async function getAgentLeadsPageForSession(token, opts = {}) {
+  const session = verifySession(token);
+  if (session.role === 'admin') return { ok: true, legacy: true };
+  const agentName = await getAgentNameByEmail(session.email);
+  const page = Math.max(1, Number(opts.page) || 1);
+  const pageSize = Math.min(100, Math.max(1, Number(opts.pageSize) || 30));
+  if (!agentName) {
+    return { ok: true, data: [], total: 0, page, pageSize, totalPages: 1, sortApplied: String(opts.sort || 'recent') };
+  }
+
+  const parts = [
+    LEAD_LIST_SELECT_LEAN,
+    `agent=ilike.${encodeURIComponent(agentName)}`,
+    'and=(or(lead_status.is.null,lead_status.not.in.(inactive,archived,deleted,Inactive,Archived,Deleted)))'
+  ];
+
+  const temp = String(opts.temperature || '').trim();
+  if (temp) parts.push(`temperature=eq.${encodeURIComponent(temp)}`);
+
+  const source = String(opts.source || '').trim();
+  if (source) parts.push(`source=eq.${encodeURIComponent(source)}`);
+
+  const sourcePage = String(opts.sourcePage || '').trim();
+  if (sourcePage === '__missing__') {
+    parts.push('and=(or(%22Lead%20Source%20Page%22.is.null,%22Lead%20Source%20Page%22.eq.))');
+  } else if (sourcePage) {
+    parts.push(`%22Lead%20Source%20Page%22=eq.${encodeURIComponent(sourcePage)}`);
+  }
+
+  const stageFilter = String(opts.stage || '').trim();
+  if (stageFilter) {
+    const rawStages = Object.keys(SALES_FUNNEL_STAGE_MAP)
+      .filter(k => SALES_FUNNEL_STAGE_MAP[k] === stageFilter);
+    const allStageVariants = Array.from(new Set([
+      stageFilter,
+      ...rawStages,
+      ...rawStages.map(s => s.replace(/\b\w/g, c => c.toUpperCase()))
+    ]));
+    const inList = allStageVariants.map(s => `"${String(s).replace(/"/g, '\\"')}"`).join(',');
+    parts.push(`stage=in.(${encodeURIComponent(inList)})`);
+  }
+
+  const rawSearch = String(opts.search || '').trim().replace(/[*(),]/g, ' ').trim();
+  if (rawSearch) {
+    const pat = encodeURIComponent(`*${rawSearch}*`);
+    parts.push(`or=(name.ilike.${pat},contact.ilike.${pat},email.ilike.${pat},id.ilike.${pat},property.ilike.${pat})`);
+  }
+
+  const sort = String(opts.sort || 'recent').trim();
+  const orderClause = sort === 'az'
+    ? 'order=name.asc,id.asc'
+    : (sort === 'za' ? 'order=name.desc,id.desc' : 'order=db_created_at.desc,id.desc');
+  parts.push(orderClause);
+
+  const offset = (page - 1) * pageSize;
+  parts.push(`limit=${pageSize}`);
+  parts.push(`offset=${offset}`);
+
+  const queryUrl = `GMerged_Leads?${parts.join('&')}`;
+  const [resMeta, lookupsRes, unassignedMeta] = await Promise.all([
+    sbFetch(queryUrl, { headers: { Prefer: 'count=exact' }, withMeta: true }),
+    opts.includeLookups ? getLookups() : Promise.resolve(null),
+    opts.includeLookups
+      ? sbFetch('GMerged_Leads?select=id&or=(agent.is.null,agent.eq.,agent.ilike.*unassigned*)&limit=1', {
+          headers: { Prefer: 'count=exact' },
+          withMeta: true
+        }).catch(() => null)
+      : Promise.resolve(null)
+  ]);
+
+  const rows = (Array.isArray(resMeta && resMeta.data) ? resMeta.data : [])
+    .map(normalizeLeadFromDb)
+    .filter(r => !isInactiveLead(r) && String(r.agent || '').trim().toLowerCase() === agentName);
+
+  const cr = String((resMeta && resMeta.contentRange) || '');
+  const m = cr.match(/\/(\d+)$/);
+  const total = m ? Number(m[1]) : rows.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+
+  const out = {
+    ok: true,
+    data: rows,
+    total,
+    page,
+    pageSize,
+    totalPages,
+    sortApplied: sort === 'az' || sort === 'za' ? sort : 'recent'
+  };
+  if (lookupsRes && lookupsRes.data) {
+    out.agents = lookupsRes.data.agents || [];
+    out.projectModels = lookupsRes.data.projectModels || [];
+    out.projectTcp = lookupsRes.data.projectTcp || [];
+    out.projectTcpOk = lookupsRes.data.projectTcpOk !== false;
+  }
+  if (unassignedMeta) {
+    const ucr = String(unassignedMeta.contentRange || '');
+    const um = ucr.match(/\/(\d+)$/);
+    out.unassignedCount = um ? Number(um[1]) : 0;
+  }
+  return out;
+}
+
 async function getLeadDetailsForSession(token, leadId) {
   const session = verifySession(token);
   const id = String(leadId || '').trim();
@@ -9060,6 +9162,7 @@ async function updateFacebookPageAccessRequestStatus(token, requestId, nextStatu
 }
 
 const HANDLERS = {
+  getAgentLeadsPageForSession,
   submitFacebookPageAccessRequest,
   getFacebookPageAccessRequests,
   updateFacebookPageAccessRequestStatus,

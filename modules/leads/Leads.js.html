@@ -617,6 +617,13 @@
 
   // Used by tab switches and the dashboard. Writes still call loadLeads() to force a fresh read.
   function loadLeadsIfFresh_(callback, force) {
+    if (typeof isAdmin === 'function' && !isAdmin() && !SHOW_UNASSIGNED_ONLY && shouldUseAgentRemoteLeads_()) {
+      renderLeadsTableHeader();
+      loadAgentLeadsPage_(function () {
+        if (typeof callback === 'function') callback();
+      }, true);
+      return;
+    }
     if (!force && LEADS.length && Date.now() - LEADS_LOADED_AT < 120000) {
       renderLeadsTableHeader();
       populateLeadFilterOptions();
@@ -721,6 +728,15 @@
       return;
     }
     if (LEADS_REFRESHING) return;   // blocks overlapping requests
+    if (shouldUseAgentRemoteLeads_()) {
+      LEADS_REFRESHING = true; setLeadsRefreshUi_(true);
+      showLeadsSkeleton_();
+      loadAgentLeadsPage_(function () {
+        LEADS_REFRESHING = false; setLeadsRefreshUi_(false);
+        showToast('Leads refreshed — ' + AGENT_LEADS_TOTAL_ + ' total lead' + (AGENT_LEADS_TOTAL_ === 1 ? '' : 's') + '.');
+      }, true);
+      return;
+    }
     LEADS_REFRESHING = true; setLeadsRefreshUi_(true);
     showLeadsSkeleton_();
     var ticket = beginLoad('leads'), user = CURRENT_USER;
@@ -1027,12 +1043,82 @@
     }, 350);
   }
 
+  var AGENT_LEADS_REMOTE_ = true;
+  var AGENT_LEADS_TOTAL_ = 0;
+  var AGENT_LEADS_TIMER_ = null;
+
+  function shouldUseAgentRemoteLeads_() {
+    if (typeof isAdmin === 'function' && isAdmin()) return false;
+    if (SHOW_UNASSIGNED_ONLY) return false;
+    if (typeof LEADS_VIEW !== 'undefined' && LEADS_VIEW === 'board') return false;
+    var fuEl = document.getElementById('leads-filter-followup');
+    if (fuEl && fuEl.value) return false;
+    if (typeof LEADS_SORT !== 'undefined' && LEADS_SORT !== 'recent' && LEADS_SORT !== 'az' && LEADS_SORT !== 'za') return false;
+    return AGENT_LEADS_REMOTE_ === true;
+  }
+
+  function loadAgentLeadsPage_(done, immediate) {
+    clearTimeout(AGENT_LEADS_TIMER_);
+    var ticket = beginLoad('agentLeadsPage');
+    showLeadsSkeleton_();
+    AGENT_LEADS_TIMER_ = setTimeout(function () {
+      if (isStale(ticket) || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
+      function val(id) { var e = document.getElementById(id); return e ? e.value : ''; }
+      var opts = {
+        page: LEADS_PAGE,
+        pageSize: LEADS_PAGE_SIZE,
+        search: val('leads-search'),
+        stage: val('leads-filter-stage'),
+        source: val('leads-filter-source'),
+        temperature: val('leads-filter-temp'),
+        sourcePage: val('leads-filter-sourcepage'),
+        sort: LEADS_SORT || 'recent',
+        includeLookups: !AGENTS || !AGENTS.length
+      };
+      google.script.run.withSuccessHandler(function (res) {
+        if (isStale(ticket)) return;
+        if (!res || !res.ok) {
+          LEADS_REFRESHING = false; setLeadsRefreshUi_(false);
+          onError(res || { error: 'No response from server.' });
+          showLeadsLoadError_(res || {});
+          return;
+        }
+        if (res.legacy) {
+          AGENT_LEADS_REMOTE_ = false;
+          fetchLeadsData_(true, function (r2) { applyLeadsPageData_(r2); renderLeads(true); if (done) done(); }, function (e2) { onError(e2); });
+          return;
+        }
+        LEADS = res.data || [];
+        LEADS_FILTERED = LEADS;
+        AGENT_LEADS_TOTAL_ = Number(res.total || 0);
+        LEADS_LOADED_AT = Date.now();
+        if (Array.isArray(res.agents)) AGENTS = res.agents;
+        if (Array.isArray(res.projectModels)) PROJECT_MODELS = res.projectModels;
+        if (res.projectTcp !== undefined) setProjectTcp_(res.projectTcp, res.projectTcpOk);
+        if (res.unassignedCount !== undefined) UNASSIGNED_COUNT = Number(res.unassignedCount || 0);
+        if (typeof populateLeadFilterOptions === 'function') populateLeadFilterOptions();
+        renderLeadsPage_();
+        crmNotificationsChanged_();
+        if (done) done();
+      }).withFailureHandler(function (err) {
+        if (isStale(ticket) || isAbortLikeError_(err)) return;
+        LEADS_REFRESHING = false; setLeadsRefreshUi_(false);
+        onError(err);
+        showLeadsLoadError_(err);
+      }).getAgentLeadsPageForSession(CURRENT_USER.calendarToken, opts);
+    }, immediate ? 0 : 280);
+  }
+
   function renderLeads(keepPage) {
     if (keepPage !== true) LEADS_PAGE = 1;   // search/filter/toggle/reload starts at page 1
     if (LEADS_SORT_USER !== String((CURRENT_USER && CURRENT_USER.email) || '').toLowerCase()) loadLeadsSortPref_();
     syncLeadFilterCombos_(); 
     syncGuideActiveItems_(); 
     if(SHOW_UNASSIGNED_ONLY&&UNASSIGNED_REMOTE_!==false){loadUnassignedPage_();return;}
+    if (shouldUseAgentRemoteLeads_()) {
+      loadAgentLeadsPage_(null, keepPage === true);
+      return;
+    }
     var searchEl = document.getElementById('leads-search');
     var search = (searchEl ? searchEl.value : '').toLowerCase();
     var stageFilter = document.getElementById('leads-filter-stage').value;
@@ -1119,8 +1205,10 @@
   // Renders ONLY the current page (max 20 leads) into the DOM.
   function renderLeadsPage_() {
     clearLeadsLoading_();
-    var remote=SHOW_UNASSIGNED_ONLY&&UNASSIGNED_REMOTE_===true;
-    var rows = LEADS_FILTERED, total = remote?UNASSIGNED_TOTAL_:rows.length;
+    var remoteUnassigned = SHOW_UNASSIGNED_ONLY && UNASSIGNED_REMOTE_ === true;
+    var remoteAgent = !SHOW_UNASSIGNED_ONLY && shouldUseAgentRemoteLeads_();
+    var remote = remoteUnassigned || remoteAgent;
+    var rows = LEADS_FILTERED, total = remoteUnassigned ? UNASSIGNED_TOTAL_ : (remoteAgent ? AGENT_LEADS_TOTAL_ : rows.length);
     var pages = Math.max(1, Math.ceil(total / LEADS_PAGE_SIZE));
     if (LEADS_PAGE > pages) LEADS_PAGE = pages;   // list shrank (transfer/claim/delete)
     if (LEADS_PAGE < 1) LEADS_PAGE = 1;
@@ -1260,12 +1348,17 @@
   }
 
   function goToLeadsPage_(n) {
-    var remote=SHOW_UNASSIGNED_ONLY&&UNASSIGNED_REMOTE_===true;
-    var pages = Math.max(1, Math.ceil((remote?UNASSIGNED_TOTAL_:LEADS_FILTERED.length) / LEADS_PAGE_SIZE));
+    var remoteUnassigned = SHOW_UNASSIGNED_ONLY && UNASSIGNED_REMOTE_ === true;
+    var remoteAgent = !SHOW_UNASSIGNED_ONLY && shouldUseAgentRemoteLeads_();
+    var remote = remoteUnassigned || remoteAgent;
+    var totalCount = remoteUnassigned ? UNASSIGNED_TOTAL_ : (remoteAgent ? AGENT_LEADS_TOTAL_ : LEADS_FILTERED.length);
+    var pages = Math.max(1, Math.ceil(totalCount / LEADS_PAGE_SIZE));
     n = Math.min(Math.max(1, Number(n) || 1), pages);
     if (n === LEADS_PAGE) return;
     LEADS_PAGE = n;
-    if(remote)loadUnassignedPage_(null,true);else renderLeadsPage_();
+    if (remoteUnassigned) loadUnassignedPage_(null, true);
+    else if (remoteAgent) loadAgentLeadsPage_(null, true);
+    else renderLeadsPage_();
     var bar = document.querySelector('#page-leads .search-bar');
     if (bar && bar.getBoundingClientRect().top < 0) bar.scrollIntoView({ block: 'start' });
   }
