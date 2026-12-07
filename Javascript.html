@@ -1955,6 +1955,15 @@
     IT_LP_AGENT_HIGHLIGHT_ = -1;
   }
 
+  function onItLpOwnershipTypeChanged_() {
+    var ownEl = document.getElementById('it-lp-add-ownership');
+    var lblEl = document.getElementById('it-lp-agent-label-text');
+    var searchEl = document.getElementById('it-lp-add-agent-search');
+    var own = ownEl ? String(ownEl.value || 'AGENT') : 'AGENT';
+    if (lblEl) lblEl.textContent = own === 'AGENT' ? 'Agent *' : 'Agent (Optional)';
+    if (searchEl) searchEl.placeholder = own === 'AGENT' ? 'Select an Agent' : 'Optional — leave blank if unassigned';
+  }
+
   function clearItLpAgentSelection_() {
     selectItLpAgent_(null);
     var searchEl = document.getElementById('it-lp-add-agent-search');
@@ -2126,6 +2135,10 @@
     var row = key ? reg.find(function (r) { return r.key === key; }) : null;
 
     document.getElementById('it-lp-edit-key').value = row ? row.key : '';
+    var ownEl = document.getElementById('it-lp-add-ownership');
+    var initialOwnership = (row && row.ownershipType) ? row.ownershipType : 'AGENT';
+    if (ownEl) ownEl.value = initialOwnership;
+    onItLpOwnershipTypeChanged_();
     if (row) {
       var matchedAcc = findItLpCanonicalAgent_(row);
       if (matchedAcc) {
@@ -2250,6 +2263,7 @@
     var enChk = document.getElementById('it-lp-edit-enabled');
     return {
       key: val('it-lp-edit-key'),
+      ownershipType: val('it-lp-add-ownership') || 'AGENT',
       agentLabel: val('it-lp-add-agent'),
       canonicalAgentEmail: val('it-lp-add-agent-email'),
       agentAccountId: val('it-lp-add-agent-id'),
@@ -2366,8 +2380,14 @@
 
     var payload = collectItLpModalPayload_();
     payload.mode = mode || 'save';
-    if (!payload.canonicalAgentEmail && !payload.agentAccountId) {
+    var typedAgentText = String((document.getElementById('it-lp-add-agent-search') || {}).value || '').trim();
+    var hasCanonicalAgent = !!(payload.canonicalAgentEmail || payload.agentAccountId);
+    if (payload.ownershipType === 'AGENT' && !hasCanonicalAgent) {
       if (errEl) { errEl.hidden = false; errEl.textContent = 'Please select a valid CRM Agent.'; }
+      return;
+    }
+    if (payload.ownershipType !== 'AGENT' && typedAgentText && !hasCanonicalAgent) {
+      if (errEl) { errEl.hidden = false; errEl.textContent = 'Please select a valid CRM Agent from the list or clear the Agent field.'; }
       return;
     }
     if (saveBtn) saveBtn.disabled = true;

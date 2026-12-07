@@ -9056,6 +9056,7 @@ async function getLandingPageSyncStatus(token) {
       key: s.key,
       family: s.family,
       sourceType: s.sourceType,
+      ownershipType: landingPages.normalizeOwnershipType(s.ownershipType),
       agentLabel: s.agentLabel,
       canonicalAgentEmail: s.canonicalAgentEmail || '',
       agentAccountId: s.agentAccountId || '',
@@ -9126,6 +9127,7 @@ async function saveLandingPageSource(token, data = {}) {
 
   const existingKey = String((data && data.key) || '').trim();
   const mode = String((data && data.mode) || 'save').trim();
+  const ownershipType = landingPages.normalizeOwnershipType(data && data.ownershipType);
   const label = String((data && data.label) || '').trim();
   const family = String((data && data.family) || 'LEADS_LANDING_PAGE').trim().toUpperCase();
   const tabName = String((data && data.tabName) || '').trim();
@@ -9135,11 +9137,14 @@ async function saveLandingPageSource(token, data = {}) {
   const emailHeader = String(hm.email || '').trim();
 
   const rawAgentAccounts = await sbSelectAll('Agent_Accounts', 'select=id,name,email,status').catch(() => []);
-  const canonicalAgent = landingPages.resolveCanonicalAgentSelection(data, rawAgentAccounts);
+  const canonicalAgent = landingPages.resolveCanonicalAgentSelection(
+    Object.assign({}, data || {}, { ownershipType }),
+    rawAgentAccounts
+  );
   if (!canonicalAgent.ok) {
     return { ok: false, error: canonicalAgent.error || 'Please select a valid CRM Agent.' };
   }
-  const agentLabel = canonicalAgent.name;
+  const agentLabel = canonicalAgent.unassigned ? '' : canonicalAgent.name;
   if (!label) return { ok: false, error: 'Landing Page Name is required.' };
 
   const isRecruitment = family === 'RECRUITMENT';
@@ -9150,7 +9155,7 @@ async function saveLandingPageSource(token, data = {}) {
   const hasRequiredMapping = !!(parsedRef.spreadsheetId && parsedRef.gid !== null && nameHeader && emailHeader);
   if (mode === 'save_and_enable') {
     if (isRecruitment) return { ok: false, error: 'Recruitment sources are permanently excluded from CRM buyer sync.' };
-    if (!canonicalAgent.active) {
+    if (ownershipType === 'AGENT' && !canonicalAgent.active) {
       return { ok: false, error: 'Selected CRM Agent account is inactive. Please select an active CRM Agent before enabling.' };
     }
     if (!hasRequiredMapping) {
@@ -9214,6 +9219,7 @@ async function saveLandingPageSource(token, data = {}) {
     key,
     family,
     sourceType: isRecruitment ? 'RECRUITMENT' : 'BUYER_LEAD',
+    ownershipType,
     agentLabel,
     canonicalAgentEmail: canonicalAgent.email,
     agentAccountId: canonicalAgent.id,

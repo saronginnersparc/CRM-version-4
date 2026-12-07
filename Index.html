@@ -1399,8 +1399,19 @@
             <div class="gfb-form-grid">
               <div class="field">
                 <div class="lp-label-row">
-                  <label for="it-lp-add-agent-search">Agent *</label>
-                  <button type="button" class="lp-help-btn" aria-label="Agent help" data-lp-help="Select the CRM Agent who owns this landing page. Leads imported from this source will initially be assigned to this Agent. Only valid CRM Agent accounts can be selected.">?</button>
+                  <label for="it-lp-add-ownership">Ownership Type *</label>
+                  <button type="button" class="lp-help-btn" aria-label="Ownership Type help" data-lp-help="Choose whether this landing page belongs to a specific Agent, a Project / Subdivision, or is Shared / Unassigned for later routing.">?</button>
+                </div>
+                <select id="it-lp-add-ownership" onchange="onItLpOwnershipTypeChanged_()">
+                  <option value="AGENT">Agent</option>
+                  <option value="PROJECT_SUBDIVISION">Project / Subdivision</option>
+                  <option value="SHARED_UNASSIGNED">Shared / Unassigned</option>
+                </select>
+              </div>
+              <div class="field">
+                <div class="lp-label-row">
+                  <label for="it-lp-add-agent-search" id="it-lp-agent-label-text">Agent *</label>
+                  <button type="button" class="lp-help-btn" aria-label="Agent help" data-lp-help="Select an Agent only if this landing page belongs to a specific Agent. Leave blank for subdivision, project, shared, or unassigned landing pages.">?</button>
                 </div>
                 <div class="lp-agent-combo" id="it-lp-agent-combo">
                   <div class="lp-agent-input-wrap">
