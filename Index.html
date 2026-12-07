@@ -695,6 +695,23 @@
 
   <div
     class="nav-item"
+    id="nav-recruitment"
+    data-page="recruitment"
+    role="button"
+    tabindex="0"
+  >
+    <span class="ic">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
+        <circle cx="9" cy="7" r="4"/>
+        <path d="M19 8v6M22 11h-6"/>
+      </svg>
+    </span>
+    Recruitment
+  </div>
+
+  <div
+    class="nav-item"
     data-page="reports"
     role="button"
     tabindex="0"
@@ -1252,6 +1269,46 @@
       <?!= include('EmailCampaigner'); ?>
 
       <?!= include('DatabaseStoragePage'); ?>
+
+      <!-- ---------------- RECRUITMENT (AGENT / ADMIN / IT) ---------------- -->
+      <div class="page" id="page-recruitment">
+        <div class="page-head">
+          <div>
+            <h1>Recruitment</h1>
+            <p class="subtitle">Recruitment form submissions &middot; Stored separately from buyer CRM Leads</p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-outline" id="rec-refresh-btn" onclick="loadRecruitmentPage()">&#8635; Refresh</button>
+            <button type="button" class="btn btn-primary" id="rec-sync-btn" onclick="syncRecruitmentPage_()">Sync Recruitment</button>
+          </div>
+        </div>
+        <div class="search-bar" style="margin-bottom:14px;">
+          <input type="text" id="rec-search" placeholder="Search name or email..." oninput="filterRecruitmentRows_()" />
+          <select id="rec-filter-agent" onchange="filterRecruitmentRows_()" style="display:none;"><option value="">All Agents</option></select>
+          <select id="rec-filter-status" onchange="filterRecruitmentRows_()"><option value="">All Statuses</option></select>
+          <select id="rec-filter-source" onchange="filterRecruitmentRows_()"><option value="">All Sources</option></select>
+        </div>
+        <div class="card">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Email</th>
+                  <th>Phone</th>
+                  <th>Assigned Agent</th>
+                  <th>Recruitment Source</th>
+                  <th>Date Submitted</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="rec-table-body">
+                <tr><td colspan="7" style="text-align:center;color:#64748b;padding:20px;">Loading recruitment records&hellip;</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
 
       <!-- ---------------- IT DATABASE MONITOR ---------------- -->
       <div class="page" id="page-it-monitor">

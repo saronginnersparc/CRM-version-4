@@ -8,6 +8,7 @@
 const crypto = require('crypto');
 const landingPages = require('../lib/landing-pages');
 const agentIdentity = require('../lib/agent-identity');
+const recruitment = require('../lib/recruitment');
 
 const SUPABASE_URL = String(process.env.SUPABASE_URL || '').replace(/\/$/, '');
 const SUPABASE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY || '');
@@ -9400,6 +9401,79 @@ async function saveLandingPageSource(token, data = {}) {
   return { ok: true, source };
 }
 
+async function getRecruitmentRecordsForSession(token, opts = {}) {
+  const session = verifySession(token);
+  const isPrivileged = session.role === 'admin' || session.role === 'it';
+  let identity = null;
+  if (!isPrivileged) {
+    identity = await resolveCanonicalAgentIdentityForSession(session);
+    if (!identity.ok) {
+      return { ok: false, error: identity.reason || 'Unable to resolve your Agent account. Please contact IT.', data: [] };
+    }
+  }
+
+  let rows = [];
+  try {
+    const agentFilter = !isPrivileged
+      ? `&assignedAgent=ilike.${encodeURIComponent(identity.canonicalName)}`
+      : (opts && opts.agent ? `&assignedAgent=ilike.${encodeURIComponent(String(opts.agent).trim())}` : '');
+    rows = await sbSelectAll('Recruitment_Leads', `select=*${agentFilter}&order=importedAt.desc,id.desc`);
+  } catch (e) {
+    const fbRows = await sbSelectAll(
+      'Facebook_Post_Log',
+      `select=submission,_sheet_row&submission=like.*${encodeURIComponent('"__type":"recruitment-lead"')}*&order=_sheet_row.desc`
+    ).catch(() => []);
+    rows = fbRows.map(r => {
+      try { return JSON.parse(r.submission || '{}'); } catch { return null; }
+    }).filter(Boolean);
+  }
+
+  if (!isPrivileged) {
+    rows = rows.filter(r => String(r.assignedAgent || '').trim().toLowerCase() === identity.canonicalName);
+  } else if (opts && opts.agent) {
+    const targetAg = String(opts.agent).trim().toLowerCase();
+    rows = rows.filter(r => String(r.assignedAgent || '').trim().toLowerCase() === targetAg);
+  }
+
+  const q = String((opts && opts.search) || '').trim().toLowerCase();
+  const statusF = String((opts && opts.status) || '').trim().toLowerCase();
+  const sourceF = String((opts && opts.source) || '').trim().toLowerCase();
+  const filtered = rows.filter(r => {
+    if (statusF && String(r.status || '').trim().toLowerCase() !== statusF) return false;
+    if (sourceF && String(r.recruitmentSource || '').trim().toLowerCase() !== sourceF) return false;
+    if (q) {
+      const hay = `${r.name || ''} ${r.email || ''} ${r.phone || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  return {
+    ok: true,
+    isPrivileged,
+    data: filtered,
+    agents: isPrivileged
+      ? Array.from(new Set(rows.map(r => String(r.assignedAgent || '').trim()).filter(Boolean))).sort()
+      : [identity.canonicalDisplayName || identity.canonicalName],
+    sources: Array.from(new Set(rows.map(r => String(r.recruitmentSource || '').trim()).filter(Boolean))).sort(),
+    statuses: Array.from(new Set(rows.map(r => String(r.status || '').trim()).filter(Boolean))).sort()
+  };
+}
+
+async function syncRecruitmentSourcesForSession(token) {
+  const session = verifySession(token);
+  const isPrivileged = session.role === 'admin' || session.role === 'it';
+  let agentName = '';
+  if (!isPrivileged) {
+    const identity = await resolveCanonicalAgentIdentityForSession(session);
+    if (!identity.ok) {
+      return { ok: false, error: identity.reason || 'Unable to resolve your Agent account. Please contact IT.' };
+    }
+    agentName = identity.canonicalName;
+  }
+  return recruitment.syncRecruitmentSources({ sbSelectAll, sbFetch }, agentName ? { agentName } : {});
+}
+
 async function addLandingPageSource(token, data = {}) {
   return saveLandingPageSource(token, Object.assign({}, data || {}, { mode: 'save_and_enable', key: '' }));
 }
@@ -9651,7 +9725,9 @@ const HANDLERS = {
   addLandingPageSource,
   inspectLandingPageSource,
   previewLandingPageSource,
-  saveLandingPageSource
+  saveLandingPageSource,
+  getRecruitmentRecordsForSession,
+  syncRecruitmentSourcesForSession
 };
 
 module.exports = async function handler(req, res) {

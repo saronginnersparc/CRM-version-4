@@ -1114,6 +1114,7 @@
     if (page === 'dp') loadDPTrackers();
     if (page === 'aftersales') loadAftersalesCases();
     if (page === 'emails' && typeof emLoad === 'function') emLoad();
+    if (page === 'recruitment' && typeof loadRecruitmentPage === 'function') loadRecruitmentPage();
     if (page === 'calendar') loadCalendarPage();
     if (page === 'reports') loadReportsPage();
     if (page === 'tech-reports' && typeof loadTechReportsPage === 'function') loadTechReportsPage();
@@ -1121,6 +1122,114 @@
     if (page === 'it-monitor' || page === 'it-raffle') loadItMonitorAndRaffle(false);
     if (page === 'it-lp-monitor' && typeof refreshItLandingPageSyncStatus === 'function') refreshItLandingPageSyncStatus();
     if (page === 'it-fb-pages' && typeof openItFbPagesPage === 'function') openItFbPagesPage();
+  }
+
+  var RECRUITMENT_ROWS_CACHE_ = [];
+
+  async function callCrmRpcJson_(method, args) {
+    var resp = await fetch('/api/rpc', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ method: method, args: args || [] })
+    });
+    var json = await resp.json().catch(function () { return {}; });
+    if (!resp.ok || json.__rpcError) throw new Error(json.__rpcError || ('RPC HTTP ' + resp.status));
+    return json.result;
+  }
+
+  async function loadRecruitmentPage() {
+    if (!CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    var tbody = document.getElementById('rec-table-body');
+    var agentSel = document.getElementById('rec-filter-agent');
+    var statusSel = document.getElementById('rec-filter-status');
+    var sourceSel = document.getElementById('rec-filter-source');
+    var isPriv = (typeof isAdmin === 'function' && isAdmin()) || (typeof isItRole === 'function' && isItRole());
+    if (agentSel) agentSel.style.display = isPriv ? '' : 'none';
+    if (tbody) tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#64748b;padding:20px;">Loading recruitment records…</td></tr>';
+
+    try {
+      var res = await callCrmRpcJson_('getRecruitmentRecordsForSession', [CURRENT_USER.calendarToken, {}]);
+      if (!res || !res.ok) throw new Error((res && res.error) || 'Failed to load recruitment records.');
+      RECRUITMENT_ROWS_CACHE_ = Array.isArray(res.data) ? res.data : [];
+
+      if (agentSel && isPriv) {
+        var curA = agentSel.value;
+        agentSel.innerHTML = '<option value="">All Agents</option>' + (res.agents || []).map(function (a) {
+          return '<option value="' + escapeHtml(a) + '">' + escapeHtml(a) + '</option>';
+        }).join('');
+        agentSel.value = curA;
+      }
+      if (statusSel) {
+        var curSt = statusSel.value;
+        statusSel.innerHTML = '<option value="">All Statuses</option>' + (res.statuses || []).map(function (s) {
+          return '<option value="' + escapeHtml(s) + '">' + escapeHtml(s) + '</option>';
+        }).join('');
+        statusSel.value = curSt;
+      }
+      if (sourceSel) {
+        var curSrc = sourceSel.value;
+        sourceSel.innerHTML = '<option value="">All Sources</option>' + (res.sources || []).map(function (s) {
+          return '<option value="' + escapeHtml(s) + '">' + escapeHtml(s) + '</option>';
+        }).join('');
+        sourceSel.value = curSrc;
+      }
+      filterRecruitmentRows_();
+    } catch (err) {
+      if (tbody) tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#991b1b;padding:20px;">' + escapeHtml(String((err && err.message) || err)) + '</td></tr>';
+    }
+  }
+
+  function filterRecruitmentRows_() {
+    var tbody = document.getElementById('rec-table-body');
+    if (!tbody) return;
+    var q = String((document.getElementById('rec-search') || {}).value || '').trim().toLowerCase();
+    var isPriv = (typeof isAdmin === 'function' && isAdmin()) || (typeof isItRole === 'function' && isItRole());
+    var ag = isPriv ? String((document.getElementById('rec-filter-agent') || {}).value || '').trim().toLowerCase() : '';
+    var st = String((document.getElementById('rec-filter-status') || {}).value || '').trim().toLowerCase();
+    var src = String((document.getElementById('rec-filter-source') || {}).value || '').trim().toLowerCase();
+
+    var rows = (RECRUITMENT_ROWS_CACHE_ || []).filter(function (r) {
+      if (ag && String(r.assignedAgent || '').trim().toLowerCase() !== ag) return false;
+      if (st && String(r.status || '').trim().toLowerCase() !== st) return false;
+      if (src && String(r.recruitmentSource || '').trim().toLowerCase() !== src) return false;
+      if (q) {
+        var hay = (String(r.name || '') + ' ' + String(r.email || '') + ' ' + String(r.phone || '')).toLowerCase();
+        if (hay.indexOf(q) === -1) return false;
+      }
+      return true;
+    });
+
+    if (!rows.length) {
+      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#64748b;padding:20px;">No recruitment submissions found.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = rows.map(function (r) {
+      return '<tr>' +
+        '<td><strong>' + escapeHtml(r.name || '—') + '</strong></td>' +
+        '<td>' + escapeHtml(r.email || '—') + '</td>' +
+        '<td>' + escapeHtml(r.phone || '—') + '</td>' +
+        '<td>' + escapeHtml(r.assignedAgent || '—') + '</td>' +
+        '<td>' + escapeHtml(r.recruitmentSource || '—') + '</td>' +
+        '<td><small>' + escapeHtml(r.dateSubmitted || '—') + '</small></td>' +
+        '<td><span class="lp-badge lp-badge-active">' + escapeHtml(r.status || 'New') + '</span></td>' +
+      '</tr>';
+    }).join('');
+  }
+
+  async function syncRecruitmentPage_() {
+    if (!CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    var btn = document.getElementById('rec-sync-btn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
+    try {
+      var res = await callCrmRpcJson_('syncRecruitmentSourcesForSession', [CURRENT_USER.calendarToken]);
+      if (!res || !res.ok) throw new Error((res && res.error) || 'Recruitment sync failed.');
+      showToast('Recruitment sync complete: ' + Number(res.inserted || 0) + ' new, ' + Number(res.skippedDuplicates || 0) + ' duplicates skipped.');
+      await loadRecruitmentPage();
+    } catch (err) {
+      showToast(String((err && err.message) || err), true);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Sync Recruitment'; }
+    }
   }
 
   var IT_REPORT_CACHE_ = null;

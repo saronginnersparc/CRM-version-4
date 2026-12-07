@@ -2478,3 +2478,115 @@ test('Canonical Agent Identity: login via Agent_Accounts resolves to canonical A
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
   }
 });
+
+test('Recruitment Tab: separate Recruitment_Leads storage, duplicate protection, and Agent-scoped access', async () => {
+  const recruitment = require('../lib/recruitment');
+  const rpcPath = require.resolve('../api/rpc.js');
+  const prevRpc = require.cache[rpcPath];
+  const prevFetch = global.fetch;
+  const oldEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY
+  };
+
+  process.env.SUPABASE_URL = 'https://sb.example.test';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb-test-service-key-recruitment';
+
+  const masterAgents = [
+    { _sheet_row: 1, name: 'Leniza Pasion', email: 'lenizapasion51@gmail.com', status: 'Active - Old', role: 'Sales Agent' },
+    { _sheet_row: 2, name: 'Sheila Mae Fajutagana', email: 'sheilamaefajutagana09@gmail.com', status: 'Active - Old', role: 'Sales Agent' }
+  ];
+  const agentAccounts = [
+    { id: 'U004', name: 'Leniza Flores Pasion', email: 'lenizapasion51@gmail.com', phone: '9177179863', pin: '1234', status: 'active' },
+    { id: 'U005', name: 'Sheila Mae Fajutagana', email: 'sheilamaefajutagana09@gmail.com', phone: '9151082974', pin: '5678', status: 'active' }
+  ];
+  const adminAccounts = [
+    { id: 'AD-1', name: 'Boss Admin', email: 'admin@test.com', pin: '2222', role: 'Admin', status: 'active' }
+  ];
+
+  const recruitmentDb = [];
+  const gmergedWrites = [];
+
+  // 1. Unit check: syncRecruitmentSources writes ONLY to Recruitment_Leads and deduplicates by createRequestId
+  const lenizaSource = recruitment.RECRUITMENT_SOURCE_REGISTRY.find(s => s.key === 'recruit-leniza');
+  const deps = {
+    sbSelectAll: async (tbl) => (tbl === 'Agents' ? masterAgents : (tbl === 'Recruitment_Leads' ? recruitmentDb : [])),
+    sbFetch: async (path, opts) => {
+      if (path.startsWith('GMerged_Leads')) gmergedWrites.push(path);
+      if (path.startsWith('Recruitment_Leads') && opts && opts.method === 'POST') recruitmentDb.push(...opts.body);
+      return [];
+    },
+    fetchSheetTab: async () => ({
+      headers: ['Timestamp', 'Applicant Name', 'Email', 'Mobile'],
+      rows: [
+        ['12/7/2026 10:00', 'Juan Applicant', 'juan@test.com', ''], // Phone optional -> valid
+        ['12/7/2026 10:05', 'Incomplete NoEmail', '', '09171112222'] // Missing email -> skipped
+      ]
+    })
+  };
+  const sync1 = await recruitment.syncRecruitmentSources(deps, { registry: [lenizaSource] });
+  assert.equal(sync1.inserted, 1);
+  assert.equal(sync1.skippedIncomplete, 1);
+  assert.equal(gmergedWrites.length, 0);
+  assert.equal(recruitmentDb[0].assignedAgent, 'Leniza Pasion');
+  assert.equal(recruitmentDb[0].phone, '');
+
+  // Second run skips duplicate
+  const sync2 = await recruitment.syncRecruitmentSources(deps, { registry: [lenizaSource] });
+  assert.equal(sync2.inserted, 0);
+  assert.equal(sync2.skippedDuplicates, 1);
+
+  // Add a Sheila record to verify Agent-scoped isolation
+  recruitmentDb.push({
+    _sheet_row: 99,
+    id: 'REC-SHEILA-1',
+    name: 'Maria Applicant',
+    email: 'maria@test.com',
+    phone: '09181234567',
+    assignedAgent: 'Sheila Mae Fajutagana',
+    recruitmentSource: 'Sheila - Recruitment',
+    dateSubmitted: '2026-12-07',
+    status: 'New',
+    importedAt: '2026-12-07T04:00:00Z',
+    createRequestId: 'recruitment-import:sheila:1'
+  });
+
+  global.fetch = async (url) => {
+    const u = String(url);
+    const jsonRes = (data) => ({ ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(data) });
+    if (u.includes('/rest/v1/Admin_Accounts?')) return jsonRes(adminAccounts);
+    if (u.includes('/rest/v1/Agents?')) return jsonRes(masterAgents);
+    if (u.includes('/rest/v1/Agent_Accounts?')) return jsonRes(agentAccounts);
+    if (u.includes('/rest/v1/Recruitment_Leads?')) {
+      const m = u.match(/assignedAgent=ilike\.([^&]+)/);
+      const ag = m ? decodeURIComponent(m[1]).toLowerCase() : '';
+      return jsonRes(ag ? recruitmentDb.filter(r => r.assignedAgent.toLowerCase() === ag) : recruitmentDb);
+    }
+    return jsonRes([]);
+  };
+
+  try {
+    delete require.cache[rpcPath];
+    const rpc = require('../api/rpc.js');
+    const invoke = (method, ...args) => new Promise(resolve => {
+      rpc({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+
+    const lenizaTok = (await invoke('loginWithPin', 'lenizapasion51@gmail.com', '1234')).calendarToken;
+    const adminTok = (await invoke('loginWithPin', 'admin@test.com', '2222')).calendarToken;
+
+    // Agent sees ONLY own recruitment records, even if opts.agent spoofed
+    const lenRecs = await invoke('getRecruitmentRecordsForSession', lenizaTok, { agent: 'Sheila Mae Fajutagana' });
+    assert.equal(lenRecs.ok, true);
+    assert.deepEqual(lenRecs.data.map(r => r.id), [recruitmentDb[0].id]);
+
+    // Admin sees ALL recruitment records
+    const admRecs = await invoke('getRecruitmentRecordsForSession', adminTok, {});
+    assert.equal(admRecs.ok, true);
+    assert.equal(admRecs.data.length, 2);
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});
