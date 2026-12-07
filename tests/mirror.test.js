@@ -3035,3 +3035,249 @@ test('Messenger Backfill Completed banner auto-hides after 15s and preserves Vie
   assert.match(jsHtml, /status === 'ERROR' \|\| status === 'PAUSED' \|\| status === 'CANCELLED' \|\| status === 'RUNNING'/);
   assert.match(jsHtml, /function viewLastGfbBackfill_\(\)/);
 });
+
+test('Messenger Lead Capture: progressive enrichment, Page->Agent assignment, error classification, webhook, backfill, and GMerged_Leads mirror', async () => {
+  const rpcPath = require.resolve('../api/rpc.js');
+  const prevRpc = require.cache[rpcPath];
+  const oldEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    BACKUP_MIRROR_DISABLED: process.env.BACKUP_MIRROR_DISABLED,
+    FACEBOOK_PAGES_JSON: process.env.FACEBOOK_PAGES_JSON
+  };
+  process.env.SUPABASE_URL = 'https://example.supabase.co';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb_secret_test_key';
+  process.env.BACKUP_MIRROR_DISABLED = '1';
+  process.env.FACEBOOK_PAGES_JSON = JSON.stringify([
+    { id: '111000111', name: 'Cynthia Page', accessToken: 'tok_cynthia', agentEmails: ['cynthia@test.com'], status: 'active' },
+    { id: '222000222', name: 'Shared Page', accessToken: 'tok_shared', agentEmails: [], status: 'active' }
+  ]);
+
+  const masterAgents = [
+    { name: 'Cynthia Martin', email: 'cynthia@test.com', status: 'Active', role: 'Agent', team: 'Team A' }
+  ];
+  const agentAccounts = [
+    { id: 'AG-1', name: 'Cynthia Martin', email: 'cynthia@test.com', pin: '1234', role: 'Agent', status: 'active' }
+  ];
+  const itAccounts = [
+    { id: 'AD-IT', name: 'IT User', email: 'it@test.com', pin: '3333', role: 'IT', status: 'active' }
+  ];
+  const gmergedLeadsDb = [];
+  const fbLog = [];
+  const adminAccountsWrites = [];
+
+  const prevFetch = global.fetch;
+  global.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    const method = String(opts.method || 'GET').toUpperCase();
+    const jsonRes = (data, status = 200) => ({ ok: status < 400, status, headers: { get: () => null }, text: async () => JSON.stringify(data), json: async () => data });
+
+    if (u.startsWith('https://graph.facebook.com/')) {
+      if (u.includes('/subscribed_apps')) return jsonRes({ data: [{ id: 'app1' }] });
+      if (u.includes('111000111?fields=')) return jsonRes({ id: '111000111', name: 'Cynthia Page' });
+      if (u.includes('222000222?fields=')) return jsonRes({ id: '222000222', name: 'Shared Page' });
+      if (u.includes('999888777?fields=')) return jsonRes({ name: 'Maria Santos' });
+      if (u.includes('111000111/conversations')) {
+        return jsonRes({
+          data: [
+            {
+              id: 't_hist_1',
+              participants: { data: [{ id: '111000111', name: 'Cynthia Page' }, { id: '5550001', name: 'Juan Cruz' }] },
+              messages: { data: [{ id: 'm1', from: { id: '5550001', name: 'Juan Cruz' }, created_time: '2026-12-07T01:00:00Z', message: 'Call me 09171234567' }] }
+            },
+            {
+              id: 't_hist_err',
+              participants: { data: [{ id: '111000111', name: 'Cynthia Page' }, { id: '5550002', name: 'Err User' }] },
+              messages: { data: [{ id: 'm2', from: { id: '5550002', name: 'Err User' }, created_time: '2026-12-07T01:05:00Z', message: 'hi' }], paging: { next: 'https://graph.facebook.com/next', cursors: { after: 'cur1' } } }
+            }
+          ]
+        });
+      }
+      if (u.includes('t_hist_err/messages')) {
+        return jsonRes({ error: { message: 'Conversation inaccessible', code: 100 } }, 400);
+      }
+      if (u.includes('222000222/conversations')) {
+        return jsonRes({
+          data: [
+            {
+              id: 't_shared_1',
+              participants: { data: [{ id: '222000222', name: 'Shared Page' }, { id: '6660001', name: 'Ana Reyes' }] },
+              messages: { data: [{ id: 'm3', from: { id: '6660001', name: 'Ana Reyes' }, created_time: '2026-12-07T02:00:00Z', message: 'Email me ana@test.com' }] }
+            }
+          ]
+        });
+      }
+      return jsonRes({ data: [] });
+    }
+
+    if (u.includes('/rest/v1/Admin_Accounts')) {
+      if (method === 'POST' || method === 'PATCH') adminAccountsWrites.push(u);
+      return jsonRes(itAccounts);
+    }
+    if (u.includes('/rest/v1/Agents?')) return jsonRes(masterAgents);
+    if (u.includes('/rest/v1/Agent_Accounts?')) return jsonRes(agentAccounts);
+    if (u.includes('/rest/v1/Facebook_Post_Log')) {
+      if (method === 'POST') {
+        const rows = JSON.parse(opts.body);
+        (Array.isArray(rows) ? rows : [rows]).forEach(r => fbLog.push(r));
+        return jsonRes([]);
+      }
+      if (method === 'PATCH') {
+        const body = JSON.parse(opts.body);
+        const m = u.match(/_sheet_row=eq\.(\d+)/);
+        const id = m ? Number(m[1]) : null;
+        const target = fbLog.find(r => r._sheet_row === id);
+        if (target) Object.assign(target, body);
+        return jsonRes([]);
+      }
+      return jsonRes(fbLog.slice());
+    }
+    if (u.includes('/rest/v1/GMerged_Leads')) {
+      if (method === 'POST') {
+        const rows = JSON.parse(opts.body);
+        (Array.isArray(rows) ? rows : [rows]).forEach(r => gmergedLeadsDb.push(Object.assign({}, r)));
+        return jsonRes([]);
+      }
+      if (method === 'PATCH') {
+        const patch = JSON.parse(opts.body);
+        const m = u.match(/id=eq\.([^&]+)/);
+        const id = m ? decodeURIComponent(m[1]) : '';
+        const target = gmergedLeadsDb.find(r => r.id === id);
+        if (target) Object.assign(target, patch);
+        return jsonRes([]);
+      }
+      const reqM = u.match(/createRequestId=eq\.([^&]+)/);
+      if (reqM) return jsonRes(gmergedLeadsDb.filter(r => r.createRequestId === decodeURIComponent(reqM[1])));
+      const idM = u.match(/[?&]id=eq\.([^&]+)/);
+      if (idM) return jsonRes(gmergedLeadsDb.filter(r => r.id === decodeURIComponent(idM[1])));
+      const contactM = u.match(/contact=eq\.([^&]+)/);
+      if (contactM) return jsonRes(gmergedLeadsDb.filter(r => r.contact === decodeURIComponent(contactM[1])));
+      const emailM = u.match(/email=ilike\.([^&]+)/);
+      if (emailM) return jsonRes(gmergedLeadsDb.filter(r => String(r.email || '').toLowerCase() === decodeURIComponent(emailM[1]).toLowerCase()));
+      const likeM = u.match(/createRequestId=like\.([^&]+)/);
+      if (likeM) {
+        const pref = decodeURIComponent(likeM[1]).replace(/%$/, '');
+        return jsonRes(gmergedLeadsDb.filter(r => String(r.createRequestId || '').startsWith(pref)));
+      }
+      return jsonRes([]);
+    }
+    return jsonRes([]);
+  };
+
+  try {
+    delete require.cache[rpcPath];
+    const handler = require('../api/rpc.js');
+    const callRpc = (method, args) => new Promise(resolve => {
+      handler({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+
+    // 1-4 & 10. Real-time Webhook progressive enrichment: Name only -> Phone -> Email = 1 lead (not 3)
+    const wh1 = await handler.handleMessengerWebhookPayload_({
+      object: 'page',
+      entry: [{ id: '111000111', messaging: [{ sender: { id: '999888777' }, timestamp: 1733530000000, message: { mid: 'mid.1', text: 'Hello, interested in house' } }] }]
+    });
+    assert.equal(wh1.ok, true);
+    assert.equal(wh1.leadsAffected, 1);
+    assert.equal(gmergedLeadsDb.length, 1);
+    assert.equal(gmergedLeadsDb[0].name, 'Maria Santos');
+    assert.equal(gmergedLeadsDb[0].contact, '');
+    assert.equal(gmergedLeadsDb[0].email, '');
+    assert.equal(gmergedLeadsDb[0].agent, 'Cynthia Martin');
+    assert.equal(gmergedLeadsDb[0].originalAgent, 'Cynthia Martin');
+
+    // Message 2: Phone
+    const wh2 = await handler.handleMessengerWebhookPayload_({
+      object: 'page',
+      entry: [{ id: '111000111', messaging: [{ sender: { id: '999888777' }, timestamp: 1733530005000, message: { mid: 'mid.2', text: 'My number is 09181112222' } }] }]
+    });
+    assert.equal(wh2.leadsAffected, 1);
+    assert.equal(gmergedLeadsDb.length, 1, 'Phone follow-up must enrich same lead');
+    assert.equal(gmergedLeadsDb[0].contact, '09181112222');
+
+    // Message 3: Email + duplicate mid replay
+    const wh3 = await handler.handleMessengerWebhookPayload_({
+      object: 'page',
+      entry: [{ id: '111000111', messaging: [
+        { sender: { id: '999888777' }, timestamp: 1733530010000, message: { mid: 'mid.3', text: 'maria@santos.ph' } },
+        { sender: { id: '999888777' }, timestamp: 1733530010000, message: { mid: 'mid.3', text: 'maria@santos.ph' } }
+      ] }]
+    });
+    assert.equal(wh3.leadsAffected, 1);
+    assert.equal(gmergedLeadsDb.length, 1, 'Email follow-up and duplicate mid must not create duplicate leads');
+    assert.equal(gmergedLeadsDb[0].email, 'maria@santos.ph');
+
+    // 7, 8, 9, 11. Historical backfill: Agent-assigned Page, Shared/Unassigned Page, per-conv error isolation, duplicate retry
+    const itTok = (await callRpc('loginWithPin', ['it@test.com', '3333'])).calendarToken;
+    const bf1 = await callRpc('runMessengerBackfillStep', [itTok, { restart: true }]);
+    assert.equal(bf1.ok, true);
+    assert.equal(bf1.state.done, true);
+    assert.equal(bf1.state.leadsCreated, 2);
+    assert.equal(bf1.state.errors, 1, 'Inaccessible conversation error must be counted without aborting');
+    assert.equal(bf1.state.errorBreakdown['conversation inaccessible'], 1);
+
+    const juan = gmergedLeadsDb.find(l => l.id === 'PM-111000111-5550001');
+    const ana = gmergedLeadsDb.find(l => l.id === 'PM-222000222-6660001');
+    assert.ok(juan);
+    assert.equal(juan.agent, 'Cynthia Martin');
+    assert.equal(juan.originalAgent, 'Cynthia Martin');
+    assert.equal(juan.contact, '09171234567');
+    assert.ok(ana);
+    assert.equal(ana.agent, '', 'Shared/unassigned page must NOT fabricate an Agent');
+    assert.equal(ana.originalAgent, '');
+    assert.equal(ana.email, 'ana@test.com');
+
+    // Retry historical backfill -> no new leads created or updated, no duplicate leads
+    const bf2 = await callRpc('runMessengerBackfillStep', [itTok, { restart: true }]);
+    assert.equal(bf2.state.leadsCreated, 0);
+    assert.equal(bf2.state.leadsUpdated, 0);
+    assert.equal(gmergedLeadsDb.length, 3);
+    assert.equal(adminAccountsWrites.length, 0, 'Must NEVER write Messenger leads to Admin_Accounts');
+
+    // 12. Supabase -> Google Sheets mirror picks up Messenger leads into GMerged_Leads tab (not Admin_Accounts)
+    const mirroredSheets = { GMerged_Leads: [], Admin_Accounts: [] };
+    let state = { latest: {}, windows: {}, checkpoints: {}, tableCheckpoints: {}, tableReports: {}, verified: null };
+    const callMirror = async (action, payload) => {
+      if (action === 'mirrorControl') {
+        if (payload.op === 'claim') return { ok: true, op: 'claim', owner: payload.owner, spreadsheetId: payload.backupSpreadsheetId, now: '2026-12-07T10:00:00.000Z', state };
+        if (payload.op === 'save') { state = payload.state; return { ok: true, op: 'save', owner: payload.owner, revision: payload.revision, spreadsheetId: payload.backupSpreadsheetId }; }
+        if (payload.op === 'release') return { ok: true, op: 'release', owner: payload.owner, spreadsheetId: payload.backupSpreadsheetId };
+      }
+      if (action === 'mirrorUpsertRows') {
+        const results = payload.tables.map(t => {
+          t.rows.forEach(r => mirroredSheets[t.name].push(r));
+          return { tableName: t.name, sheetName: t.name, spreadsheetId: payload.backupSpreadsheetId, inputRows: t.rows.length, inserted: t.rows.length, updated: 0, unchanged: 0, rejected: 0, errors: [] };
+        });
+        return { ok: true, runId: payload.runId, batchId: payload.batchId, spreadsheetId: payload.backupSpreadsheetId, results };
+      }
+      throw Error('Unexpected mirror action');
+    };
+    const readMirror = async (pq) => {
+      const [tbl, qs] = pq.split('?');
+      const params = new URLSearchParams(qs);
+      if (params.get('select') === 'id' && params.get('or')?.includes('is.null')) return [];
+      if (params.get('select') === 'id' && params.get('id')?.startsWith('in.(')) {
+        const ids = params.get('id').slice(4, -1).split(',').map(s => s.replace(/^"|"$/g, ''));
+        return { data: ids.map(id => ({ id })), contentRange: `0-${ids.length - 1}/${ids.length}` };
+      }
+      if (params.get('db_updated_at') === 'is.null' || params.get('or')) return [];
+      return tbl === 'GMerged_Leads' ? gmergedLeadsDb.slice() : [];
+    };
+    const mRes = await mirror.runWindow({
+      origin: 'manual',
+      mode: 'delta',
+      dest: '1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc',
+      call: callMirror,
+      read: readMirror,
+      tables: [{ name: 'GMerged_Leads', pk: 'id', group: 'required' }],
+      maxPages: 5
+    });
+    assert.equal(mRes.ok, true);
+    assert.equal(mRes.done, true);
+    assert.equal(mirroredSheets.GMerged_Leads.length, 3);
+    assert.equal(mirroredSheets.Admin_Accounts.length, 0);
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});

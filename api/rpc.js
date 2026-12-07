@@ -5840,6 +5840,7 @@ async function inboxGraph(page, path, payload) {
   if (!res.ok || body.error) {
     const code = body && body.error ? Number(body.error.code) : 0;
     const err = new Error(`Messenger rejected this request${code ? ` (code ${code})` : ''}. Check token, messaging permissions and App Review access.`);
+    err.code = code;
     err.messengerRejected = true;
     err.graphDetail = inboxSafeGraphDetail(body && body.error && body.error.message, page.accessToken);
     throw err;
@@ -5985,26 +5986,99 @@ async function syncLeadContactFromMessages_(lead, messages, pageId) {
   return Object.assign({}, lead, patch);
 }
 
+function buildNormalizedPhoneVariants_(phone) {
+  const raw = String(phone || '').trim();
+  if (!raw) return [];
+  const digits = raw.replace(/\D/g, '');
+  const variants = new Set([raw]);
+  if (/^09\d{9}$/.test(digits)) {
+    variants.add(digits);
+    variants.add('+63' + digits.slice(1));
+    variants.add('63' + digits.slice(1));
+  } else if (/^639\d{9}$/.test(digits)) {
+    variants.add('0' + digits.slice(2));
+    variants.add('+' + digits);
+    variants.add(digits);
+  }
+  return Array.from(variants);
+}
+
+function classifyMessengerError_(err) {
+  const msg = String((err && err.message) || err || '').toLowerCase();
+  const code = Number((err && err.code) || 0);
+  if (code === 190 || /oauthexception|invalid.*token|expired.*token|session has expired|missing page accesstoken/.test(msg)) {
+    return 'invalid/expired Page token';
+  }
+  if (code === 10 || code === 200 || code === 230 || /missing.*permission|pages_messaging|pages_read_engagement/.test(msg)) {
+    return 'permission missing';
+  }
+  if (code === 4 || code === 17 || code === 32 || code === 613 || /rate limit|too many calls|http 429/.test(msg)) {
+    return 'Graph API/rate limit';
+  }
+  if (code === 100 || /conversation|unsupported get request|http 404|inaccessible/.test(msg)) {
+    return 'conversation inaccessible';
+  }
+  if (/\/messages|message fetch/.test(msg)) {
+    return 'message fetch error';
+  }
+  if (/malformed|unexpected token|json/.test(msg)) {
+    return 'malformed message';
+  }
+  if (/duplicate|conflict|23505|unique/.test(msg)) {
+    return 'duplicate/identity issue';
+  }
+  if (/supabase|gmerged_leads|postgrest|http 400|http 500/.test(msg)) {
+    return 'Supabase insert/upsert failure';
+  }
+  return 'other';
+}
+
+function sanitizeMessengerErrorMsg_(err) {
+  return String((err && err.message) || err || 'Unknown error')
+    .replace(/(access_token|token|secret|apikey|authorization)\s*[:=]\s*\S+/gi, '$1=[redacted]')
+    .slice(0, 300);
+}
+
+async function resolveMessengerPageAgentName_(page) {
+  const emails = Array.isArray(page && page.agentEmails)
+    ? page.agentEmails.map(e => String(e || '').trim().toLowerCase()).filter(Boolean)
+    : [];
+  if (emails.length !== 1) return '';
+  const identity = await resolveCanonicalAgentIdentityForSession(emails[0]).catch(() => null);
+  return (identity && identity.ok && identity.canonicalDisplayName) ? identity.canonicalDisplayName : '';
+}
+
 async function inboxFindOrEnsureLead(page, customer, conversationId, extractedContact) {
   const key = `messenger-${page.id}-${String(customer.id)}`;
   const reqId = `messenger-import:${key}`;
   const leadId = `PM-${page.id}-${String(customer.id)}`;
   const extra = extractedContact && typeof extractedContact === 'object' ? extractedContact : {};
 
+  // 1. Existing Messenger participant / PSID mapping
   let rows = await sbSelectAll('GMerged_Leads', `select=*&createRequestId=eq.${encodeURIComponent(reqId)}`);
   if (!rows.length) {
     rows = await sbSelectAll('GMerged_Leads', `select=*&id=eq.${encodeURIComponent(leadId)}`);
   }
-  if (!rows.length && conversationId) {
-    rows = await sbSelectAll('GMerged_Leads', `select=*&notes=ilike.${encodeURIComponent(`%Conversation: ${String(conversationId)}%`)}&limit=1`).catch(() => []);
-  }
   let duplicatePrevented = false;
+  // 2. Normalized exact phone
   if (!rows.length && extra.contact) {
-    rows = await sbSelectAll('GMerged_Leads', `select=*&contact=eq.${encodeURIComponent(extra.contact)}&limit=1`).catch(() => []);
+    const phoneVariants = buildNormalizedPhoneVariants_(extra.contact);
+    for (const pv of phoneVariants) {
+      rows = await sbSelectAll('GMerged_Leads', `select=*&contact=eq.${encodeURIComponent(pv)}&limit=1`).catch(() => []);
+      if (rows.length) {
+        duplicatePrevented = true;
+        break;
+      }
+    }
+  }
+  // 3. Normalized exact email
+  if (!rows.length && extra.email) {
+    rows = await sbSelectAll('GMerged_Leads', `select=*&email=ilike.${encodeURIComponent(String(extra.email).trim().toLowerCase())}&limit=1`).catch(() => []);
     if (rows.length) duplicatePrevented = true;
   }
-  if (!rows.length && extra.email) {
-    rows = await sbSelectAll('GMerged_Leads', `select=*&email=ilike.${encodeURIComponent(extra.email)}&limit=1`).catch(() => []);
+  // 4. Existing source/conversation identity
+  if (!rows.length && conversationId) {
+    rows = await sbSelectAll('GMerged_Leads', `select=*&notes=ilike.${encodeURIComponent(`%Conversation: ${String(conversationId)}%`)}&limit=1`).catch(() => []);
     if (rows.length) duplicatePrevented = true;
   }
 
@@ -6030,7 +6104,7 @@ async function inboxFindOrEnsureLead(page, customer, conversationId, extractedCo
       await sbFetch(`GMerged_Leads?id=eq.${encodeURIComponent(lead.id)}`, {
         method: 'PATCH',
         body: patch
-      }).catch(() => {});
+      });
       Object.assign(lead, patch);
     }
     lead._captureMeta = { action: Object.keys(patch).length ? 'updated' : 'unchanged', duplicatePrevented, fieldsCaptured };
@@ -6040,10 +6114,12 @@ async function inboxFindOrEnsureLead(page, customer, conversationId, extractedCo
   const nowIso = new Date().toISOString();
   const today = nowIso.split('T')[0];
   const initName = String(extra.name || customer.name || 'Facebook customer').trim();
+  const assignedAgent = await resolveMessengerPageAgentName_(page);
   const newLead = {
     id: leadId,
     name: initName.replace(/^[=+@-]/, v => "'" + v),
-    agent: '',
+    agent: assignedAgent,
+    originalAgent: assignedAgent,
     contact: extra.contact || '',
     email: extra.email || '',
     source: 'Facebook Messenger',
@@ -6054,8 +6130,9 @@ async function inboxFindOrEnsureLead(page, customer, conversationId, extractedCo
     createdAt: today,
     lastContact: today,
     stageEnteredAt: nowIso,
+    db_created_at: nowIso,
+    db_updated_at: nowIso,
     sourceSheet: 'Page_Message_Leads',
-    platform: 'messenger',
     notes: `Messenger Page ID: ${page.id}\nMessenger customer ID: ${customer.id}\nConversation: ${String(conversationId || '')}` +
       (extra.contactSource ? `\nContact Source: ${extra.contactSource}` : '')
   };
@@ -6315,6 +6392,9 @@ async function autoCapturePageConversations_(page, preloadedConversations, exist
       let emailsCaptured = 0;
       let phonesCaptured = 0;
       let duplicatesPrevented = 0;
+      let convErrors = 0;
+      const errorBreakdown = {};
+      const capturedRecords = [];
 
       for (let i = 0; i < conversations.length; i++) {
         const c = conversations[i];
@@ -6325,57 +6405,111 @@ async function autoCapturePageConversations_(page, preloadedConversations, exist
         const customer = others[0];
         checked++;
 
-        const reqId = `${prefix}${String(customer.id)}`;
-        const existing = byReqId.get(reqId);
-        if (existing && !isBlankLeadContactValue(existing.contact) && !isBlankLeadContactValue(existing.email)) {
-          duplicatesPrevented++;
-          continue; // Already has both contact & email; skip extra Graph/DB writes
-        }
+        try {
+          const reqId = `${prefix}${String(customer.id)}`;
+          const existing = byReqId.get(reqId);
+          if (existing && !isBlankLeadContactValue(existing.contact) && !isBlankLeadContactValue(existing.email)) {
+            duplicatesPrevented++;
+            continue; // Already has both contact & email; skip extra Graph/DB writes
+          }
 
-        const msgs = ((c.messages && c.messages.data) || []).slice();
-        let msgPaging = c.messages && c.messages.paging;
-        for (let mHop = 0; mHop < 4 && msgPaging && msgPaging.next && msgPaging.cursors && msgPaging.cursors.after; mHop++) {
-          if (deadlineMs && Date.now() >= deadlineMs) break;
-          const preview = extractContactFromMessages(msgs, pid, {
+          const msgs = ((c.messages && c.messages.data) || []).slice();
+          let msgPaging = c.messages && c.messages.paging;
+          for (let mHop = 0; mHop < 4 && msgPaging && msgPaging.next && msgPaging.cursors && msgPaging.cursors.after; mHop++) {
+            if (deadlineMs && Date.now() >= deadlineMs) break;
+            const preview = extractContactFromMessages(msgs, pid, {
+              customerName: customer.name,
+              customerId: customer.id,
+              conversationId: c.id,
+              pageName: page.name,
+              structuredEmail: customer.email
+            });
+            if (preview.contact && preview.email) break;
+            const mBody = await inboxGraph(page, `${c.id}/messages?limit=30&fields=${encodeURIComponent('from,created_time,message,quick_reply,attachments')}&after=${encodeURIComponent(msgPaging.cursors.after)}`);
+            const mChunk = (mBody && mBody.data) || [];
+            if (!mChunk.length) break;
+            msgs.push(...mChunk);
+            msgPaging = mBody && mBody.paging;
+          }
+          messagesScanned += msgs.length;
+
+          const extracted = extractContactFromMessages(msgs, pid, {
             customerName: customer.name,
             customerId: customer.id,
             conversationId: c.id,
             pageName: page.name,
             structuredEmail: customer.email
           });
-          if (preview.contact && preview.email) break;
-          const mBody = await inboxGraph(page, `${c.id}/messages?limit=30&fields=${encodeURIComponent('from,created_time,message,quick_reply,attachments')}&after=${encodeURIComponent(msgPaging.cursors.after)}`).catch(() => null);
-          const mChunk = (mBody && mBody.data) || [];
-          if (!mChunk.length) break;
-          msgs.push(...mChunk);
-          msgPaging = mBody && mBody.paging;
-        }
-        messagesScanned += msgs.length;
+          if (!extracted.contact && !extracted.email) continue;
 
-        const extracted = extractContactFromMessages(msgs, pid, {
-          customerName: customer.name,
-          customerId: customer.id,
-          conversationId: c.id,
-          pageName: page.name,
-          structuredEmail: customer.email
-        });
-        if (!extracted.contact && !extracted.email) continue;
-
-        const savedLead = await inboxFindOrEnsureLead(page, customer, c.id, extracted);
-        const meta = (savedLead && savedLead._captureMeta) || {};
-        if (meta.action === 'created') { leadsCreated++; captured++; }
-        else if (meta.action === 'updated') { leadsUpdated++; captured++; }
-        if (meta.duplicatePrevented) duplicatesPrevented++;
-        if (meta.fieldsCaptured) {
-          if (meta.fieldsCaptured.name) namesCaptured++;
-          if (meta.fieldsCaptured.email) emailsCaptured++;
-          if (meta.fieldsCaptured.phone) phonesCaptured++;
+          const savedLead = await inboxFindOrEnsureLead(page, customer, c.id, extracted);
+          const meta = (savedLead && savedLead._captureMeta) || {};
+          if (meta.action === 'created') { leadsCreated++; captured++; }
+          else if (meta.action === 'updated') { leadsUpdated++; captured++; }
+          if (meta.duplicatePrevented) duplicatesPrevented++;
+          if (meta.fieldsCaptured) {
+            if (meta.fieldsCaptured.name) namesCaptured++;
+            if (meta.fieldsCaptured.email) emailsCaptured++;
+            if (meta.fieldsCaptured.phone) phonesCaptured++;
+          }
+          if (meta.action === 'created' || meta.action === 'updated') {
+            capturedRecords.push({
+              pageId: pid,
+              pageName: page.name || pid,
+              conversationId: String(c.id || ''),
+              psid: String(customer.id || ''),
+              name: savedLead.name || '',
+              email: savedLead.email || '',
+              phone: savedLead.contact || '',
+              action: meta.action,
+              leadId: savedLead.id || ''
+            });
+          }
+        } catch (convErr) {
+          convErrors++;
+          const cat = classifyMessengerError_(convErr);
+          errorBreakdown[cat] = (errorBreakdown[cat] || 0) + 1;
         }
       }
       if (captured > 0) invalidateMemo('leads:');
-      return { pageId: pid, checked, messagesScanned, captured, leadsCreated, leadsUpdated, namesCaptured, emailsCaptured, phonesCaptured, duplicatesPrevented, hasMoreForPage, nextCursor: nextConvCursor };
+      return {
+        pageId: pid,
+        checked,
+        messagesScanned,
+        captured,
+        leadsCreated,
+        leadsUpdated,
+        namesCaptured,
+        emailsCaptured,
+        phonesCaptured,
+        duplicatesPrevented,
+        convErrors,
+        errorBreakdown,
+        capturedRecords,
+        hasMoreForPage,
+        nextCursor: nextConvCursor
+      };
     } catch (err) {
-      return { pageId: pid, checked, messagesScanned: 0, captured, leadsCreated: 0, leadsUpdated: 0, namesCaptured: 0, emailsCaptured: 0, phonesCaptured: 0, duplicatesPrevented: 0, hasMoreForPage: false, nextCursor: '', error: err.message };
+      const cat = classifyMessengerError_(err);
+      return {
+        pageId: pid,
+        checked,
+        messagesScanned: 0,
+        captured,
+        leadsCreated: 0,
+        leadsUpdated: 0,
+        namesCaptured: 0,
+        emailsCaptured: 0,
+        phonesCaptured: 0,
+        duplicatesPrevented: 0,
+        convErrors: 1,
+        errorBreakdown: { [cat]: 1 },
+        capturedRecords: [],
+        hasMoreForPage: false,
+        nextCursor: '',
+        error: sanitizeMessengerErrorMsg_(err),
+        errorCategory: cat
+      };
     }
   })();
 
@@ -6585,7 +6719,16 @@ async function runMessengerBackfillStep(token, opts = {}) {
     st.emailsCaptured += Number(r.emailsCaptured) || 0;
     st.phonesCaptured += Number(r.phonesCaptured) || 0;
     st.duplicatesPrevented += Number(r.duplicatesPrevented) || 0;
-    if (r.error) st.errors++;
+    st.errors += (r.error ? 1 : 0) + (Number(r.convErrors) || 0);
+    st.errorBreakdown = st.errorBreakdown || {};
+    if (r.errorBreakdown && typeof r.errorBreakdown === 'object') {
+      Object.keys(r.errorBreakdown).forEach(k => {
+        st.errorBreakdown[k] = (st.errorBreakdown[k] || 0) + Number(r.errorBreakdown[k] || 0);
+      });
+    }
+    if (Array.isArray(r.capturedRecords) && r.capturedRecords.length) {
+      st.capturedRecords = (st.capturedRecords || []).concat(r.capturedRecords).slice(-100);
+    }
 
     const nowIso = new Date().toISOString();
     st.lastProgressAt = nowIso;
@@ -6753,7 +6896,7 @@ async function handleMessengerWebhookPayload_(body) {
           structuredEmail: profileEmail,
           pageName: page.name
         });
-        await inboxFindOrEnsureLead(page, { id: senderId, name: extracted.name || profileName || 'Facebook customer', email: profileEmail }, '', extracted);
+        const savedLead = await inboxFindOrEnsureLead(page, { id: senderId, name: extracted.name || profileName || 'Facebook customer', email: profileEmail }, '', extracted);
 
         if (mid) {
           WEBHOOK_SEEN_MIDS.set(mid, Date.now());
@@ -6766,7 +6909,7 @@ async function handleMessengerWebhookPayload_(body) {
           dedupeDirty = true;
         }
         processedEvents++;
-        if (extracted.contact || extracted.email) leadsAffected++;
+        if (savedLead && savedLead._captureMeta && (savedLead._captureMeta.action === 'created' || savedLead._captureMeta.action === 'updated')) leadsAffected++;
       } catch (evErr) {
         errors++;
         console.warn('[MessengerWebhook] Event error', {
