@@ -8,6 +8,7 @@
 const crypto = require('crypto');
 const landingPages = require('../lib/landing-pages');
 const agentIdentity = require('../lib/agent-identity');
+const ownershipMigration = require('../lib/agent-ownership-migration');
 
 const SUPABASE_URL = String(process.env.SUPABASE_URL || '').replace(/\/$/, '');
 const SUPABASE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY || '');
@@ -9408,6 +9409,24 @@ async function addLandingPageSource(token, data = {}) {
   return saveLandingPageSource(token, Object.assign({}, data || {}, { mode: 'save_and_enable', key: '' }));
 }
 
+async function auditAgentOwnership(token) {
+  const user = verifyItRoleForFbPages_(token);
+  if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
+  return ownershipMigration.migrateLegacyOwnership({ sbSelectAll, sbFetch }, { dryRun: true });
+}
+
+async function runAgentOwnershipMigration(token, opts = {}) {
+  const user = verifyItRoleForFbPages_(token);
+  if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
+  const dryRun = Boolean(opts && opts.dryRun === true);
+  const res = await ownershipMigration.migrateLegacyOwnership({ sbSelectAll, sbFetch }, { dryRun });
+  if (!dryRun && res && res.migrated > 0) {
+    invalidateMemo('leads:');
+    invalidateMemo('aftersales:');
+  }
+  return res;
+}
+
 const FB_PAGE_REQUEST_STATUSES = new Set(['Pending', 'In Review', 'Access Granted', 'Connected', 'Rejected']);
 
 async function submitFacebookPageAccessRequest(token, data = {}) {
@@ -9655,7 +9674,9 @@ const HANDLERS = {
   addLandingPageSource,
   inspectLandingPageSource,
   previewLandingPageSource,
-  saveLandingPageSource
+  saveLandingPageSource,
+  auditAgentOwnership,
+  runAgentOwnershipMigration
 };
 
 module.exports = async function handler(req, res) {
