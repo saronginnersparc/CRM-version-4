@@ -2609,26 +2609,29 @@ test('Controlled Legacy Ownership Migration: Cynthia aliases -> Cynthia Martin, 
 
     const itTok = (await invoke('loginWithPin', 'it@test.com', '3333')).calendarToken;
     const cynthiaTok = (await invoke('loginWithPin', 'mommypropertyfinder@gmail.com', '1234')).calendarToken;
-    const erwinTok = (await invoke('loginWithPin', 'irwindgonzales6@gmail.com', '5678')).calendarToken;
 
-    // Non-IT cannot run migration
+    // Non-IT cannot run audit or migration
+    assert.equal((await invoke('auditAgentOwnership', cynthiaTok)).ok, false);
     assert.equal((await invoke('runAgentOwnershipMigration', cynthiaTok, {})).ok, false);
 
-    // Run controlled migration as IT
-    const mig = await invoke('runAgentOwnershipMigration', itTok, { dryRun: false });
-    assert.equal(mig.ok, true);
-    assert.equal(mig.cynthiaMigrated, 4);
-    assert.equal(gmRows.find(r => r.id === 'LP-TEST-1207').agent, 'Cynthia Martin');
-    assert.equal(gmRows.find(r => r.id === 'LP-TEST-1207').originalAgent, 'Cynthia Mabilin Martin');
-    assert.equal(lpRows.find(r => r.id === 'LPM-1207').agent, 'Cynthia Martin');
-    assert.equal(asRows.find(r => r.id === 'AS-CYN-1').agent, 'Cynthia Martin');
-    assert.equal(gmRows.find(r => r.id === 'L-AMB-1').agent, 'Manny / Annalyn');
+    // Migration RPC is strictly disabled in read-only mode
+    const migDisabled = await invoke('runAgentOwnershipMigration', itTok, { dryRun: false });
+    assert.equal(migDisabled.ok, false);
+    assert.match(migDisabled.error, /Read-only audit mode/i);
 
-    // Cynthia now sees CRM LP TEST 1207 + Legacy M; Erwin does NOT
-    const cynLeads = await invoke('getAgentLeadsPageForSession', cynthiaTok, { page: 1, pageSize: 30 });
-    assert.deepEqual(cynLeads.data.map(l => l.id).sort(), ['L-CYN-M', 'LP-TEST-1207']);
-    const erwLeads = await invoke('getAgentLeadsPageForSession', erwinTok, { page: 1, pageSize: 30 });
-    assert.deepEqual(erwLeads.data.map(l => l.id), ['L-ERW-1']);
+    // Read-only auditAgentOwnership reports Cynthia diagnostics, mismatches, and ambiguous records without modifying data
+    const auditRes = await invoke('auditAgentOwnership', itTok);
+    assert.equal(auditRes.ok, true);
+    assert.equal(auditRes.readOnly, true);
+    assert.equal(auditRes.migrated, 0);
+    assert.equal(auditRes.cynthiaDiagnostics.agents.name, 'Cynthia Martin');
+    assert.equal(auditRes.cynthiaDiagnostics.agentAccounts.name, 'Cynthia Mabilin Martin');
+    assert.equal(auditRes.cynthiaDiagnostics.landingPageLeads.agent, 'Cynthia Mabilin Martin');
+    assert.equal(auditRes.cynthiaDiagnostics.gmergedLeads.agent, 'Cynthia Mabilin Martin');
+    assert.equal(auditRes.cynthiaDiagnostics.visibleToCanonicalCynthia, false);
+    assert.match(auditRes.cynthiaDiagnostics.visibilityCause, /Hidden:/i);
+    assert.equal(gmRows.find(r => r.id === 'LP-TEST-1207').agent, 'Cynthia Mabilin Martin');
+    assert.equal(gmRows.find(r => r.id === 'L-AMB-1').agent, 'Manny / Annalyn');
 
     // Future Cynthia Landing Page lead ingestion -> canonical Cynthia Martin
     const lpReport = await lp.syncLandingPageSources({

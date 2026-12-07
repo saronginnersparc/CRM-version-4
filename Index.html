@@ -1348,37 +1348,20 @@
         <div class="card" id="it-ownership-migration-card" style="margin-bottom:16px;">
           <div class="card-header" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
             <div>
-              <h3 style="margin:0;">Agent Ownership Migration</h3>
-              <small style="color:#64748b;">Normalize legacy Agent ownership values to canonical <code>Agents</code> roster (dry-run audit first; ambiguous rows skipped)</small>
+              <h3 style="margin:0;">Agent Ownership Audit <span class="lp-badge lp-badge-active" style="margin-left:6px;">READ ONLY</span></h3>
+              <small style="color:#64748b;">Read-only SELECT diagnostics comparing <code>Agents</code>, <code>Agent_Accounts</code>, <code>Landing_Page_Leads</code>, <code>GMerged_Leads</code>, and <code>Aftersales_Tracker</code></small>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button type="button" class="btn btn-outline" id="it-mig-audit-btn" onclick="runItOwnershipAudit_()">Audit Ownership</button>
-              <button type="button" class="btn btn-primary" id="it-mig-run-btn" disabled onclick="openItMigrationConfirm_()">Run Migration</button>
+              <button type="button" class="btn btn-primary" id="it-mig-audit-btn" onclick="runItOwnershipAudit_()">Audit Ownership</button>
             </div>
           </div>
-          <div id="it-mig-output" style="margin-top:12px;font-size:13px;color:#334155;">Click <strong>Audit Ownership</strong> to run a read-only dry-run scan of production tables.</div>
+          <div id="it-mig-output" style="margin-top:12px;font-size:13px;color:#334155;">Click <strong>Audit Ownership</strong> to run a strictly read-only scan of production tables.</div>
         </div>
 
         <details id="it-tech-details" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px;font-size:12.5px;color:#475569;">
           <summary style="cursor:pointer;font-weight:600;color:#334155;">Technical details</summary>
           <div id="it-tech-details-body" style="margin-top:10px;white-space:pre-wrap;font-family:monospace;font-size:11.5px;line-height:1.5;">No technical details loaded yet.</div>
         </details>
-      </div>
-
-      <!-- Confirmation Modal: Agent Ownership Migration (IT ONLY) -->
-      <div class="modal-overlay" id="it-mig-confirm-modal" role="dialog" aria-modal="true" onclick="if(event.target===this)closeItMigrationConfirm_()">
-        <div class="modal gfb-modal-sm">
-          <div class="lp-modal-head">
-            <h2>Confirm Agent Ownership Migration</h2>
-            <button type="button" class="lp-modal-close" aria-label="Close" onclick="closeItMigrationConfirm_()">&times;</button>
-          </div>
-          <p style="font-size:13.5px;line-height:1.5;color:#334155;margin:12px 0;">This will normalize confidently matched legacy Agent ownership values to the canonical Agents roster. Ambiguous records will not be modified.</p>
-          <div id="it-mig-confirm-summary" style="font-size:12.5px;color:#475569;background:#f8fafc;border:1px solid var(--border);border-radius:8px;padding:10px 12px;"></div>
-          <div class="modal-actions">
-            <button type="button" class="btn btn-outline" onclick="closeItMigrationConfirm_()">Cancel</button>
-            <button type="button" class="btn btn-primary" id="it-mig-confirm-btn" onclick="executeItOwnershipMigration_()">Confirm &amp; Run Migration</button>
-          </div>
-        </div>
       </div>
 
       <!-- ---------------- IT LANDING PAGE MONITOR (IT ONLY) ---------------- -->

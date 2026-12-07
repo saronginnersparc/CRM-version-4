@@ -9412,19 +9412,13 @@ async function addLandingPageSource(token, data = {}) {
 async function auditAgentOwnership(token) {
   const user = verifyItRoleForFbPages_(token);
   if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
-  return ownershipMigration.migrateLegacyOwnership({ sbSelectAll, sbFetch }, { dryRun: true });
+  return ownershipMigration.auditAgentOwnershipOnly({ sbSelectAll });
 }
 
-async function runAgentOwnershipMigration(token, opts = {}) {
+async function runAgentOwnershipMigration(token) {
   const user = verifyItRoleForFbPages_(token);
   if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
-  const dryRun = Boolean(opts && opts.dryRun === true);
-  const res = await ownershipMigration.migrateLegacyOwnership({ sbSelectAll, sbFetch }, { dryRun });
-  if (!dryRun && res && res.migrated > 0) {
-    invalidateMemo('leads:');
-    invalidateMemo('aftersales:');
-  }
-  return res;
+  return { ok: false, error: 'Read-only audit mode: ownership migration is disabled.' };
 }
 
 const FB_PAGE_REQUEST_STATUSES = new Set(['Pending', 'In Review', 'Access Granted', 'Connected', 'Rejected']);

@@ -1589,8 +1589,6 @@
       onError(err);
     }).verifyMirrorTables(CURRENT_USER.calendarToken);
   }
-  var IT_MIGRATION_LAST_AUDIT_ = null;
-
   async function callItRpcDirect_(method, args) {
     var resp = await fetch('/api/rpc', {
       method: 'POST',
@@ -1604,7 +1602,7 @@
     return json.result;
   }
 
-  function renderItMigrationPanel_(auditRes, migRes) {
+  function renderItMigrationPanel_(auditRes) {
     var outEl = document.getElementById('it-mig-output');
     if (!outEl || !auditRes) return;
     var a = auditRes.audit || {};
@@ -1613,100 +1611,64 @@
     Object.keys(a.aliasesByCanonical || {}).forEach(function (k) {
       if (k !== 'Cynthia Martin') otherAliases[k] = a.aliasesByCanonical[k];
     });
-    var testLead = auditRes.cynthiaTestLead || {};
-    var cynSess = auditRes.cynthiaSessionCheck || {};
+    var cd = auditRes.cynthiaDiagnostics || {};
+    var cAg = cd.agents || {};
+    var cAcc = cd.agentAccounts || {};
+    var cLp = cd.landingPageLeads || {};
+    var cGm = cd.gmergedLeads || {};
     var ambSample = (a.ambiguousRecords || []).slice(0, 10).map(function (r) {
       return '<li><code>' + escapeHtml(r.table) + '</code> ' + escapeHtml(r.id || '—') + ': <strong>' + escapeHtml(r.agent) + '</strong> (' + escapeHtml(r.reason) + ')</li>';
     }).join('');
+    var unresSample = (auditRes.unresolvedAccounts || []).slice(0, 10).map(function (u) {
+      return '<li>' + escapeHtml(u.name || u.email || u.id) + ' (' + escapeHtml(u.email || 'no email') + ') — ' + escapeHtml(u.reason) + '</li>';
+    }).join('');
+    var mismatchSample = (auditRes.accountMismatches || []).slice(0, 10).map(function (m) {
+      return '<li><code>' + escapeHtml(m.accountId || '—') + '</code> ' + escapeHtml(m.accountName) + ' (' + escapeHtml(m.accountEmail) + ') &rarr; <strong>' + escapeHtml(m.canonicalName) + '</strong> (' + escapeHtml(m.canonicalEmail) + ', via ' + escapeHtml(m.matchMethod) + ')</li>';
+    }).join('');
 
-    var html = '';
-    if (migRes) {
-      html += '<div style="padding:10px 12px;border-radius:8px;background:#f0fdf4;border:1px solid #bbf7d0;color:#166534;margin-bottom:10px;">' +
-        '<strong>Migration Executed</strong> — Rows migrated: <strong>' + Number(migRes.migrated || 0) + '</strong>' +
-        ' (Cynthia: ' + Number(migRes.cynthiaMigrated || 0) + ', Other: ' + Number(migRes.otherMigrated || 0) + ')' +
-        ' · Ambiguous/Unmatched skipped: ' + (Number(a.ambiguousCount || 0) + Number(a.unmatchedCount || 0)) +
-        ' · Errors: ' + ((migRes.errors && migRes.errors.length) || 0) +
-      '</div>';
-    }
-    html += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:10px;">' +
-      '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;"><div style="font-size:11px;color:#64748b;">Legacy Aliases Found</div><div style="font-size:18px;font-weight:800;">' + Number(a.totalLegacyRecords || 0) + '</div></div>' +
-      '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;"><div style="font-size:11px;color:#64748b;">Cynthia Migratable</div><div style="font-size:18px;font-weight:800;">' + Number((a.cynthia && a.cynthia.migratable) || 0) + '</div></div>' +
-      '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;"><div style="font-size:11px;color:#64748b;">Ambiguous Skipped</div><div style="font-size:18px;font-weight:800;">' + Number(a.ambiguousCount || 0) + '</div></div>' +
-      '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;"><div style="font-size:11px;color:#64748b;">Unmatched Skipped</div><div style="font-size:18px;font-weight:800;">' + Number(a.unmatchedCount || 0) + '</div></div>' +
+    var html = '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:12px;">' +
+      '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;"><div style="font-size:11px;color:#64748b;">Legacy Aliases</div><div style="font-size:18px;font-weight:800;">' + Number(a.totalLegacyRecords || 0) + '</div></div>' +
+      '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;"><div style="font-size:11px;color:#64748b;">Cynthia Aliases</div><div style="font-size:18px;font-weight:800;">' + Number((a.cynthia && a.cynthia.migratable) || 0) + '</div></div>' +
+      '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;"><div style="font-size:11px;color:#64748b;">Ambiguous</div><div style="font-size:18px;font-weight:800;">' + Number(a.ambiguousCount || 0) + '</div></div>' +
+      '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;"><div style="font-size:11px;color:#64748b;">Unmatched</div><div style="font-size:18px;font-weight:800;">' + Number(a.unmatchedCount || 0) + '</div></div>' +
+      '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;"><div style="font-size:11px;color:#64748b;">Unresolved Accounts</div><div style="font-size:18px;font-weight:800;">' + Number((auditRes.unresolvedAccounts || []).length) + '</div></div>' +
     '</div>';
+
+    html += '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin-bottom:10px;font-size:12.5px;line-height:1.55;">' +
+      '<div style="font-weight:700;color:var(--navy-dark);margin-bottom:4px;">Cynthia Identity &amp; CRM LP TEST 1207 Diagnostics</div>' +
+      '<div><strong>Agents (canonical):</strong> ' + escapeHtml(cAg.name || 'Not found') + ' · ' + escapeHtml(cAg.email || '—') + ' · contact: ' + escapeHtml(cAg.contact || '—') + '</div>' +
+      '<div><strong>Agent_Accounts (login):</strong> ' + escapeHtml(cAcc.name || 'Not found') + ' · ' + escapeHtml(cAcc.email || '—') + ' · phone: ' + escapeHtml(cAcc.phone || '—') + '</div>' +
+      '<div><strong>Landing_Page_Leads (CRM LP TEST 1207):</strong> ' + (cLp.found ? ('FOUND · agent=' + escapeHtml(cLp.agent || '—') + ' · originalAgent=' + escapeHtml(cLp.originalAgent || '—')) : 'NOT FOUND') + '</div>' +
+      '<div><strong>GMerged_Leads (CRM LP TEST 1207):</strong> ' + (cGm.found ? ('FOUND · agent=' + escapeHtml(cGm.agent || '—') + ' · originalAgent=' + escapeHtml(cGm.originalAgent || '—')) : 'NOT FOUND') + '</div>' +
+      '<div style="margin-top:4px;"><strong>Visibility Cause:</strong> ' + escapeHtml(cd.visibilityCause || '—') + '</div>' +
+    '</div>';
+
     html += '<div style="font-size:12.5px;line-height:1.55;">' +
-      '<div><strong>Tables affected:</strong> ' + escapeHtml((a.tablesAffected && a.tablesAffected.length) ? a.tablesAffected.join(', ') : 'None') + '</div>' +
-      '<div><strong>Cynthia aliases:</strong> ' + escapeHtml(Object.keys(cynAliases).length ? JSON.stringify(cynAliases) : 'None remaining') + '</div>' +
-      '<div><strong>Other aliases:</strong> ' + escapeHtml(Object.keys(otherAliases).length ? JSON.stringify(otherAliases) : 'None remaining') + '</div>' +
-      '<div><strong>CRM LP TEST 1207:</strong> Landing_Page_Leads = ' + (testLead.landingPageLeadsFound ? ('FOUND (' + escapeHtml(testLead.landingPageLeadsOwner || '—') + ')') : 'NOT FOUND') +
-        ' · GMerged_Leads = ' + (testLead.gmergedLeadsFound ? ('FOUND (' + escapeHtml(testLead.gmergedLeadsOwner || '—') + ')') : 'NOT FOUND') + '</div>' +
-      '<div><strong>Cynthia canonical resolution:</strong> ' + (cynSess.resolved ? (escapeHtml(cynSess.canonicalName) + ' (' + escapeHtml(cynSess.canonicalEmail) + ', via ' + escapeHtml(cynSess.matchMethod) + ')') : 'Unresolved') + '</div>' +
+      '<div><strong>Tables with legacy aliases:</strong> ' + escapeHtml((a.tablesAffected && a.tablesAffected.length) ? a.tablesAffected.join(', ') : 'None') + '</div>' +
+      '<div><strong>Cynthia aliases:</strong> ' + escapeHtml(Object.keys(cynAliases).length ? JSON.stringify(cynAliases) : 'None') + '</div>' +
+      '<div><strong>Other aliases:</strong> ' + escapeHtml(Object.keys(otherAliases).length ? JSON.stringify(otherAliases) : 'None') + '</div>' +
     '</div>';
-    if (ambSample) {
-      html += '<div style="margin-top:8px;"><strong>Ambiguous / Unmatched Sample (Not Modified):</strong><ul style="margin:4px 0 0 18px;padding:0;font-size:12px;">' + ambSample + '</ul></div>';
-    }
+    if (mismatchSample) html += '<div style="margin-top:8px;"><strong>Agent_Accounts &harr; Agents Mismatches:</strong><ul style="margin:4px 0 0 18px;padding:0;font-size:12px;">' + mismatchSample + '</ul></div>';
+    if (unresSample) html += '<div style="margin-top:8px;"><strong>Unresolved Agent_Accounts:</strong><ul style="margin:4px 0 0 18px;padding:0;font-size:12px;">' + unresSample + '</ul></div>';
+    if (ambSample) html += '<div style="margin-top:8px;"><strong>Ambiguous / Unmatched Ownership (Sample):</strong><ul style="margin:4px 0 0 18px;padding:0;font-size:12px;">' + ambSample + '</ul></div>';
     outEl.innerHTML = html;
   }
 
   async function runItOwnershipAudit_() {
     if (!isItRole() || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
     var auditBtn = document.getElementById('it-mig-audit-btn');
-    var runBtn = document.getElementById('it-mig-run-btn');
     var outEl = document.getElementById('it-mig-output');
     if (auditBtn) { auditBtn.disabled = true; auditBtn.textContent = 'Auditing…'; }
-    if (runBtn) runBtn.disabled = true;
     try {
       var res = await callItRpcDirect_('auditAgentOwnership', [CURRENT_USER.calendarToken]);
       if (!res || !res.ok) throw new Error((res && res.error) || 'Audit failed.');
-      IT_MIGRATION_LAST_AUDIT_ = res;
-      renderItMigrationPanel_(res, null);
-      if (runBtn) runBtn.disabled = false;
-      showToast('Ownership audit complete.');
+      renderItMigrationPanel_(res);
+      showToast('Read-only ownership audit complete.');
     } catch (err) {
       if (outEl) outEl.innerHTML = '<div style="color:#991b1b;font-weight:600;">' + escapeHtml(String((err && err.message) || err)) + '</div>';
       showToast(String((err && err.message) || err), true);
     } finally {
       if (auditBtn) { auditBtn.disabled = false; auditBtn.textContent = 'Audit Ownership'; }
-    }
-  }
-
-  function openItMigrationConfirm_() {
-    if (!isItRole() || !IT_MIGRATION_LAST_AUDIT_) return;
-    var a = IT_MIGRATION_LAST_AUDIT_.audit || {};
-    var sum = document.getElementById('it-mig-confirm-summary');
-    if (sum) {
-      sum.textContent = 'Confident rows to normalize: ' + Number(a.totalLegacyRecords || 0) +
-        ' (Cynthia: ' + Number((a.cynthia && a.cynthia.migratable) || 0) + ')' +
-        ' · Ambiguous/Unmatched skipped: ' + (Number(a.ambiguousCount || 0) + Number(a.unmatchedCount || 0));
-    }
-    var m = document.getElementById('it-mig-confirm-modal');
-    if (m) m.classList.add('active');
-  }
-
-  function closeItMigrationConfirm_() {
-    var m = document.getElementById('it-mig-confirm-modal');
-    if (m) m.classList.remove('active');
-  }
-
-  async function executeItOwnershipMigration_() {
-    if (!isItRole() || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
-    var btn = document.getElementById('it-mig-confirm-btn');
-    var runBtn = document.getElementById('it-mig-run-btn');
-    if (btn) { btn.disabled = true; btn.textContent = 'Migrating…'; }
-    if (runBtn) runBtn.disabled = true;
-    try {
-      var migRes = await callItRpcDirect_('runAgentOwnershipMigration', [CURRENT_USER.calendarToken, { dryRun: false }]);
-      if (!migRes || !migRes.ok) throw new Error((migRes && migRes.error) || 'Migration failed.');
-      closeItMigrationConfirm_();
-      var postAudit = await callItRpcDirect_('auditAgentOwnership', [CURRENT_USER.calendarToken]);
-      IT_MIGRATION_LAST_AUDIT_ = postAudit;
-      renderItMigrationPanel_(postAudit, migRes);
-      if (runBtn) runBtn.disabled = false;
-      showToast('Migration complete: ' + Number(migRes.migrated || 0) + ' rows migrated.');
-    } catch (err) {
-      showToast(String((err && err.message) || err), true);
-    } finally {
-      if (btn) { btn.disabled = false; btn.textContent = 'Confirm & Run Migration'; }
     }
   }
 
