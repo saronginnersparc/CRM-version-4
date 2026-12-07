@@ -1582,7 +1582,7 @@ test('Unified Calendar UI, calendarEscape defined, no Admin Overview/KPIs, and G
   new vm.Script(scriptMatch[1]);
 
   const js = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
-  assert.match(js, /navAnalytics\.style\.display = \(itRole \|\| adminRole\) \? 'flex' : 'none'/);
+  assert.match(js, /navAnalytics\.style\.display = \(itRole \|\| \(GOOGLE_ANALYTICS_UI_ENABLED && adminRole\)\) \? 'flex' : 'none'/);
   assert.match(js, /navItMonitor\.style\.display = itRole \? 'flex' : 'none'/);
   assert.match(js, /navDatabaseStorage\.style\.display = itRole \? 'flex' : 'none'/);
   assert.match(js, /navTechReports\.style\.display = itRole \? 'flex' : 'none'/);
@@ -1657,7 +1657,7 @@ test('Live Agent Activity 10-row pagination, GA4 Admin+IT frontend auth, and Cal
   assert.match(indexHtml, /margin-top:24px;[\s\S]*Live Agent Activity Audit Log/);
 
   const js = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
-  assert.match(js, /if \(page === 'analytics' && !isItRole\(\) && !isAdmin\(\)\)/);
+  assert.match(js, /if \(page === 'analytics' && !isItRole\(\) && \(!isAdmin\(\) \|\| !GOOGLE_ANALYTICS_UI_ENABLED\)\)/);
   assert.match(js, /renderServerPagination_\('it-activity-pagination'/);
 
   const gaJs = fs.readFileSync(path.join(__dirname, '../modules/analytics-storage/GoogleAnalytics.js.html'), 'utf8');
@@ -3280,4 +3280,28 @@ test('Messenger Lead Capture: progressive enrichment, Page->Agent assignment, er
     for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
   }
+});
+
+test('Landing Page Monitor Dashboard UI & Temporary GA Navigation Hide for Agent/Admin', () => {
+  const indexHtml = fs.readFileSync(path.join(__dirname, '../Index.html'), 'utf8');
+  const stylesHtml = fs.readFileSync(path.join(__dirname, '../Styles.html'), 'utf8');
+  const jsHtml = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
+
+  // Landing Page Monitor summary tiles & status panel
+  assert.match(stylesHtml, /\.lp-mon-summary-grid\s*\{[^}]*repeat\(3,\s*minmax\(0,\s*1fr\)\)/);
+  assert.match(stylesHtml, /\.lp-summary-tile\b/);
+  assert.match(stylesHtml, /\.lp-status-panel\b/);
+  assert.match(stylesHtml, /\.lp-sync-result\.is-success\b/);
+  assert.match(indexHtml, /id="lp-mon-summary-cards" class="lp-mon-summary-grid"/);
+  assert.match(indexHtml, /id="it-lp-sync-card"/);
+  assert.match(indexHtml, /id="it-lp-status-badge"/);
+  assert.match(indexHtml, /id="it-lp-status-meta"/);
+  assert.match(indexHtml, /id="it-lp-metrics"/);
+  assert.match(indexHtml, /id="it-lp-result"/);
+
+  // Temporary GA hide via reversible feature flag without deleting GA HTML/JS
+  assert.match(jsHtml, /var GOOGLE_ANALYTICS_UI_ENABLED = false;/);
+  assert.match(jsHtml, /\(itRole \|\| \(GOOGLE_ANALYTICS_UI_ENABLED && adminRole\)\)/);
+  assert.match(indexHtml, /id="nav-analytics"/);
+  assert.match(indexHtml, /data-page="analytics"/);
 });

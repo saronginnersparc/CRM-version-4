@@ -1,6 +1,7 @@
 <script>
-    /* ===================== ENVIRONMENT GUARD ===================== */
-    // Javascript.html — CRM client and verified mirror monitor
+  /* ===================== ENVIRONMENT GUARD ===================== */
+  // Javascript.html — CRM client and verified mirror monitor
+  var GOOGLE_ANALYTICS_UI_ENABLED = false;
   /* GA safety net: analytics must never break the CRM */
   (function () {
     ['gaTrackLogin', 'gaTrackLogout', 'gaTrackSection', 'trackAnalyticsEvent'].forEach(function (n) {
@@ -368,7 +369,7 @@
     }
 
     var navAnalytics = document.getElementById('nav-analytics');
-    if (navAnalytics) navAnalytics.style.display = (itRole || adminRole) ? 'flex' : 'none';
+    if (navAnalytics) navAnalytics.style.display = (itRole || (GOOGLE_ANALYTICS_UI_ENABLED && adminRole)) ? 'flex' : 'none';
 
     var navDatabaseStorage = document.getElementById('nav-database-storage');
     if (navDatabaseStorage) navDatabaseStorage.style.display = itRole ? 'flex' : 'none';
@@ -1095,8 +1096,8 @@
       showToast('Restricted to IT accounts.', true);
       return;
     }
-    if (page === 'analytics' && !isItRole() && !isAdmin()) {
-      showToast('Restricted to Admin and IT accounts.', true);
+    if (page === 'analytics' && !isItRole() && (!isAdmin() || !GOOGLE_ANALYTICS_UI_ENABLED)) {
+      showToast('Google Analytics is temporarily hidden.', true);
       return;
     }
     if (['agents', 'admin', 'reports'].indexOf(page) !== -1 && !isAdmin()) {
@@ -1914,6 +1915,8 @@
     setText('lp-card-errors', String(errCount));
 
     var lineEl = document.getElementById('it-lp-status-line');
+    var badgeEl = document.getElementById('it-lp-status-badge');
+    var metaEl = document.getElementById('it-lp-status-meta');
     var metEl = document.getElementById('it-lp-metrics');
     var resEl = document.getElementById('it-lp-result');
 
@@ -1931,30 +1934,44 @@
     var activeLabel = (runRes && perSrc.length === 1) ? (perSrc[0].label || perSrc[0].key) : (Number(summary.enabled || 0) + ' enabled buyer sources');
     var statusLabel = errCount > 0 ? 'Attention Required' : (lastRunIso ? 'Ready / Idle' : 'Not Run Yet');
     if (lineEl) {
-      lineEl.textContent = 'Status: ' + statusLabel + ' · Last run: ' + lastRunTxt + ' · Current scope: ' + activeLabel;
+      lineEl.textContent = 'Status: ' + statusLabel;
+    }
+    if (badgeEl) {
+      badgeEl.className = 'lp-badge ' + (errCount > 0 ? 'lp-badge-error' : (lastRunIso ? 'lp-badge-active' : 'lp-badge-disabled'));
+      badgeEl.textContent = statusLabel;
+    }
+    if (metaEl) {
+      metaEl.hidden = false;
+      metaEl.innerHTML = '<span><strong>Last run:</strong> ' + escapeHtml(lastRunTxt) + '</span><span><strong>Current scope:</strong> ' + escapeHtml(activeLabel) + '</span>';
     }
     if (metEl) {
-      metEl.textContent = 'Rows discovered: ' + discovered + ' | Staged: ' + staged + ' | Promoted: ' + promoted +
-        ' | Enriched: ' + enriched + ' | Skipped: ' + skipped + ' | Errors: ' + errCount;
+      metEl.innerHTML =
+        '<span class="lp-metric-chip">Rows discovered: <strong>' + discovered + '</strong></span>' +
+        '<span class="lp-metric-chip">Staged: <strong>' + staged + '</strong></span>' +
+        '<span class="lp-metric-chip">Promoted: <strong>' + promoted + '</strong></span>' +
+        '<span class="lp-metric-chip">Enriched: <strong>' + enriched + '</strong></span>' +
+        '<span class="lp-metric-chip">Skipped: <strong>' + skipped + '</strong></span>' +
+        '<span class="lp-metric-chip">Errors: <strong>' + errCount + '</strong></span>';
     }
     if (resEl && runRes) {
       resEl.hidden = false;
+      resEl.removeAttribute('style');
+      resEl.classList.remove('is-success', 'is-error');
       if (runRes.ok && errCount === 0) {
-        resEl.style.background = '#f0fdf4';
-        resEl.style.border = '1px solid #bbf7d0';
-        resEl.style.color = '#166534';
-        resEl.innerHTML = '<strong>Landing Page Sync completed</strong><br>' +
-          'Sources synced: ' + Number(runRes.sourcesSynced || 0) +
-          ' · Source rows read: ' + discovered +
-          ' · Landing_Page_Leads staged: ' + staged +
-          ' · GMerged_Leads inserted: ' + promoted +
-          ' · Leads enriched: ' + enriched +
-          ' · Skipped: ' + skipped +
-          ' · Errors: ' + errCount;
+        resEl.classList.add('is-success');
+        resEl.innerHTML =
+          '<div class="lp-sync-result-head"><span>&#10003; Landing Page Sync completed</span></div>' +
+          '<div class="lp-sync-result-chips">' +
+            '<span>Sources synced: ' + Number(runRes.sourcesSynced || 0) + '</span>' +
+            '<span>Source rows read: ' + discovered + '</span>' +
+            '<span>Landing_Page_Leads staged: ' + staged + '</span>' +
+            '<span>GMerged_Leads inserted: ' + promoted + '</span>' +
+            '<span>Leads enriched: ' + enriched + '</span>' +
+            '<span>Skipped: ' + skipped + '</span>' +
+            '<span>Errors: ' + errCount + '</span>' +
+          '</div>';
       } else {
-        resEl.style.background = '#fef2f2';
-        resEl.style.border = '1px solid #fecaca';
-        resEl.style.color = '#991b1b';
+        resEl.classList.add('is-error');
         var firstErr = perSrc.find(function (x) { return x.reason; });
         resEl.textContent = sanitizeItLpError_(runRes.error || (firstErr && firstErr.reason) || 'Sync finished with errors.');
       }
