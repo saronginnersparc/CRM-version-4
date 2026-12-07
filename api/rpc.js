@@ -8,7 +8,6 @@
 const crypto = require('crypto');
 const landingPages = require('../lib/landing-pages');
 const agentIdentity = require('../lib/agent-identity');
-const ownershipMigration = require('../lib/agent-ownership-migration');
 
 const SUPABASE_URL = String(process.env.SUPABASE_URL || '').replace(/\/$/, '');
 const SUPABASE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY || '');
@@ -9409,18 +9408,6 @@ async function addLandingPageSource(token, data = {}) {
   return saveLandingPageSource(token, Object.assign({}, data || {}, { mode: 'save_and_enable', key: '' }));
 }
 
-async function auditAgentOwnership(token) {
-  const user = verifyItRoleForFbPages_(token);
-  if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
-  return ownershipMigration.auditAgentOwnershipOnly({ sbSelectAll });
-}
-
-async function runAgentOwnershipMigration(token) {
-  const user = verifyItRoleForFbPages_(token);
-  if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
-  return { ok: false, error: 'Read-only audit mode: ownership migration is disabled.' };
-}
-
 const FB_PAGE_REQUEST_STATUSES = new Set(['Pending', 'In Review', 'Access Granted', 'Connected', 'Rejected']);
 
 async function submitFacebookPageAccessRequest(token, data = {}) {
@@ -9668,9 +9655,7 @@ const HANDLERS = {
   addLandingPageSource,
   inspectLandingPageSource,
   previewLandingPageSource,
-  saveLandingPageSource,
-  auditAgentOwnership,
-  runAgentOwnershipMigration
+  saveLandingPageSource
 };
 
 module.exports = async function handler(req, res) {
