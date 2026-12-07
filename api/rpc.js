@@ -414,7 +414,7 @@ async function loginWithPin(identifier, pin) {
 
     let canonicalAgent = null;
     if (resolvedRole === 'Agent') {
-      const resolved = await resolveCanonicalAgentIdentityForSession(email || name);
+      const resolved = await resolveCanonicalAgentIdentityForSession(String(match.username || '').trim() || email || name);
       if (!resolved.ok || !resolved.canonicalAgent) {
         return { ok: false, error: resolved.reason || 'Unable to resolve your Agent account. Please contact IT.' };
       }
@@ -424,7 +424,7 @@ async function loginWithPin(identifier, pin) {
     return {
       ok: true,
       email: email || name,
-      name: canonicalAgent ? canonicalAgent.name : name,
+      name: canonicalAgent ? (canonicalAgent.displayName || canonicalAgent.name) : name,
       phone,
       role: resolvedRole,
       canonicalAgent,
@@ -642,7 +642,7 @@ async function resolveCanonicalAgentIdentityForSession(sessionOrIdentifier) {
       return {
         ok: true,
         canonicalName: String(ca.name || '').trim().toLowerCase(),
-        canonicalDisplayName: String(ca.name || '').trim(),
+        canonicalDisplayName: String(ca.displayName || ca.name || '').trim(),
         canonicalEmail: String(ca.email || '').trim().toLowerCase(),
         canonicalAgent: ca,
         matchMethod: 'session'
@@ -666,7 +666,7 @@ async function resolveCanonicalAgentIdentityForSession(sessionOrIdentifier) {
     if (!res.ok) return { ok: false, reason: res.reason || 'Unable to resolve your Agent account. Please contact IT.' };
 
     // Auto-persist resolved canonical link once so future sessions don't re-guess
-    if (res.matchMethod !== 'persisted_link' && res.matchMethod !== 'explicit_roster_id') {
+    if (res.matchMethod !== 'persisted_link' && res.matchMethod !== 'explicit_roster_id' && res.matchMethod !== 'shared_account_mapping') {
       const accId = String(matchedAccount.id || '').trim();
       const accEmail = String(matchedAccount.email || '').trim().toLowerCase();
       const alreadySaved = persistedLinks.some(l =>
@@ -697,7 +697,7 @@ async function resolveCanonicalAgentIdentityForSession(sessionOrIdentifier) {
     return {
       ok: true,
       canonicalName: String(res.canonical.name || '').trim().toLowerCase(),
-      canonicalDisplayName: String(res.canonical.name || '').trim(),
+      canonicalDisplayName: String(res.sharedDisplayName || res.canonical.name || '').trim(),
       canonicalEmail: String(res.canonical.email || '').trim().toLowerCase(),
       canonicalAgent: res.canonicalAgent,
       matchMethod: res.matchMethod

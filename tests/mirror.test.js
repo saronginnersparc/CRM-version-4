@@ -3459,3 +3459,122 @@ test('Facebook Page Token Health, Error 190 Subcodes, /me/accounts Pagination, S
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
   }
 });
+
+test('Shared Agent Account U006 (annalyn&manny): resolves to Manny Violenta, displays Manny / Annalyn Violenta, and scopes Leads/Aftersales/Recruitment', async () => {
+  const rpcPath = require.resolve('../api/rpc.js');
+  const prevRpc = require.cache[rpcPath];
+  const oldEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    BACKUP_MIRROR_DISABLED: process.env.BACKUP_MIRROR_DISABLED
+  };
+  process.env.SUPABASE_URL = 'https://example.supabase.co';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb_secret_test_key';
+  process.env.BACKUP_MIRROR_DISABLED = '1';
+
+  const masterAgents = [
+    { _sheet_row: 2, name: 'Manny Violenta', email: 'violentamanny@gmail.com', contact: '09170000001', status: 'Active', role: 'Agent', team: 'Team A' },
+    { _sheet_row: 3, name: 'Annalyn Salting Violenta', email: 'anniemazing2@gmail.com', contact: '09170000002', status: 'Active', role: 'Agent', team: 'Team A' },
+    { _sheet_row: 4, name: 'Cynthia Martin', email: 'cynthia@test.com', contact: '09170000003', status: 'Active', role: 'Agent', team: 'Team A' }
+  ];
+  const agentAccounts = [
+    { id: 'U006', name: 'Annalyn Salting Violenta, Manny Alberto Violenta', username: 'annalyn&manny', email: 'anniemazing2@gmail.com', pin: '1234', role: 'Agent', status: 'active' },
+    { id: 'AG-2', name: 'Cynthia Martin', username: 'cynthia', email: 'cynthia@test.com', pin: '5678', role: 'Agent', status: 'active' }
+  ];
+  const leadsDb = [
+    { id: 'L-MANNY-1', name: 'Manny LP Lead', agent: 'Manny Violenta', originalAgent: 'Manny Violenta', source: 'SAVIA', stage: 'Inquiry Stage' },
+    { id: 'L-CYNTHIA-1', name: 'Cynthia Lead', agent: 'Cynthia Martin', originalAgent: 'Cynthia Martin', source: 'SAVIA', stage: 'Inquiry Stage' },
+    { id: 'L-UNASSIGNED-1', name: 'Global Unassigned', agent: '', originalAgent: '', source: 'SAVIA', stage: 'Inquiry Stage' }
+  ];
+  const aftersalesDb = [
+    { id: 'AS-MANNY-1', name: 'Manny Client', agent: 'Manny Violenta', status: 'Ongoing', clientReferenceCode: 'REF-M1' },
+    { id: 'AS-CYNTHIA-1', name: 'Cynthia Client', agent: 'Cynthia Martin', status: 'Ongoing', clientReferenceCode: 'REF-C1' }
+  ];
+  const recruitmentDb = [
+    { id: 'REC-MANNY-1', name: 'Manny Recruit', email: 'rec1@test.com', assignedAgent: 'Manny Violenta', status: 'New' },
+    { id: 'REC-CYNTHIA-1', name: 'Cynthia Recruit', email: 'rec2@test.com', assignedAgent: 'Cynthia Martin', status: 'New' }
+  ];
+
+  const prevFetch = global.fetch;
+  global.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('docs.google.com/spreadsheets') && u.includes('sheet=Buyers')) {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () => 'google.visualization.Query.setResponse(' + JSON.stringify({
+          status: 'ok',
+          table: {
+            cols: [{ label: 'ClientReferenceCode' }, { label: 'AccountStatus' }],
+            rows: [
+              { c: [{ v: 'REF-M1' }, { v: 'ACTIVE' }] },
+              { c: [{ v: 'REF-C1' }, { v: 'ACTIVE' }] }
+            ]
+          }
+        }) + ')'
+      };
+    }
+    const jsonRes = (data) => ({ ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(data), json: async () => data });
+    if (u.includes('/rest/v1/Agents?')) return jsonRes(masterAgents);
+    if (u.includes('/rest/v1/Agent_Accounts?')) return jsonRes(agentAccounts);
+    if (u.includes('/rest/v1/GMerged_Leads?')) {
+      const m = u.match(/agent=ilike\.([^&]+)/);
+      const ag = m ? decodeURIComponent(m[1]).toLowerCase() : '';
+      return jsonRes(ag ? leadsDb.filter(r => r.agent.toLowerCase() === ag) : leadsDb);
+    }
+    if (u.includes('/rest/v1/Aftersales_Tracker?')) {
+      const m = u.match(/agent=ilike\.([^&]+)/);
+      const ag = m ? decodeURIComponent(m[1]).toLowerCase() : '';
+      return jsonRes(ag ? aftersalesDb.filter(r => r.agent.toLowerCase() === ag) : aftersalesDb);
+    }
+    if (u.includes('/rest/v1/Recruitment_Leads?')) {
+      const m = u.match(/assignedAgent=ilike\.([^&]+)/);
+      const ag = m ? decodeURIComponent(m[1]).toLowerCase() : '';
+      return jsonRes(ag ? recruitmentDb.filter(r => r.assignedAgent.toLowerCase() === ag) : recruitmentDb);
+    }
+    return jsonRes([]);
+  };
+
+  try {
+    delete require.cache[rpcPath];
+    const handler = require('../api/rpc.js');
+    const callRpc = (method, args) => new Promise(resolve => {
+      handler({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+
+    // 1. Shared account login via annalyn&manny
+    const loginShared = await callRpc('loginWithPin', ['annalyn&manny', '1234']);
+    assert.equal(loginShared.ok, true);
+    assert.equal(loginShared.name, 'Manny / Annalyn Violenta');
+    assert.equal(loginShared.canonicalAgent.name, 'Manny Violenta');
+    assert.equal(loginShared.canonicalAgent.displayName, 'Manny / Annalyn Violenta');
+    assert.equal(loginShared.canonicalAgent.sharedAccount, true);
+
+    // 2. Leads scoped strictly to Manny Violenta (no other agent, no unassigned)
+    const leadsRes = await callRpc('getLeadsForSession', [loginShared.calendarToken]);
+    assert.equal(leadsRes.ok, true);
+    assert.deepEqual(leadsRes.data.map(l => l.id), ['L-MANNY-1']);
+
+    // 3. Aftersales scoped strictly to Manny Violenta
+    const asRes = await callRpc('getMyAftersalesCases', ['anniemazing2@gmail.com', 'Agent', {}]);
+    assert.equal(asRes.ok, true);
+    assert.deepEqual(asRes.data.map(a => a.id), ['AS-MANNY-1']);
+
+    // 4. Recruitment scoped strictly to Manny Violenta
+    const recRes = await callRpc('getRecruitmentRecordsForSession', [loginShared.calendarToken, { agent: 'Cynthia Martin' }]);
+    assert.equal(recRes.ok, true);
+    assert.deepEqual(recRes.data.map(r => r.id), ['REC-MANNY-1']);
+
+    // 5. Other Agents continue normal 1-to-1 canonical resolution
+    const loginCynthia = await callRpc('loginWithPin', ['cynthia@test.com', '5678']);
+    assert.equal(loginCynthia.ok, true);
+    assert.equal(loginCynthia.name, 'Cynthia Martin');
+    assert.equal(loginCynthia.canonicalAgent.name, 'Cynthia Martin');
+    assert.equal(loginCynthia.canonicalAgent.sharedAccount, undefined);
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});
