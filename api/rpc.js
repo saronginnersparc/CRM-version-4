@@ -4383,21 +4383,155 @@ async function getPostAssignmentAgents(token) {
   }
 }
 
+function getMetaAppCredentials_() {
+  return {
+    appId: String(process.env.META_APP_ID || process.env.FACEBOOK_APP_ID || '').trim(),
+    appSecret: String(process.env.META_APP_SECRET || process.env.FACEBOOK_APP_SECRET || '').trim(),
+    parentToken: String(process.env.META_SYSTEM_USER_TOKEN || process.env.META_PARENT_USER_TOKEN || '').trim()
+  };
+}
+
+function classifyMetaTokenError_(code, subcode, message, debugInfo, expectedAppId) {
+  const c = Number(code || (debugInfo && debugInfo.errorCode) || 0);
+  const sc = Number(subcode || (debugInfo && debugInfo.errorSubcode) || 0);
+  const msg = String(message || (debugInfo && debugInfo.errorMessage) || '');
+  const lower = msg.toLowerCase();
+
+  if (debugInfo && expectedAppId && debugInfo.appId && String(debugInfo.appId) !== String(expectedAppId)) {
+    return {
+      classification: 'WRONG APP',
+      tokenStatus: 'Invalid',
+      tokenHealth: 'Invalid',
+      reason: `Token belongs to Meta App ${debugInfo.appId} instead of ${expectedAppId}`
+    };
+  }
+  if (c === 10 || c === 200 || c === 230 || /missing.*permission|pages_messaging|pages_read_engagement/.test(lower)) {
+    return {
+      classification: 'PERMISSION MISSING',
+      tokenStatus: 'Invalid',
+      tokenHealth: 'Invalid',
+      reason: `Missing required Page/Messenger permissions (Graph code ${c || 200})`
+    };
+  }
+  if (c === 100 || c === 803 || /unsupported get request|does not exist|access removed|page access/.test(lower)) {
+    return {
+      classification: 'PAGE ACCESS REMOVED',
+      tokenStatus: 'Reconnect Required',
+      tokenHealth: 'Reconnect Required',
+      reason: `Page access removed or inaccessible (Graph code ${c || 100})`
+    };
+  }
+  if (c === 190) {
+    if (sc === 463 || /expired/.test(lower)) {
+      return {
+        classification: 'EXPIRED',
+        tokenStatus: 'Expired',
+        tokenHealth: 'Expired',
+        reason: `Expired — reconnect required (Graph 190${sc ? '/' + sc : ''})`
+      };
+    }
+    if (sc === 467 || /revoked|invalidated/.test(lower)) {
+      return {
+        classification: 'REVOKED',
+        tokenStatus: 'Invalid',
+        tokenHealth: 'Invalid',
+        reason: `Token revoked or invalid (Graph 190/${sc || 'revoked'})`
+      };
+    }
+    if (sc === 458 || sc === 459 || sc === 460 || sc === 464 || sc === 490) {
+      return {
+        classification: 'USER SESSION INVALID',
+        tokenStatus: 'Reconnect Required',
+        tokenHealth: 'Reconnect Required',
+        reason: `User session or app authorization invalidated — reconnect required (Graph 190/${sc})`
+      };
+    }
+    return {
+      classification: 'MANUAL RECONNECT REQUIRED',
+      tokenStatus: 'Reconnect Required',
+      tokenHealth: 'Reconnect Required',
+      reason: `Token invalid — reconnect required (Graph 190${sc ? '/' + sc : ''})`
+    };
+  }
+  if (debugInfo && debugInfo.isValid === false) {
+    return {
+      classification: 'REVOKED',
+      tokenStatus: 'Invalid',
+      tokenHealth: 'Invalid',
+      reason: debugInfo.errorMessage || 'Token debug reported invalid'
+    };
+  }
+  return {
+    classification: 'UNKNOWN',
+    tokenStatus: 'Invalid',
+    tokenHealth: 'Invalid',
+    reason: c ? `Graph error ${c}${sc ? '/' + sc : ''}: ${msg.slice(0, 80)}` : (msg.slice(0, 100) || 'Token verification failed')
+  };
+}
+
+async function debugMetaTokenServerSide_(accessToken, version, expectedAppId) {
+  const creds = getMetaAppCredentials_();
+  const appId = String(expectedAppId || creds.appId || '').trim();
+  const appSecret = String(creds.appSecret || '').trim();
+  if (!appId || !appSecret || !accessToken) return null;
+  const appToken = `${appId}|${appSecret}`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 5000);
+  try {
+    const res = await fetch(
+      `https://graph.facebook.com/${version}/debug_token?input_token=${encodeURIComponent(accessToken)}&access_token=${encodeURIComponent(appToken)}`,
+      { signal: ctrl.signal }
+    );
+    const body = await res.json().catch(() => ({}));
+    const d = body && body.data;
+    if (!d || typeof d !== 'object') return null;
+    const expSec = Number(d.expires_at || 0);
+    const dataExpSec = Number(d.data_access_expires_at || 0);
+    return {
+      isValid: Boolean(d.is_valid),
+      type: String(d.type || ''),
+      appId: String(d.app_id || ''),
+      userId: String(d.user_id || ''),
+      expiresAt: expSec > 0 ? new Date(expSec * 1000).toISOString() : (d.is_valid ? 'Never' : ''),
+      expiresAtMs: expSec > 0 ? expSec * 1000 : 0,
+      dataAccessExpiresAt: dataExpSec > 0 ? new Date(dataExpSec * 1000).toISOString() : '',
+      scopes: Array.isArray(d.scopes) ? d.scopes.slice() : [],
+      granularScopes: Array.isArray(d.granular_scopes) ? d.granular_scopes : [],
+      errorCode: Number((d.error && d.error.code) || 0),
+      errorSubcode: Number((d.error && d.error.subcode) || 0),
+      errorMessage: String((d.error && d.error.message) || '').replace(/(access_token|token|secret)=[^\s&]+/gi, '[redacted]')
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function verifyFacebookPageReadiness_(page, opts = {}) {
   const id = String((page && page.id) || '').trim();
   const version = String((page && page.version) || process.env.FACEBOOK_API_VERSION || 'v26.0').trim() || 'v26.0';
   const accessToken = String((page && page.accessToken) || '').trim();
   const isActive = String((page && page.status) || 'active').trim().toLowerCase() !== 'inactive';
   const autoSubscribe = opts.autoSubscribe !== false;
+  const creds = getMetaAppCredentials_();
+  const nowIso = new Date().toISOString();
 
   if (!accessToken) {
     return {
-      tokenStatus: 'Missing Token',
+      classification: 'MANUAL RECONNECT REQUIRED',
+      tokenStatus: 'Reconnect Required',
+      tokenHealth: 'Reconnect Required',
       permissionsOk: false,
       webhookStatus: 'Not Checked',
-      readiness: isActive ? 'Token Invalid' : 'Inactive',
+      readiness: isActive ? 'Reconnect Required' : 'Inactive',
       readyForAutoCapture: false,
-      failureReason: 'Missing Page access token'
+      errorCode: 0,
+      errorSubcode: 0,
+      expiresAt: '',
+      scopes: [],
+      lastVerifiedAt: nowIso,
+      failureReason: 'Missing Page access token — reconnect required'
     };
   }
 
@@ -4419,40 +4553,95 @@ async function verifyFacebookPageReadiness_(page, opts = {}) {
     }
   };
 
-  const pageCheck = await graphCall(`${encodeURIComponent(id)}?fields=id,name`);
+  const [pageCheck, debugInfo] = await Promise.all([
+    graphCall(`${encodeURIComponent(id)}?fields=id,name`),
+    debugMetaTokenServerSide_(accessToken, version, creds.appId)
+  ]);
+
+  if (debugInfo && creds.appId && debugInfo.appId && String(debugInfo.appId) !== String(creds.appId)) {
+    const classified = classifyMetaTokenError_(0, 0, '', debugInfo, creds.appId);
+    return {
+      classification: classified.classification,
+      tokenStatus: classified.tokenStatus,
+      tokenHealth: classified.tokenHealth,
+      permissionsOk: false,
+      webhookStatus: 'Not Checked',
+      readiness: classified.tokenStatus,
+      readyForAutoCapture: false,
+      errorCode: debugInfo.errorCode || 0,
+      errorSubcode: debugInfo.errorSubcode || 0,
+      expiresAt: debugInfo.expiresAt || '',
+      scopes: debugInfo.scopes || [],
+      lastVerifiedAt: nowIso,
+      failureReason: classified.reason
+    };
+  }
+
   if (!pageCheck.ok || String(pageCheck.body && pageCheck.body.id) !== id) {
     const errObj = (pageCheck.body && pageCheck.body.error) || {};
-    const code = errObj.code;
-    const isPerm = code === 10 || code === 200;
-    const safeReason = isPerm
-      ? `Missing permissions (Graph code ${code})`
-      : `Token invalid (Graph code ${code || pageCheck.status || 'network'})`;
+    const classified = classifyMetaTokenError_(
+      errObj.code,
+      errObj.error_subcode,
+      errObj.message,
+      debugInfo,
+      creds.appId
+    );
     return {
-      tokenStatus: isPerm ? 'Connected' : 'Token Invalid',
-      permissionsOk: !isPerm,
+      classification: classified.classification,
+      tokenStatus: classified.tokenStatus,
+      tokenHealth: classified.tokenHealth,
+      permissionsOk: classified.classification !== 'PERMISSION MISSING',
       webhookStatus: 'Not Checked',
-      readiness: isPerm ? 'Permissions Missing' : 'Token Invalid',
+      readiness: classified.tokenStatus,
       readyForAutoCapture: false,
-      failureReason: safeReason
+      errorCode: Number(errObj.code || (debugInfo && debugInfo.errorCode) || 0),
+      errorSubcode: Number(errObj.error_subcode || (debugInfo && debugInfo.errorSubcode) || 0),
+      expiresAt: (debugInfo && debugInfo.expiresAt) || '',
+      scopes: (debugInfo && debugInfo.scopes) || [],
+      lastVerifiedAt: nowIso,
+      failureReason: classified.reason
+    };
+  }
+
+  if (debugInfo && debugInfo.isValid === false) {
+    const classified = classifyMetaTokenError_(debugInfo.errorCode, debugInfo.errorSubcode, debugInfo.errorMessage, debugInfo, creds.appId);
+    return {
+      classification: classified.classification,
+      tokenStatus: classified.tokenStatus,
+      tokenHealth: classified.tokenHealth,
+      permissionsOk: false,
+      webhookStatus: 'Not Checked',
+      readiness: classified.tokenStatus,
+      readyForAutoCapture: false,
+      errorCode: debugInfo.errorCode || 0,
+      errorSubcode: debugInfo.errorSubcode || 0,
+      expiresAt: debugInfo.expiresAt || '',
+      scopes: debugInfo.scopes || [],
+      lastVerifiedAt: nowIso,
+      failureReason: classified.reason
     };
   }
 
   let subCheck = await graphCall(`${encodeURIComponent(id)}/subscribed_apps`);
   let permissionsOk = true;
-  let webhookStatus = 'Webhook Not Subscribed';
+  let webhookStatus = 'Not Subscribed';
   let failureReason = '';
+  let errorCode = 0;
+  let errorSubcode = 0;
 
   const hasMessagesSub = (body) => Array.isArray(body && body.data) && body.data.some(app =>
     !Array.isArray(app.subscribed_fields) || app.subscribed_fields.length === 0 || app.subscribed_fields.includes('messages')
   );
 
   if (!subCheck.ok) {
-    const code = subCheck.body && subCheck.body.error && subCheck.body.error.code;
-    if (code === 10 || code === 200) {
+    const subErr = (subCheck.body && subCheck.body.error) || {};
+    errorCode = Number(subErr.code || 0);
+    errorSubcode = Number(subErr.error_subcode || 0);
+    if (errorCode === 10 || errorCode === 200 || errorCode === 230) {
       permissionsOk = false;
-      failureReason = `Missing pages_manage_metadata / pages_messaging (Graph code ${code})`;
+      failureReason = `Missing pages_manage_metadata / pages_messaging (Graph code ${errorCode})`;
     } else {
-      failureReason = `Webhook check failed (Graph code ${code || subCheck.status})`;
+      failureReason = `Webhook check failed (Graph code ${errorCode || subCheck.status})`;
     }
   } else if (hasMessagesSub(subCheck.body)) {
     webhookStatus = 'Subscribed';
@@ -4462,7 +4651,7 @@ async function verifyFacebookPageReadiness_(page, opts = {}) {
       webhookStatus = 'Subscribed';
     } else {
       const pErr = (postSub.body && postSub.body.error) || {};
-      const pCode = pErr.code;
+      const pCode = Number(pErr.code || 0);
       if (pCode === 10 || pCode === 200) permissionsOk = false;
       failureReason = pCode
         ? `Subscribe failed (Graph code ${pCode}): ${String(pErr.message || '').slice(0, 80)}`
@@ -4472,18 +4661,42 @@ async function verifyFacebookPageReadiness_(page, opts = {}) {
     failureReason = 'App not subscribed to Page';
   }
 
+  // Also verify Messenger conversation API access when token + webhook are OK
+  if (permissionsOk && opts.checkConversations !== false && isActive) {
+    const convCheck = await graphCall(`${encodeURIComponent(id)}/conversations?platform=messenger&limit=1&fields=id`);
+    if (!convCheck.ok) {
+      const cErr = (convCheck.body && convCheck.body.error) || {};
+      errorCode = Number(cErr.code || errorCode || 0);
+      errorSubcode = Number(cErr.error_subcode || errorSubcode || 0);
+      if (errorCode === 10 || errorCode === 200 || errorCode === 230 || errorCode === 190) {
+        permissionsOk = false;
+        failureReason = `Messenger conversation access denied (Graph code ${errorCode}${errorSubcode ? '/' + errorSubcode : ''})`;
+      }
+    }
+  }
+
+  const expiringSoon = Boolean(debugInfo && debugInfo.expiresAtMs > 0 && (debugInfo.expiresAtMs - Date.now()) < (7 * 86400 * 1000));
+  const tokenHealth = expiringSoon ? 'Expiring Soon' : 'Valid';
+  const classification = permissionsOk ? 'VALID' : 'PERMISSION MISSING';
   const readyForAutoCapture = isActive && permissionsOk && webhookStatus === 'Subscribed';
   const readiness = !isActive ? 'Inactive'
     : !permissionsOk ? 'Permissions Missing'
-    : webhookStatus !== 'Subscribed' ? 'Webhook Not Subscribed'
+    : webhookStatus !== 'Subscribed' ? 'Not Subscribed'
     : 'Ready for Auto-Capture';
 
   return {
-    tokenStatus: 'Connected',
+    classification,
+    tokenStatus: 'Valid',
+    tokenHealth,
     permissionsOk,
     webhookStatus,
     readiness,
     readyForAutoCapture,
+    errorCode,
+    errorSubcode,
+    expiresAt: (debugInfo && debugInfo.expiresAt) || '',
+    scopes: (debugInfo && debugInfo.scopes) || [],
+    lastVerifiedAt: nowIso,
     failureReason: readyForAutoCapture ? '' : failureReason,
     resolvedName: String((pageCheck.body && pageCheck.body.name) || '')
   };
@@ -4790,17 +5003,66 @@ async function getFacebookPagesDirectory(token, verifyLive) {
     ]);
     const perPageStats = (backfillLoaded && backfillLoaded.state && backfillLoaded.state.perPageStats) || {};
     const out = [];
+    const summary = {
+      total: pages.length,
+      valid: 0,
+      expiringSoon: 0,
+      expired: 0,
+      revoked: 0,
+      permissionMissing: 0,
+      wrongApp: 0,
+      reconnectRequired: 0,
+      unknown: 0,
+      readyForAutoCapture: 0
+    };
     for (let i = 0; i < pages.length; i++) {
       const p = pages[i];
       let readiness = {
-        tokenStatus: p.accessToken ? 'Connected' : 'Missing Token',
-        webhookStatus: 'Unchecked',
-        readiness: p.accessToken ? (p.status === 'inactive' ? 'Inactive' : 'Connected') : 'Token Invalid',
-        readyForAutoCapture: false
+        classification: p.accessToken ? 'VALID' : 'MANUAL RECONNECT REQUIRED',
+        tokenStatus: p.accessToken ? 'Valid' : 'Reconnect Required',
+        tokenHealth: p.accessToken ? 'Valid' : 'Reconnect Required',
+        permissionsOk: !!p.accessToken,
+        webhookStatus: 'Not Checked',
+        readiness: p.accessToken ? (p.status === 'inactive' ? 'Inactive' : 'Valid') : 'Reconnect Required',
+        readyForAutoCapture: false,
+        errorCode: 0,
+        errorSubcode: 0,
+        expiresAt: '',
+        scopes: [],
+        lastVerifiedAt: p.verifiedAt || '',
+        failureReason: p.accessToken ? '' : 'Missing Page access token — reconnect required'
       };
       if (verifyLive) {
-        readiness = await verifyFacebookPageReadiness_(p);
+        try {
+          readiness = await verifyFacebookPageReadiness_(p);
+        } catch (pageErr) {
+          readiness = {
+            classification: 'UNKNOWN',
+            tokenStatus: 'Invalid',
+            tokenHealth: 'Invalid',
+            permissionsOk: false,
+            webhookStatus: 'Not Checked',
+            readiness: 'Invalid',
+            readyForAutoCapture: false,
+            errorCode: 0,
+            errorSubcode: 0,
+            expiresAt: '',
+            scopes: [],
+            lastVerifiedAt: new Date().toISOString(),
+            failureReason: String((pageErr && pageErr.message) || pageErr || 'Verification failed').slice(0, 140)
+          };
+        }
       }
+      if (readiness.classification === 'VALID') summary.valid++;
+      else if (readiness.classification === 'EXPIRED') summary.expired++;
+      else if (readiness.classification === 'REVOKED') summary.revoked++;
+      else if (readiness.classification === 'PERMISSION MISSING') summary.permissionMissing++;
+      else if (readiness.classification === 'WRONG APP') summary.wrongApp++;
+      else if (readiness.classification === 'PAGE ACCESS REMOVED' || readiness.classification === 'USER SESSION INVALID' || readiness.classification === 'MANUAL RECONNECT REQUIRED') summary.reconnectRequired++;
+      else summary.unknown++;
+      if (readiness.tokenHealth === 'Expiring Soon') summary.expiringSoon++;
+      if (readiness.readyForAutoCapture) summary.readyForAutoCapture++;
+
       const pStats = perPageStats[p.id] || {};
       out.push({
         id: p.id,
@@ -4808,10 +5070,18 @@ async function getFacebookPagesDirectory(token, verifyLive) {
         version: p.version || 'v26.0',
         status: p.status || 'active',
         hasToken: !!p.accessToken,
+        classification: readiness.classification,
         tokenStatus: readiness.tokenStatus,
+        tokenHealth: readiness.tokenHealth || readiness.tokenStatus,
+        permissionsOk: !!readiness.permissionsOk,
         webhookStatus: readiness.webhookStatus,
         readiness: readiness.readiness,
         readyForAutoCapture: !!readiness.readyForAutoCapture,
+        errorCode: Number(readiness.errorCode || 0),
+        errorSubcode: Number(readiness.errorSubcode || 0),
+        expiresAt: readiness.expiresAt || '',
+        scopes: Array.isArray(readiness.scopes) ? readiness.scopes : [],
+        lastVerifiedAt: readiness.lastVerifiedAt || p.verifiedAt || '',
         failureReason: readiness.failureReason || '',
         assignedAgentsCount: Array.isArray(p.agentEmails) ? p.agentEmails.length : 0,
         assignedAgents: Array.isArray(p.agentEmails) ? p.agentEmails.slice() : [],
@@ -4823,9 +5093,167 @@ async function getFacebookPagesDirectory(token, verifyLive) {
         connectedAt: p.connectedAt || ''
       });
     }
-    return { ok: true, pages: out };
+    return { ok: true, summary, pages: out };
   } catch (e) {
     return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+async function refreshAllFacebookPageTokens(token, opts = {}) {
+  try {
+    const user = verifyItRoleForFbPages_(token);
+    if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
+
+    const creds = getMetaAppCredentials_();
+    const parentToken = String((opts && opts.parentToken) || creds.parentToken || '').trim();
+    const version = String((opts && opts.version) || process.env.FACEBOOK_API_VERSION || 'v26.0').trim() || 'v26.0';
+    if (!parentToken) {
+      return {
+        ok: false,
+        missingConfiguration: true,
+        missingItems: ['META_SYSTEM_USER_TOKEN (or META_PARENT_USER_TOKEN)', 'Optional: META_APP_ID & META_APP_SECRET for debug_token'],
+        error: 'No parent Meta System User or long-lived User token is configured (META_SYSTEM_USER_TOKEN). Provide an authorized User token or configure it in Vercel.'
+      };
+    }
+
+    // Paginate ALL /me/accounts pages until no next cursor remains
+    const discoveredPages = [];
+    let nextUrl = `https://graph.facebook.com/${version}/me/accounts?fields=id,name,access_token,tasks&limit=25`;
+    let pageHops = 0;
+    while (nextUrl && pageHops < 40) {
+      pageHops++;
+      const res = await fetch(nextUrl, {
+        headers: { Authorization: `Bearer ${parentToken}` }
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || body.error) {
+        const err = (body && body.error) || {};
+        return {
+          ok: false,
+          error: `Meta /me/accounts failed (Graph ${err.code || res.status || 'error'}${err.error_subcode ? '/' + err.error_subcode : ''}): ${String(err.message || 'Check parent token').slice(0, 120)}`
+        };
+      }
+      const chunk = Array.isArray(body.data) ? body.data : [];
+      chunk.forEach(item => {
+        if (item && item.id) discoveredPages.push(item);
+      });
+      const nextLink = body.paging && body.paging.next ? String(body.paging.next) : '';
+      const afterCur = body.paging && body.paging.cursors && body.paging.cursors.after ? String(body.paging.cursors.after) : '';
+      if (nextLink) {
+        nextUrl = nextLink;
+      } else if (afterCur && chunk.length > 0) {
+        nextUrl = `https://graph.facebook.com/${version}/me/accounts?fields=id,name,access_token,tasks&limit=25&after=${encodeURIComponent(afterCur)}`;
+      } else {
+        nextUrl = '';
+      }
+    }
+
+    const existing = await loadAllFacebookPages();
+    const existingById = new Map(existing.map(p => [String(p.id), p]));
+    const matchedIds = new Set();
+    const nowIso = new Date().toISOString();
+
+    let pagesMatched = 0;
+    let tokensRefreshed = 0;
+    let alreadyValid = 0;
+    let inaccessiblePages = 0;
+    let manualReconnectRequired = 0;
+    const newPagesAvailable = [];
+    const results = [];
+
+    for (const item of discoveredPages) {
+      const pid = String(item.id || '').trim();
+      const pname = String(item.name || '').trim();
+      const candidateToken = String(item.access_token || '').trim();
+      if (!/^\d{1,30}$/.test(pid)) continue;
+
+      const existingPage = existingById.get(pid);
+      if (!existingPage) {
+        newPagesAvailable.push({ id: pid, name: pname || pid, status: 'New Page Available' });
+        continue;
+      }
+      matchedIds.add(pid);
+      pagesMatched++;
+
+      if (!candidateToken) {
+        inaccessiblePages++;
+        manualReconnectRequired++;
+        results.push({ id: pid, name: existingPage.name, status: 'Reconnect Required', reason: 'Meta did not return a Page access token' });
+        continue;
+      }
+
+      // Validate candidate BEFORE storing
+      const candidateReadiness = await verifyFacebookPageReadiness_({
+        id: pid,
+        name: pname || existingPage.name,
+        version: existingPage.version || version,
+        accessToken: candidateToken,
+        status: existingPage.status || 'active'
+      }, { autoSubscribe: true });
+
+      if (candidateReadiness.tokenStatus !== 'Valid') {
+        inaccessiblePages++;
+        manualReconnectRequired++;
+        results.push({ id: pid, name: existingPage.name, status: candidateReadiness.tokenStatus, reason: candidateReadiness.failureReason });
+        continue;
+      }
+
+      if (existingPage.accessToken === candidateToken) {
+        alreadyValid++;
+        results.push({ id: pid, name: existingPage.name, status: 'Already Valid', webhookStatus: candidateReadiness.webhookStatus });
+        continue;
+      }
+
+      const cfgObj = {
+        __type: 'facebook-page-config',
+        archivedAt: '__config__',
+        id: pid,
+        name: pname || existingPage.name,
+        accessToken: candidateToken,
+        version: existingPage.version || version,
+        status: existingPage.status || 'active',
+        agentEmails: Array.isArray(existingPage.agentEmails) ? existingPage.agentEmails : [],
+        verifiedAt: nowIso,
+        connectedAt: existingPage.connectedAt || existingPage.verifiedAt || nowIso
+      };
+      if (existingPage._sheet_row) {
+        await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(existingPage._sheet_row))}`, {
+          method: 'PATCH',
+          body: { submission: JSON.stringify(cfgObj), db_updated_at: nowIso }
+        });
+      } else {
+        await sbFetch('Facebook_Post_Log', {
+          method: 'POST',
+          body: [{ _sheet_row: Date.now() + tokensRefreshed, submission: JSON.stringify(cfgObj) }]
+        });
+      }
+      tokensRefreshed++;
+      results.push({ id: pid, name: cfgObj.name, status: 'Refreshed', webhookStatus: candidateReadiness.webhookStatus, readiness: candidateReadiness.readiness });
+    }
+
+    for (const p of existing) {
+      if (!matchedIds.has(String(p.id))) {
+        inaccessiblePages++;
+        manualReconnectRequired++;
+        results.push({ id: p.id, name: p.name, status: 'Manual Reconnect Required', reason: 'Page not returned by parent credential /me/accounts' });
+      }
+    }
+
+    invalidateMemo('fbPages:');
+    return {
+      ok: true,
+      pagesDiscovered: discoveredPages.length,
+      pagesMatched,
+      tokensRefreshed,
+      alreadyValid,
+      newPagesDiscovered: newPagesAvailable.length,
+      inaccessiblePages,
+      manualReconnectRequired,
+      newPagesAvailable,
+      results
+    };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e).replace(/(access_token|token|secret)=[^\s&]+/gi, '[redacted]') };
   }
 }
 
@@ -6637,7 +7065,7 @@ async function runMessengerBackfillStep(token, opts = {}) {
       const slice = activePages.slice(i, i + 6);
       const checks = await Promise.all(slice.map(p => verifyFacebookPageReadiness_(p, { autoSubscribe: false }).then(rd => ({ p, rd }))));
       for (const { p, rd } of checks) {
-        if (rd.tokenStatus !== 'Connected') {
+        if (rd.tokenStatus !== 'Valid' && rd.tokenStatus !== 'Expiring Soon' && rd.tokenStatus !== 'Connected') {
           skippedPages++;
           results.push({ id: p.id, name: p.name, status: 'Skipped (' + rd.tokenStatus + ')', checked: 0, messagesScanned: 0, captured: 0, leadsCreated: 0, leadsUpdated: 0, reason: rd.failureReason || rd.tokenStatus });
         } else {
@@ -9995,7 +10423,8 @@ const HANDLERS = {
   saveLandingPageSource,
   getRecruitmentRecordsForSession,
   syncRecruitmentSourcesForSession,
-  cancelBackupMirror
+  cancelBackupMirror,
+  refreshAllFacebookPageTokens
 };
 
 module.exports = async function handler(req, res) {

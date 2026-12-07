@@ -3305,3 +3305,157 @@ test('Landing Page Monitor Dashboard UI & Temporary GA Navigation Hide for Agent
   assert.match(indexHtml, /id="nav-analytics"/);
   assert.match(indexHtml, /data-page="analytics"/);
 });
+
+test('Facebook Page Token Health, Error 190 Subcodes, /me/accounts Pagination, Safe Replacement, and UI', async () => {
+  const indexHtml = fs.readFileSync(path.join(__dirname, '../Index.html'), 'utf8');
+  const jsHtml = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
+  assert.match(indexHtml, /id="gfb-refresh-tokens-btn"/);
+  assert.match(indexHtml, /id="modal-gfb-reconnect"/);
+  assert.match(jsHtml, /function submitGfbRefreshAllTokens_\(\)/);
+  assert.match(jsHtml, /Reconnect Page/);
+
+  const rpcPath = require.resolve('../api/rpc.js');
+  const prevRpc = require.cache[rpcPath];
+  const oldEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    BACKUP_MIRROR_DISABLED: process.env.BACKUP_MIRROR_DISABLED,
+    META_APP_ID: process.env.META_APP_ID,
+    META_APP_SECRET: process.env.META_APP_SECRET,
+    META_SYSTEM_USER_TOKEN: process.env.META_SYSTEM_USER_TOKEN,
+    FACEBOOK_PAGES_JSON: process.env.FACEBOOK_PAGES_JSON
+  };
+  process.env.SUPABASE_URL = 'https://example.supabase.co';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb_secret_test_key';
+  process.env.BACKUP_MIRROR_DISABLED = '1';
+  process.env.META_APP_ID = 'app_crm_123';
+  process.env.META_APP_SECRET = 'app_secret_xyz';
+  process.env.META_SYSTEM_USER_TOKEN = 'sys_user_tok_999';
+  delete process.env.FACEBOOK_PAGES_JSON;
+
+  const itAccounts = [{ id: 'AD-IT', name: 'IT User', email: 'it@test.com', pin: '3333', role: 'IT', status: 'active' }];
+  const fbLog = [
+    { _sheet_row: 1, submission: JSON.stringify({ __type: 'facebook-page-config', id: '1001', name: 'Valid Page', accessToken: 'RAW_TOK_VALID', version: 'v26.0', status: 'active' }) },
+    { _sheet_row: 2, submission: JSON.stringify({ __type: 'facebook-page-config', id: '1002', name: 'Expired Page', accessToken: 'RAW_TOK_EXP', version: 'v26.0', status: 'active' }) },
+    { _sheet_row: 3, submission: JSON.stringify({ __type: 'facebook-page-config', id: '1003', name: 'Revoked Page', accessToken: 'RAW_TOK_REV', version: 'v26.0', status: 'active' }) },
+    { _sheet_row: 4, submission: JSON.stringify({ __type: 'facebook-page-config', id: '1004', name: 'Wrong App Page', accessToken: 'RAW_TOK_WRONGAPP', version: 'v26.0', status: 'active' }) },
+    { _sheet_row: 5, submission: JSON.stringify({ __type: 'facebook-page-config', id: '1005', name: 'Perm Missing Page', accessToken: 'RAW_TOK_PERM', version: 'v26.0', status: 'active' }) },
+    { _sheet_row: 6, submission: JSON.stringify({ __type: 'facebook-page-config', id: '1006', name: 'Inaccessible Page', accessToken: 'RAW_TOK_INACC', version: 'v26.0', status: 'active' }) }
+  ];
+
+  // Build 37 /me/accounts entries across 2 paginated pages (25 + 12)
+  const metaPage1 = [
+    { id: '1001', name: 'Valid Page', access_token: 'RAW_TOK_VALID' },
+    { id: '1002', name: 'Expired Page', access_token: 'RAW_TOK_NEW_1002' },
+    { id: '1003', name: 'Revoked Page', access_token: 'RAW_TOK_BAD_CANDIDATE' } // invalid candidate must NOT overwrite
+  ];
+  for (let k = 1; k <= 22; k++) {
+    metaPage1.push({ id: String(2000 + k), name: `New Page ${k}`, access_token: `RAW_NEW_${k}` });
+  }
+  const metaPage2 = [];
+  for (let k = 23; k <= 34; k++) {
+    metaPage2.push({ id: String(2000 + k), name: `New Page ${k}`, access_token: `RAW_NEW_${k}` });
+  }
+
+  const prevFetch = global.fetch;
+  global.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    const auth = String((opts.headers && (opts.headers.Authorization || opts.headers.authorization)) || '').replace(/^Bearer\s+/i, '');
+    const method = String(opts.method || 'GET').toUpperCase();
+    const jsonRes = (data, status = 200) => ({ ok: status < 400, status, headers: { get: () => null }, text: async () => JSON.stringify(data), json: async () => data });
+
+    if (u.startsWith('https://graph.facebook.com/')) {
+      if (u.includes('/debug_token')) {
+        if (u.includes('RAW_TOK_WRONGAPP')) return jsonRes({ data: { is_valid: true, app_id: 'other_app_999', expires_at: 0, scopes: ['pages_messaging'] } });
+        if (u.includes('RAW_TOK_EXP')) return jsonRes({ data: { is_valid: false, app_id: 'app_crm_123', error: { code: 190, subcode: 463, message: 'Session has expired' } } });
+        if (u.includes('RAW_TOK_REV')) return jsonRes({ data: { is_valid: false, app_id: 'app_crm_123', error: { code: 190, subcode: 467, message: 'Token invalidated' } } });
+        if (u.includes('RAW_TOK_BAD_CANDIDATE')) return jsonRes({ data: { is_valid: false, app_id: 'app_crm_123', error: { code: 190, subcode: 467, message: 'Bad candidate' } } });
+        return jsonRes({ data: { is_valid: true, app_id: 'app_crm_123', expires_at: 0, scopes: ['pages_messaging', 'pages_read_engagement'] } });
+      }
+      if (u.includes('/me/accounts')) {
+        if (u.includes('after=cursor_p2')) return jsonRes({ data: metaPage2 });
+        return jsonRes({ data: metaPage1, paging: { cursors: { after: 'cursor_p2' }, next: 'https://graph.facebook.com/v26.0/me/accounts?after=cursor_p2' } });
+      }
+      if (auth === 'RAW_TOK_EXP') return jsonRes({ error: { code: 190, error_subcode: 463, message: 'Error validating access token: Session has expired' } }, 400);
+      if (auth === 'RAW_TOK_REV' || auth === 'RAW_TOK_BAD_CANDIDATE') return jsonRes({ error: { code: 190, error_subcode: 467, message: 'Token has been invalidated' } }, 400);
+      if (auth === 'RAW_TOK_PERM') {
+        if (u.includes('/subscribed_apps') || u.includes('/conversations')) return jsonRes({ error: { code: 200, message: 'Missing pages_messaging permission' } }, 400);
+        return jsonRes({ id: '1005', name: 'Perm Missing Page' });
+      }
+      if (auth === 'RAW_TOK_INACC') return jsonRes({ error: { code: 100, message: 'Unsupported get request. Page does not exist' } }, 400);
+      if (u.includes('/subscribed_apps')) return jsonRes({ data: [{ id: 'app_crm_123', subscribed_fields: ['messages'] }] });
+      if (u.includes('/conversations')) return jsonRes({ data: [{ id: 't_1' }] });
+      const idMatch = u.match(/\/v\d+\.\d+\/(\d+)\?fields=/);
+      if (idMatch) return jsonRes({ id: idMatch[1], name: `Page ${idMatch[1]}` });
+      return jsonRes({ data: [] });
+    }
+
+    if (u.includes('/rest/v1/Admin_Accounts')) return jsonRes(itAccounts);
+    if (u.includes('/rest/v1/Facebook_Post_Log')) {
+      if (method === 'PATCH') {
+        const body = JSON.parse(opts.body);
+        const m = u.match(/_sheet_row=eq\.(\d+)/);
+        const rowId = m ? Number(m[1]) : null;
+        const target = fbLog.find(r => r._sheet_row === rowId);
+        if (target) Object.assign(target, body);
+        return jsonRes([]);
+      }
+      if (method === 'POST') {
+        const rows = JSON.parse(opts.body);
+        (Array.isArray(rows) ? rows : [rows]).forEach(r => fbLog.push(r));
+        return jsonRes([]);
+      }
+      return jsonRes(fbLog.slice());
+    }
+    return jsonRes([]);
+  };
+
+  try {
+    delete require.cache[rpcPath];
+    const handler = require('../api/rpc.js');
+    const callRpc = (method, args) => new Promise(resolve => {
+      handler({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+
+    const itTok = (await callRpc('loginWithPin', ['it@test.com', '3333'])).calendarToken;
+
+    // 1-6, 10, 11. Verify All Pages classifies every Page without stopping and never exposes raw tokens
+    const dir = await callRpc('getFacebookPagesDirectory', [itTok, true]);
+    assert.equal(dir.ok, true);
+    assert.equal(dir.pages.length, 6);
+    const byId = new Map(dir.pages.map(p => [p.id, p]));
+    assert.equal(byId.get('1001').classification, 'VALID');
+    assert.equal(byId.get('1001').readyForAutoCapture, true);
+    assert.equal(byId.get('1002').classification, 'EXPIRED');
+    assert.equal(byId.get('1002').errorCode, 190);
+    assert.equal(byId.get('1002').errorSubcode, 463);
+    assert.equal(byId.get('1002').webhookStatus, 'Not Checked');
+    assert.equal(byId.get('1003').classification, 'REVOKED');
+    assert.equal(byId.get('1004').classification, 'WRONG APP');
+    assert.equal(byId.get('1005').classification, 'PERMISSION MISSING');
+    assert.equal(byId.get('1006').classification, 'PAGE ACCESS REMOVED');
+
+    const serializedDir = JSON.stringify(dir);
+    assert.doesNotMatch(serializedDir, /RAW_TOK_|app_secret_xyz|sys_user_tok_999/);
+
+    // 7, 8, 9. Refresh All Page Tokens paginates all 37 pages, validates before storing, updates only matched IDs, no duplicates
+    const ref = await callRpc('refreshAllFacebookPageTokens', [itTok, {}]);
+    assert.equal(ref.ok, true);
+    assert.equal(ref.pagesDiscovered, 37, 'Must paginate all 37 Pages across multiple /me/accounts pages');
+    assert.equal(ref.pagesMatched, 3);
+    assert.equal(ref.tokensRefreshed, 1, 'Only 1002 should be replaced with validated RAW_TOK_NEW_1002');
+    assert.equal(ref.alreadyValid, 1, '1001 already valid');
+    assert.equal(ref.newPagesDiscovered, 34, 'Unconfigured Meta pages marked New Page Available, not silently added');
+    assert.equal(fbLog.length, 6, 'No duplicate Page rows created');
+
+    const p1002 = JSON.parse(fbLog.find(r => r._sheet_row === 2).submission);
+    const p1003 = JSON.parse(fbLog.find(r => r._sheet_row === 3).submission);
+    assert.equal(p1002.accessToken, 'RAW_TOK_NEW_1002');
+    assert.equal(p1003.accessToken, 'RAW_TOK_REV', 'Invalid candidate token must NOT overwrite stored token');
+    assert.doesNotMatch(JSON.stringify(ref), /RAW_TOK_|RAW_NEW_|app_secret_xyz|sys_user_tok_999/);
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});

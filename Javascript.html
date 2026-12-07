@@ -4186,17 +4186,25 @@
     }) : GLOBAL_FB_PAGES_;
     var listEl = document.getElementById('gfb-stats-bar');
     if (listEl) {
-      var readyCnt = 0, notSubCnt = 0, invalidTokCnt = 0;
+      var readyCnt = 0, validCnt = 0, expiredCnt = 0, permCnt = 0, reconnectCnt = 0, notSubCnt = 0;
       GLOBAL_FB_PAGES_.forEach(function (p) {
+        var cls = String(p.classification || '').toUpperCase();
+        var ts = String(p.tokenStatus || '');
         if (p.readyForAutoCapture || p.readiness === 'Ready for Auto-Capture') readyCnt++;
-        else if (p.tokenStatus === 'Token Invalid' || p.tokenStatus === 'Missing Token') invalidTokCnt++;
-        else if (p.webhookStatus === 'Webhook Not Subscribed') notSubCnt++;
+        if (ts === 'Valid' || ts === 'Connected') validCnt++;
+        if (cls === 'EXPIRED' || ts === 'Expired') expiredCnt++;
+        else if (cls === 'PERMISSION MISSING' || p.readiness === 'Permissions Missing') permCnt++;
+        else if (ts === 'Reconnect Required' || ts === 'Invalid' || ts === 'Token Invalid' || ts === 'Missing Token') reconnectCnt++;
+        if (p.webhookStatus === 'Not Subscribed' || p.webhookStatus === 'Webhook Not Subscribed') notSubCnt++;
       });
       listEl.innerHTML =
-        '<span>' + GLOBAL_FB_PAGES_.length + ' Facebook Pages</span>' +
+        '<span>' + GLOBAL_FB_PAGES_.length + ' Pages</span>' +
         '<span style="color:#166534;">Ready for Auto-Capture: ' + readyCnt + '</span>' +
-        '<span style="color:#854d0e;">Webhook Not Subscribed: ' + notSubCnt + '</span>' +
-        '<span style="color:#991b1b;">Token Invalid: ' + invalidTokCnt + '</span>';
+        '<span style="color:#166534;">Valid: ' + validCnt + '</span>' +
+        '<span style="color:#991b1b;">Expired: ' + expiredCnt + '</span>' +
+        '<span style="color:#b45309;">Permission Missing: ' + permCnt + '</span>' +
+        '<span style="color:#991b1b;">Reconnect Required: ' + reconnectCnt + '</span>' +
+        '<span style="color:#854d0e;">Not Subscribed: ' + notSubCnt + '</span>';
     }
     if (sum) sum.textContent = list.length + ' of ' + GLOBAL_FB_PAGES_.length + ' Page(s)';
     if (!list.length) {
@@ -4204,14 +4212,25 @@
       return;
     }
     body.innerHTML = list.map(function (p, idx) {
-      var tokTone = p.tokenStatus === 'Connected' ? 'green' : 'red';
-      var whTone = p.webhookStatus === 'Subscribed' ? 'green' : (p.webhookStatus === 'Unchecked' ? 'gray' : 'yellow');
+      var tokHealth = p.tokenHealth || p.tokenStatus || 'Unchecked';
+      var tokTone = (tokHealth === 'Valid' || p.tokenStatus === 'Connected') ? 'green'
+        : (tokHealth === 'Expiring Soon' ? 'yellow' : 'red');
+      var whTone = p.webhookStatus === 'Subscribed' ? 'green'
+        : ((p.webhookStatus === 'Unchecked' || p.webhookStatus === 'Not Checked') ? 'gray' : 'yellow');
       var rdTone = p.readiness === 'Ready for Auto-Capture' ? 'green'
-        : (p.readiness === 'Connected' ? 'gray'
-        : (p.readiness === 'Token Invalid' || p.readiness === 'Permissions Missing' ? 'red' : 'yellow'));
+        : ((p.readiness === 'Valid' || p.readiness === 'Connected') ? 'gray'
+        : ((p.readiness === 'Expired' || p.readiness === 'Invalid' || p.readiness === 'Reconnect Required' || p.readiness === 'Token Invalid' || p.readiness === 'Permissions Missing') ? 'red' : 'yellow'));
       var safeId = escapeHtml(p.id).replace(/'/g, '&#39;');
       var safeName = escapeHtml(p.name).replace(/'/g, '&#39;');
+      var needsReconnect = (p.tokenStatus === 'Expired' || p.tokenStatus === 'Invalid' || p.tokenStatus === 'Reconnect Required' || p.tokenStatus === 'Token Invalid' || p.tokenStatus === 'Missing Token');
       var reasonHtml = p.failureReason ? '<div style="font-size:11px;color:#64748b;margin-top:3px;max-width:220px;overflow-wrap:anywhere;">' + escapeHtml(p.failureReason) + '</div>' : '';
+      var tokenMetaParts = [];
+      if (p.lastVerifiedAt) tokenMetaParts.push('Verified: ' + formatItDateTime_(p.lastVerifiedAt));
+      if (p.expiresAt) tokenMetaParts.push('Expires: ' + (p.expiresAt === 'Never' ? 'Never' : formatItDateTime_(p.expiresAt)));
+      if (p.errorCode) tokenMetaParts.push('Code: ' + p.errorCode + (p.errorSubcode ? '/' + p.errorSubcode : ''));
+      var tokenMetaHtml = tokenMetaParts.length
+        ? '<div style="font-size:10.5px;color:#64748b;margin-top:2px;">' + escapeHtml(tokenMetaParts.join(' · ')) + '</div>'
+        : '';
       var captureMeta = (p.lastCaptureAt || p.conversationsScanned)
         ? '<details style="margin-top:4px;font-size:11px;color:#475569;"><summary style="cursor:pointer;">Capture Stats</summary><div style="margin-top:3px;">Last: ' +
           escapeHtml(p.lastCaptureAt ? formatItDateTime_(p.lastCaptureAt) : '—') + ' · Convos: ' + Number(p.conversationsScanned || 0) +
@@ -4221,17 +4240,61 @@
         '<td style="color:#64748b;font-weight:700;">' + (idx + 1) + '</td>' +
         '<td><strong>' + escapeHtml(p.name) + '</strong>' + captureMeta + '</td>' +
         '<td><code>' + escapeHtml(p.id) + '</code></td>' +
-        '<td>' + gfbBadge_(p.tokenStatus || 'Unchecked', tokTone) + '</td>' +
-        '<td>' + gfbBadge_(p.webhookStatus || 'Unchecked', whTone) + '</td>' +
+        '<td>' + gfbBadge_(tokHealth, tokTone) + tokenMetaHtml + '</td>' +
+        '<td>' + gfbBadge_(p.webhookStatus || 'Not Checked', whTone) + '</td>' +
         '<td>' + Number(p.assignedAgentsCount || 0) + ' agent(s)</td>' +
         '<td>' + gfbBadge_(p.readiness || p.status || 'Active', rdTone) + reasonHtml + '</td>' +
         '<td style="white-space:nowrap;display:flex;gap:4px;">' +
           '<button type="button" class="btn btn-outline btn-sm" onclick="verifyGlobalFbPage(\'' + safeId + '\')">Verify</button>' +
+          (needsReconnect ? '<button type="button" class="btn btn-primary btn-sm" onclick="openGfbRefreshTokensModal_(\'' + safeId + '\')">Reconnect Page</button>' : '') +
           '<button type="button" class="btn btn-outline btn-sm" onclick="editGlobalFbPage(\'' + safeId + '\')">Edit</button>' +
           '<button type="button" class="btn btn-outline btn-sm" style="color:#b91c1c;" onclick="disconnectGlobalFbPage(\'' + safeId + '\',\'' + safeName + '\')">Remove</button>' +
         '</td>' +
       '</tr>';
     }).join('');
+  }
+
+  function openGfbRefreshTokensModal_(pageId) {
+    var st = document.getElementById('gfb-reconnect-status');
+    var inp = document.getElementById('gfb-parent-token-input');
+    if (inp) inp.value = '';
+    if (st) st.textContent = pageId ? ('Refreshing Page ' + pageId + ' and any accessible Pages via Meta /me/accounts.') : '';
+    openModal('modal-gfb-reconnect');
+  }
+
+  function submitGfbRefreshAllTokens_() {
+    if (!isItRole()) return;
+    var btn = document.getElementById('gfb-reconnect-run-btn');
+    var st = document.getElementById('gfb-reconnect-status');
+    var inp = document.getElementById('gfb-parent-token-input');
+    var parentToken = inp ? String(inp.value || '').trim() : '';
+    if (inp) inp.value = '';
+    if (btn) btn.disabled = true;
+    if (st) st.textContent = 'Querying Meta /me/accounts (all pages)…';
+    google.script.run.withSuccessHandler(function (res) {
+      if (btn) btn.disabled = false;
+      if (!res || !res.ok) {
+        if (st) st.textContent = (res && res.error) || 'Could not refresh Page tokens.';
+        return;
+      }
+      var lines = [
+        'Pages discovered: ' + Number(res.pagesDiscovered || 0),
+        'Matched in CRM: ' + Number(res.pagesMatched || 0),
+        'Tokens refreshed: ' + Number(res.tokensRefreshed || 0),
+        'Already valid: ' + Number(res.alreadyValid || 0),
+        'New Pages available: ' + Number(res.newPagesDiscovered || 0),
+        'Manual reconnect required: ' + Number(res.manualReconnectRequired || 0)
+      ];
+      if (Array.isArray(res.newPagesAvailable) && res.newPagesAvailable.length) {
+        lines.push('New Pages Available: ' + res.newPagesAvailable.map(function (x) { return x.name + ' (' + x.id + ')'; }).join(', '));
+      }
+      if (st) st.textContent = lines.join('\n');
+      showToast('Token refresh complete: ' + Number(res.tokensRefreshed || 0) + ' refreshed.');
+      loadGlobalFbPages_(true);
+    }).withFailureHandler(function (err) {
+      if (btn) btn.disabled = false;
+      if (st) st.textContent = (err && err.message) || 'Refresh failed.';
+    }).refreshAllFacebookPageTokens(CURRENT_USER && CURRENT_USER.calendarToken, { parentToken: parentToken });
   }
 
   function editGlobalFbPage(pageId) {
@@ -4245,10 +4308,17 @@
       if (!res || !res.ok) { showToast((res && res.error) || 'Verification failed.', true); return; }
       var idx = GLOBAL_FB_PAGES_.findIndex(function (x) { return String(x.id) === String(pageId); });
       if (idx >= 0) {
+        GLOBAL_FB_PAGES_[idx].classification = res.classification;
         GLOBAL_FB_PAGES_[idx].tokenStatus = res.tokenStatus;
+        GLOBAL_FB_PAGES_[idx].tokenHealth = res.tokenHealth || res.tokenStatus;
         GLOBAL_FB_PAGES_[idx].webhookStatus = res.webhookStatus;
         GLOBAL_FB_PAGES_[idx].readiness = res.readiness;
         GLOBAL_FB_PAGES_[idx].readyForAutoCapture = !!res.readyForAutoCapture;
+        GLOBAL_FB_PAGES_[idx].failureReason = res.failureReason || '';
+        GLOBAL_FB_PAGES_[idx].errorCode = res.errorCode || 0;
+        GLOBAL_FB_PAGES_[idx].errorSubcode = res.errorSubcode || 0;
+        GLOBAL_FB_PAGES_[idx].expiresAt = res.expiresAt || '';
+        GLOBAL_FB_PAGES_[idx].lastVerifiedAt = res.lastVerifiedAt || '';
         renderGlobalFbPagesDirectory_();
       }
       showToast((res.name || pageId) + ': ' + res.readiness);

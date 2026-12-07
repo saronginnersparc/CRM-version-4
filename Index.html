@@ -1767,6 +1767,7 @@
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
             <button type="button" class="btn btn-outline" id="gfb-verify-all-btn" onclick="loadGlobalFbPages_(true)">&#8635; Verify All Pages</button>
+            <button type="button" class="btn btn-outline" id="gfb-refresh-tokens-btn" onclick="openGfbRefreshTokensModal_()">Refresh All Page Tokens</button>
             <button type="button" class="btn btn-outline" id="gfb-view-last-backfill-btn" hidden onclick="viewLastGfbBackfill_()">View last backfill</button>
             <button type="button" class="btn btn-outline" id="gfb-backfill-btn" onclick="runItMessengerBackfill()">Run Messenger Backfill</button>
             <div class="gfb-add-menu-wrap" id="gfb-add-menu-wrap">
@@ -1814,6 +1815,23 @@
         <div class="search-bar" style="margin-bottom:12px;align-items:center;">
           <input type="search" id="gfb-dir-search" placeholder="Search connected Pages by name or ID..." oninput="renderGlobalFbPagesDirectory_()">
           <span id="gfb-dir-summary" style="font-size:13px;color:var(--text-soft);white-space:nowrap;"></span>
+        </div>
+
+        <!-- Modal: Centralized Refresh / Reconnect All Page Tokens (IT ONLY) -->
+        <div class="modal-overlay" id="modal-gfb-reconnect" role="dialog" aria-modal="true" onclick="if(event.target===this)closeModal('modal-gfb-reconnect')">
+          <div class="modal gfb-modal-sm">
+            <h2 id="gfb-reconnect-title" style="margin-bottom:8px;">Refresh / Reconnect Facebook Page Tokens</h2>
+            <p style="margin:0 0 12px;font-size:13px;color:var(--text-soft);line-height:1.5;">Runs server-side <code>/me/accounts</code> pagination to match existing Pages by Page ID, validate candidate tokens, and update stored tokens securely without creating duplicates. Raw tokens are never returned to the browser.</p>
+            <div class="field" style="margin-bottom:10px;">
+              <label for="gfb-parent-token-input">Authorized Meta User / System User Token (Optional if configured on server)</label>
+              <input type="password" id="gfb-parent-token-input" autocomplete="off" placeholder="Leave blank to use server META_SYSTEM_USER_TOKEN" />
+            </div>
+            <div id="gfb-reconnect-status" style="font-size:12.5px;color:var(--text-soft);margin-bottom:10px;white-space:pre-line;"></div>
+            <div class="modal-actions">
+              <button type="button" class="btn btn-outline" onclick="closeModal('modal-gfb-reconnect')">Close</button>
+              <button type="button" class="btn btn-primary" id="gfb-reconnect-run-btn" onclick="submitGfbRefreshAllTokens_()">Refresh Page Tokens</button>
+            </div>
+          </div>
         </div>
 
         <div class="card">
