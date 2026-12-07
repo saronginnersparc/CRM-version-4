@@ -3501,10 +3501,20 @@ body:has(#page-leads.active){height:auto;min-height:100%;overflow:visible;}
 .lp-badge-mapping { background: #fef3c7; color: #92400e; }
 .lp-badge-error { background: #fee2e2; color: #991b1b; }
 .lp-badge-recruit { background: #e2e8f0; color: #334155; }
-.lp-group-card { margin-bottom: 14px; }
-.lp-group-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.lp-group-card { margin-bottom: 14px; padding: 0 !important; overflow: hidden; }
+.lp-group-toggle { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px 18px; background: transparent; border: 0; text-align: left; cursor: pointer; font-family: inherit; color: inherit; transition: background-color 0.14s ease; }
+.lp-group-toggle:hover { background: #f8fafc; }
+.lp-group-toggle:focus-visible { outline: 2px solid var(--navy-dark); outline-offset: -2px; border-radius: 10px; }
+.lp-group-title { margin: 0; font-size: 15px; font-weight: 700; color: var(--navy-dark); }
+.lp-group-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-left: auto; }
 .lp-group-counts { display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px; color: #475569; }
 .lp-group-counts span { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 999px; padding: 2px 9px; white-space: nowrap; }
+.lp-group-chevron { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 6px; color: #475569; font-size: 13px; transition: transform 0.16s ease; transform: rotate(0deg); flex-shrink: 0; }
+.lp-group-card.is-collapsed .lp-group-chevron { transform: rotate(-90deg); }
+.lp-group-body-wrap { display: grid; grid-template-rows: 1fr; transition: grid-template-rows 0.16s ease; }
+.lp-group-card.is-collapsed .lp-group-body-wrap { grid-template-rows: 0fr; }
+.lp-group-body-inner { overflow: hidden; }
+.lp-group-body { padding: 12px 18px 16px; border-top: 1px solid var(--border); }
 .lp-actions { display: flex; gap: 6px; flex-wrap: nowrap; align-items: center; }
 .lp-preview-box { background: #f8fafc; border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; font-size: 12.5px; color: var(--text); margin-top: 14px; }
 .lp-error-box { background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 10px 12px; color: #991b1b; font-size: 12.5px; font-weight: 600; margin-top: 12px; }
@@ -3515,7 +3525,12 @@ body:has(#page-leads.active){height:auto;min-height:100%;overflow:visible;}
 .lp-modal-close { width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; background: #fff; border: 1px solid var(--border); font-size: 20px; line-height: 1; color: var(--text-soft); cursor: pointer; border-radius: 8px; }
 .lp-modal-close:hover { background: #f1f5f9; color: var(--navy-dark); }
 .lp-modal-body { overflow-y: auto; padding: 18px 24px; flex: 1; min-height: 0; }
-.lp-modal-body .field input:not([type="checkbox"]), .lp-modal-body .field select { height: 42px; box-sizing: border-box; }
+.lp-modal-body .field { margin: 0; min-width: 0; }
+.lp-modal-body .gfb-form-grid { align-items: stretch; }
+.lp-modal-body .gfb-form-grid .field { display: flex; flex-direction: column; }
+.lp-modal-body .gfb-form-grid .field > input:not([type="checkbox"]),
+.lp-modal-body .gfb-form-grid .field > select { margin-top: auto; }
+.lp-modal-body .field input:not([type="checkbox"]), .lp-modal-body .field select { width: 100%; height: 42px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; box-sizing: border-box; }
 .lp-modal-body .field input:focus, .lp-modal-body .field select:focus { outline: none; border-color: var(--navy-dark); box-shadow: 0 0 0 3px rgba(23,27,94,0.08); }
 .lp-section-title { font-size: 12px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; color: var(--navy-dark); margin: 0 0 12px; }
 .lp-section-divider { border-top: 1px solid var(--border); margin: 18px 0 14px; }
@@ -3579,5 +3594,7 @@ body:has(#page-leads.active){height:auto;min-height:100%;overflow:visible;}
   .lp-step-body { padding: 2px 12px 12px 12px; }
   .lp-step:not(:last-child)::before { display: none; }
   .lp-summary-grid { grid-template-columns: 1fr; }
+  .lp-step-actions { justify-content: stretch; }
+  .lp-step-actions .btn { width: 100%; }
 }
 </style>

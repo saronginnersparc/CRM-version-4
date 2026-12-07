@@ -2666,4 +2666,14 @@ test('Guided 7-Step Add/Edit Landing Page Source Modal', () => {
   assert.match(jsHtml, /own === 'AGENT' \? \[1, 2, 3, 4, 5, 6, 7\] : \[1, 2, 3, 5, 6, 7\]/);
   assert.match(jsHtml, /goItLpStep_\(own === 'AGENT' \? 4 : 5\)/);
   assert.match(jsHtml, /function refreshItLpStepButtons_\(\)/);
+
+  // Step 3 grid alignment & collapsible family sections
+  const stylesHtml = fs.readFileSync(path.join(__dirname, '../Styles.html'), 'utf8');
+  assert.match(stylesHtml, /\.lp-modal-body \.gfb-form-grid \{ align-items: stretch; \}/);
+  assert.match(stylesHtml, /\.lp-group-toggle\b/);
+  assert.match(stylesHtml, /\.lp-group-chevron\b/);
+  assert.match(jsHtml, /IT_LP_GROUP_DEFAULTS_\s*=\s*\{\s*LEADS_LANDING_PAGE:\s*true,\s*ALARA:\s*false,\s*SAVIA:\s*false,\s*RECRUITMENT:\s*false\s*\}/);
+  assert.match(jsHtml, /function toggleItLpGroup_\(family\)/);
+  assert.match(jsHtml, /aria-expanded="/);
+  assert.match(jsHtml, /crm_it_lp_group_open_v1/);
 });

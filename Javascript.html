@@ -1873,6 +1873,7 @@
         var configured = rows.length;
         var activeCount = rows.filter(function (r) { return r.enabled && r.status !== 'NEEDS_MAPPING' && r.status !== 'BLOCKED / NEEDS MAPPING'; }).length;
         var needsMapCount = rows.filter(function (r) { return r.status === 'NEEDS_MAPPING' || r.status === 'BLOCKED / NEEDS MAPPING' || !r.spreadsheetId || r.gid === ''; }).length;
+        var isOpen = getItLpGroupOpen_(g.family);
 
         var countsHtml = '<span>Configured: ' + configured + '</span><span>Active: ' + activeCount + '</span><span>Needs Mapping: ' + needsMapCount + '</span>' +
           (g.recruit ? '<span style="background:#eef2ff;color:#1e40af;">Routed to Recruitment Module</span>' : '');
@@ -1913,19 +1914,64 @@
           '<th>Agent</th><th>Source</th><th>Tab</th><th>Status</th><th>Added By</th><th>Last Sync</th><th>Rows</th><th>Actions</th>' +
           '</tr></thead><tbody>' + bodyRowsHtml + '</tbody></table></div>';
 
-        if (g.recruit) {
-          return '<details class="card lp-group-card">' +
-            '<summary class="lp-group-head" style="cursor:pointer;list-style:none;">' +
-              '<h3 style="margin:0;">' + escapeHtml(g.title) + '</h3>' +
+        var bodyId = 'lp-group-body-' + g.family;
+        return '<section class="card lp-group-card' + (isOpen ? '' : ' is-collapsed') + '" data-lp-family="' + escapeHtml(g.family) + '">' +
+          '<button type="button" class="lp-group-toggle" aria-expanded="' + (isOpen ? 'true' : 'false') + '" aria-controls="' + escapeHtml(bodyId) + '" onclick="toggleItLpGroup_(\'' + escapeHtml(g.family) + '\')">' +
+            '<h3 class="lp-group-title">' + escapeHtml(g.title) + '</h3>' +
+            '<div class="lp-group-meta">' +
               '<div class="lp-group-counts">' + countsHtml + '</div>' +
-            '</summary>' + tableHtml + '</details>';
-        }
-        return '<div class="card lp-group-card">' +
-          '<div class="lp-group-head">' +
-            '<h3 style="margin:0;">' + escapeHtml(g.title) + '</h3>' +
-            '<div class="lp-group-counts">' + countsHtml + '</div>' +
-          '</div>' + tableHtml + '</div>';
+              '<span class="lp-group-chevron" aria-hidden="true">&#9662;</span>' +
+            '</div>' +
+          '</button>' +
+          '<div class="lp-group-body-wrap" id="' + escapeHtml(bodyId) + '" aria-hidden="' + (isOpen ? 'false' : 'true') + '"' + (isOpen ? '' : ' inert') + '>' +
+            '<div class="lp-group-body-inner"><div class="lp-group-body">' + tableHtml + '</div></div>' +
+          '</div>' +
+        '</section>';
       }).join('');
+    }
+  }
+
+  var IT_LP_GROUP_OPEN_STATE_ = null;
+  var IT_LP_GROUP_DEFAULTS_ = { LEADS_LANDING_PAGE: true, ALARA: false, SAVIA: false, RECRUITMENT: false };
+
+  function loadItLpGroupOpenState_() {
+    if (IT_LP_GROUP_OPEN_STATE_) return IT_LP_GROUP_OPEN_STATE_;
+    var state = Object.assign({}, IT_LP_GROUP_DEFAULTS_);
+    try {
+      var raw = sessionStorage.getItem('crm_it_lp_group_open_v1');
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          Object.keys(IT_LP_GROUP_DEFAULTS_).forEach(function (k) {
+            if (typeof parsed[k] === 'boolean') state[k] = parsed[k];
+          });
+        }
+      }
+    } catch (e) {}
+    IT_LP_GROUP_OPEN_STATE_ = state;
+    return state;
+  }
+
+  function getItLpGroupOpen_(family) {
+    var state = loadItLpGroupOpenState_();
+    return Object.prototype.hasOwnProperty.call(state, family) ? !!state[family] : false;
+  }
+
+  function toggleItLpGroup_(family) {
+    var state = loadItLpGroupOpenState_();
+    var nextOpen = !getItLpGroupOpen_(family);
+    state[family] = nextOpen;
+    try { sessionStorage.setItem('crm_it_lp_group_open_v1', JSON.stringify(state)); } catch (e) {}
+    var section = document.querySelector('#it-lp-grouped-sections [data-lp-family="' + family + '"]');
+    if (!section) return;
+    section.classList.toggle('is-collapsed', !nextOpen);
+    var btn = section.querySelector('.lp-group-toggle');
+    if (btn) btn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+    var bodyWrap = document.getElementById('lp-group-body-' + family);
+    if (bodyWrap) {
+      bodyWrap.setAttribute('aria-hidden', nextOpen ? 'false' : 'true');
+      if (nextOpen) bodyWrap.removeAttribute('inert');
+      else bodyWrap.setAttribute('inert', '');
     }
   }
 
