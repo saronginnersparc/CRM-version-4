@@ -3452,7 +3452,8 @@ body:has(#page-leads.active){height:auto;min-height:100%;overflow:visible;}
 }
 
 /* IT System Monitor Live Sync Progress Card */
-.it-sync-progress-card { margin-bottom: var(--space-lg); border: 1px solid #bfdbfe; background: #f8fafc; }
+.it-sync-progress-card { margin-bottom: var(--space-lg); border: 1px solid #bfdbfe; background: #f8fafc; transition: opacity 0.25s ease, transform 0.25s ease; }
+.it-sync-progress-card.is-fading-out { opacity: 0; transform: translateY(-4px); pointer-events: none; }
 .it-sync-progress-card.is-complete { border-color: #bbf7d0; background: #f0fdf4; }
 .it-sync-progress-card.is-error { border-color: #fecaca; background: #fef2f2; }
 .it-sync-progress-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-md); flex-wrap: wrap; }

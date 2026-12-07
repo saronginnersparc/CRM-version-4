@@ -1738,6 +1738,7 @@
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
             <button type="button" class="btn btn-outline" id="gfb-verify-all-btn" onclick="loadGlobalFbPages_(true)">&#8635; Verify All Pages</button>
+            <button type="button" class="btn btn-outline" id="gfb-view-last-backfill-btn" hidden onclick="viewLastGfbBackfill_()">View last backfill</button>
             <button type="button" class="btn btn-outline" id="gfb-backfill-btn" onclick="runItMessengerBackfill()">Run Messenger Backfill</button>
             <div class="gfb-add-menu-wrap" id="gfb-add-menu-wrap">
               <button type="button" class="btn btn-primary" id="gfb-add-menu-btn" aria-haspopup="menu" aria-expanded="false" onclick="toggleGfbAddMenu_(event)">+ Add Facebook Page &#9662;</button>
@@ -1759,7 +1760,10 @@
               <div id="gfb-bf-title" class="it-sync-progress-title">Messenger Backfill</div>
               <div id="gfb-bf-sub" class="it-sync-progress-sub">Preparing…</div>
             </div>
-            <div id="gfb-bf-pct" class="it-sync-progress-pct">0%</div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <div id="gfb-bf-pct" class="it-sync-progress-pct">0%</div>
+              <button type="button" class="btn btn-outline btn-sm" id="gfb-bf-hide-btn" hidden onclick="hideGfbBackfillCard_()">Hide</button>
+            </div>
           </div>
           <div class="it-progress-track"><div id="gfb-bf-fill" class="it-progress-fill" style="width:0%"></div></div>
           <div id="gfb-bf-metrics" class="it-sync-live-counts"></div>

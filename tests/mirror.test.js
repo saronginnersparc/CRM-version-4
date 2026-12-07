@@ -3020,3 +3020,18 @@ test('Recruitment Source Sync Status: Sheila 3 rows (3 new -> 0 new), Leniza iso
   assert.ok(stateErr.sources['recruitment-2'].lastAttemptAt);
   assert.ok(stateErr.sources['recruitment-2'].lastSuccessAt);
 });
+
+test('Messenger Backfill Completed banner auto-hides after 15s and preserves View last backfill', () => {
+  const indexHtml = fs.readFileSync(path.join(__dirname, '../Index.html'), 'utf8');
+  const stylesHtml = fs.readFileSync(path.join(__dirname, '../Styles.html'), 'utf8');
+  const jsHtml = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
+
+  assert.match(indexHtml, /id="gfb-view-last-backfill-btn"[^>]*>View last backfill<\/button>/);
+  assert.match(indexHtml, /id="gfb-bf-hide-btn"/);
+  assert.match(stylesHtml, /\.it-sync-progress-card\.is-fading-out\b/);
+  assert.match(jsHtml, /function scheduleGfbBackfillAutoHide_\(st, extra\)/);
+  assert.match(jsHtml, /hideGfbBackfillCard_\(\);\s*\}, 15000\);/);
+  assert.match(jsHtml, /function isGfbCompletedState_\(st, extra\)/);
+  assert.match(jsHtml, /status === 'ERROR' \|\| status === 'PAUSED' \|\| status === 'CANCELLED' \|\| status === 'RUNNING'/);
+  assert.match(jsHtml, /function viewLastGfbBackfill_\(\)/);
+});

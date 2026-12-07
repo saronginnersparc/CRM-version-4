@@ -4315,7 +4315,65 @@
   var GFB_BACKFILL_ACTIVE_ = false;
   var GFB_BACKFILL_LAST_STATE_ = null;
   var GFB_BACKFILL_HEARTBEAT_TIMER_ = null;
+  var GFB_BACKFILL_AUTOHIDE_TIMER_ = null;
   var GFB_BACKFILL_RETRIES_ = 0;
+
+  function clearGfbBackfillAutoHide_() {
+    if (GFB_BACKFILL_AUTOHIDE_TIMER_) {
+      clearTimeout(GFB_BACKFILL_AUTOHIDE_TIMER_);
+      GFB_BACKFILL_AUTOHIDE_TIMER_ = null;
+    }
+  }
+
+  function isGfbCompletedState_(st, extra) {
+    if (!st || !st.done) return false;
+    if (extra && (extra.isError || extra.recoveringMessage)) return false;
+    var status = String(st.status || '').toUpperCase();
+    if (st.paused || st.cancelled || status === 'ERROR' || status === 'PAUSED' || status === 'CANCELLED' || status === 'RUNNING') return false;
+    return true;
+  }
+
+  function hideGfbBackfillCard_() {
+    clearGfbBackfillAutoHide_();
+    var card = document.getElementById('gfb-backfill-progress-card');
+    var viewBtn = document.getElementById('gfb-view-last-backfill-btn');
+    if (card && !card.hidden) {
+      card.classList.add('is-fading-out');
+      setTimeout(function () {
+        if (card.classList.contains('is-fading-out')) {
+          card.hidden = true;
+          card.classList.remove('is-fading-out');
+        }
+      }, 250);
+    }
+    if (viewBtn && GFB_BACKFILL_LAST_STATE_ && GFB_BACKFILL_LAST_STATE_.done) {
+      viewBtn.hidden = false;
+    }
+  }
+
+  function viewLastGfbBackfill_() {
+    if (!GFB_BACKFILL_LAST_STATE_) return;
+    clearGfbBackfillAutoHide_();
+    var card = document.getElementById('gfb-backfill-progress-card');
+    var rep = document.getElementById('gfb-backfill-report');
+    var viewBtn = document.getElementById('gfb-view-last-backfill-btn');
+    var hideBtn = document.getElementById('gfb-bf-hide-btn');
+    if (card) {
+      card.classList.remove('is-fading-out');
+      card.hidden = false;
+    }
+    if (rep && Array.isArray(GFB_BACKFILL_LAST_STATE_.results)) rep.hidden = false;
+    if (viewBtn) viewBtn.hidden = true;
+    if (hideBtn) hideBtn.hidden = false;
+  }
+
+  function scheduleGfbBackfillAutoHide_(st, extra) {
+    clearGfbBackfillAutoHide_();
+    if (!isGfbCompletedState_(st, extra)) return;
+    GFB_BACKFILL_AUTOHIDE_TIMER_ = setTimeout(function () {
+      hideGfbBackfillCard_();
+    }, 15000);
+  }
 
   function gfbFormatAgeSeconds_(iso) {
     var ts = iso ? Date.parse(iso) : 0;
@@ -4355,12 +4413,17 @@
     var card = document.getElementById('gfb-backfill-progress-card');
     if (!card || !st) return;
     GFB_BACKFILL_LAST_STATE_ = st;
+    card.classList.remove('is-complete', 'is-error', 'is-fading-out');
     card.hidden = false;
-    card.classList.remove('is-complete', 'is-error');
+    var viewBtn = document.getElementById('gfb-view-last-backfill-btn');
+    if (viewBtn) viewBtn.hidden = true;
+    var hideBtn = document.getElementById('gfb-bf-hide-btn');
+    var isCompleted = isGfbCompletedState_(st, extra);
+    if (hideBtn) hideBtn.hidden = !isCompleted;
     var totalElig = Math.max(1, Number(st.eligiblePages || 0));
     var proc = Number(st.pagesProcessed || 0);
     var pct = st.done ? 100 : Math.round((proc / totalElig) * 100);
-    if (st.done) card.classList.add('is-complete');
+    if (isCompleted) card.classList.add('is-complete');
 
     var ageTxt = gfbFormatAgeSeconds_(st.lastProgressAt);
     var subText = '';
@@ -4407,6 +4470,11 @@
         }).join('');
       }
     }
+    if (isCompleted) {
+      scheduleGfbBackfillAutoHide_(st, extra);
+    } else {
+      clearGfbBackfillAutoHide_();
+    }
   }
 
   function stepItMessengerBackfill_(restart) {
@@ -4425,6 +4493,7 @@
 
     function recoverFromCheckpoint(err) {
       if (!isGfbRecoverableErr_(err) || GFB_BACKFILL_RETRIES_ >= 5) {
+        clearGfbBackfillAutoHide_();
         finishRun('Run Messenger Backfill');
         var card = document.getElementById('gfb-backfill-progress-card');
         if (card) card.classList.add('is-error');
