@@ -1892,27 +1892,22 @@
   var IT_LP_AGENT_HIGHLIGHT_ = -1;
   var IT_LP_AGENT_FILTERED_ = [];
 
-  function getItLpAgentAccounts_() {
-    var list = (IT_LP_STATUS_CACHE_ && Array.isArray(IT_LP_STATUS_CACHE_.agentAccounts)) ? IT_LP_STATUS_CACHE_.agentAccounts : [];
+  function getItLpMasterAgents_() {
+    var list = (IT_LP_STATUS_CACHE_ && Array.isArray(IT_LP_STATUS_CACHE_.masterAgents)) ? IT_LP_STATUS_CACHE_.masterAgents : [];
     return list;
   }
 
   function findItLpCanonicalAgent_(row) {
     if (!row) return null;
-    var accounts = getItLpAgentAccounts_();
-    var tid = String(row.agentAccountId || '').trim();
+    var agents = getItLpMasterAgents_();
     var tem = String(row.canonicalAgentEmail || '').trim().toLowerCase();
     var tname = String(row.agentLabel || '').trim().toLowerCase();
-    if (tid) {
-      var byId = accounts.find(function (a) { return String(a.id || '').trim() === tid; });
-      if (byId) return byId;
-    }
     if (tem) {
-      var byEm = accounts.find(function (a) { return String(a.email || '').trim().toLowerCase() === tem; });
+      var byEm = agents.find(function (a) { return String(a.email || '').trim().toLowerCase() === tem; });
       if (byEm) return byEm;
     }
     if (tname && tname.indexOf(',') === -1 && tname.indexOf('/') === -1) {
-      var matches = accounts.filter(function (a) { return String(a.name || '').trim().toLowerCase() === tname; });
+      var matches = agents.filter(function (a) { return String(a.name || '').trim().toLowerCase() === tname; });
       if (matches.length === 1) return matches[0];
     }
     return null;
@@ -1942,13 +1937,16 @@
       if (clearBtn) clearBtn.hidden = true;
       setItLpAgentWarning_('');
     } else {
-      var isActive = String(acc.status || 'active').toLowerCase() === 'active';
+      var isActive = acc.active !== undefined ? !!acc.active : /^(active|active - old|active - new)$/i.test(String(acc.status || 'active').trim());
+      var isEligible = acc.eligibleRole !== undefined ? !!acc.eligibleRole : true;
       if (searchEl) searchEl.value = acc.name || acc.email || '';
       if (nameEl) nameEl.value = acc.name || acc.email || '';
       if (emailEl) emailEl.value = acc.email || '';
-      if (idEl) idEl.value = acc.id || '';
+      if (idEl) idEl.value = acc.agentAccountId || acc.id || '';
       if (clearBtn) clearBtn.hidden = false;
-      setItLpAgentWarning_(isActive ? '' : 'Inactive Agent: this source currently references an inactive Agent account.');
+      if (!isActive) setItLpAgentWarning_('Inactive Agent: this source currently references an inactive Agent in the Agents roster.');
+      else if (!isEligible) setItLpAgentWarning_('Non-Sales Role (' + (acc.role || 'Staff') + '): please select an eligible sales Agent before enabling.');
+      else setItLpAgentWarning_('');
     }
     if (dd) dd.hidden = true;
     if (searchEl) searchEl.setAttribute('aria-expanded', 'false');
@@ -1980,27 +1978,30 @@
     if (!dd) return;
 
     var q = String(query || '').trim().toLowerCase();
-    var all = getItLpAgentAccounts_();
+    var all = getItLpMasterAgents_();
     var visible = all.filter(function (a) {
-      var isActive = String(a.status || 'active').toLowerCase() === 'active';
-      var isSelectedInactive = !isActive && curEmail && String(a.email || '').toLowerCase() === curEmail;
-      if (!isActive && !isSelectedInactive) return false;
+      var isActive = a.active !== undefined ? !!a.active : /^(active|active - old|active - new)$/i.test(String(a.status || 'active').trim());
+      var isEligible = a.eligibleRole !== undefined ? !!a.eligibleRole : true;
+      var isSelectedLegacy = (!isActive || !isEligible) && curEmail && String(a.email || '').toLowerCase() === curEmail;
+      if ((!isActive || !isEligible) && !isSelectedLegacy) return false;
       if (!q) return true;
       return String(a.name || '').toLowerCase().indexOf(q) !== -1 ||
-        String(a.email || '').toLowerCase().indexOf(q) !== -1;
+        String(a.email || '').toLowerCase().indexOf(q) !== -1 ||
+        String(a.team || '').toLowerCase().indexOf(q) !== -1;
     });
 
     IT_LP_AGENT_FILTERED_ = visible;
     if (!visible.length) {
-      dd.innerHTML = '<div class="lp-agent-empty">No matching active CRM Agents found.</div>';
+      dd.innerHTML = '<div class="lp-agent-empty">No matching active Agents found in Agents roster.</div>';
     } else {
       dd.innerHTML = visible.map(function (a, idx) {
-        var isActive = String(a.status || 'active').toLowerCase() === 'active';
+        var isActive = a.active !== undefined ? !!a.active : /^(active|active - old|active - new)$/i.test(String(a.status || 'active').trim());
         var cls = 'lp-agent-option' + (idx === IT_LP_AGENT_HIGHLIGHT_ ? ' is-active' : '');
         var badge = isActive ? '' : ' <span class="lp-badge lp-badge-disabled" style="font-size:10px;padding:1px 6px;">Inactive Agent</span>';
+        var metaLine = [a.email || '', a.team || ''].filter(Boolean).join(' • ');
         return '<button type="button" class="' + cls + '" role="option" data-lp-agent-idx="' + idx + '">' +
           '<span class="lp-agent-option-name">' + escapeHtml(a.name || a.email) + badge + '</span>' +
-          '<span class="lp-agent-option-email">' + escapeHtml(a.email || '') + '</span>' +
+          '<span class="lp-agent-option-email">' + escapeHtml(metaLine) + '</span>' +
         '</button>';
       }).join('');
     }

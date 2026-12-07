@@ -9024,18 +9024,31 @@ async function runLandingPageSync(token, opts = {}) {
 async function getLandingPageSyncStatus(token) {
   const user = verifyItRoleForFbPages_(token);
   if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
-  const [rows, rawAgentAccounts] = await Promise.all([
+  const [rows, rawAgents, rawAgentAccounts] = await Promise.all([
     sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.desc').catch(() => []),
-    sbSelectAll('Agent_Accounts', 'select=id,name,email,status&order=name.asc').catch(() => [])
+    sbSelectAll('Agents', 'select=name,email,team,role,status&order=name.asc').catch(() => []),
+    sbSelectAll('Agent_Accounts', 'select=id,email').catch(() => [])
   ]);
-  const agentAccounts = (Array.isArray(rawAgentAccounts) ? rawAgentAccounts : [])
-    .filter(a => a && (a.email || a.name))
-    .map(a => ({
-      id: String(a.id || '').trim(),
-      name: String(a.name || a.email || '').trim(),
-      email: String(a.email || '').trim().toLowerCase(),
-      status: String(a.status || 'active').trim().toLowerCase()
-    }));
+  const accountIdByEmail = new Map();
+  (Array.isArray(rawAgentAccounts) ? rawAgentAccounts : []).forEach(a => {
+    const em = String((a && a.email) || '').trim().toLowerCase();
+    if (em && a && a.id) accountIdByEmail.set(em, String(a.id).trim());
+  });
+  const masterAgents = (Array.isArray(rawAgents) ? rawAgents : [])
+    .filter(a => a && String(a.email || '').trim())
+    .map(a => {
+      const em = String(a.email || '').trim().toLowerCase();
+      return {
+        name: String(a.name || em).trim(),
+        email: em,
+        team: String(a.team || '').trim(),
+        role: String(a.role || 'Agent').trim(),
+        status: String(a.status || 'Active').trim(),
+        active: landingPages.isActiveMasterAgentStatus(a.status),
+        eligibleRole: landingPages.isEligibleLeadOwnerRole(a.role),
+        agentAccountId: accountIdByEmail.get(em) || ''
+      };
+    });
   let state = { updatedAt: '', sources: {} };
   const customSources = [];
   for (const r of rows) {
@@ -9094,7 +9107,7 @@ async function getLandingPageSyncStatus(token) {
     blockedOrNeedsMapping: registry.filter(s => !s.enabled && !s.excluded).length,
     errors: totalErrors
   };
-  return { ok: true, summary, lastSync: state.updatedAt || '', sources: srcStates, registry, agentAccounts };
+  return { ok: true, summary, lastSync: state.updatedAt || '', sources: srcStates, registry, masterAgents };
 }
 
 async function inspectLandingPageSource(token, data = {}) {
@@ -9114,8 +9127,11 @@ async function previewLandingPageSource(token, data = {}) {
   const user = verifyItRoleForFbPages_(token);
   if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
   try {
-    const agentAccounts = await sbSelectAll('Agent_Accounts', 'select=id,name,email,status');
-    return await landingPages.previewLandingPageSourceReadOnly(data || {}, agentAccounts);
+    const [masterAgents, agentAccounts] = await Promise.all([
+      sbSelectAll('Agents', 'select=name,email,team,role,status'),
+      sbSelectAll('Agent_Accounts', 'select=id,email').catch(() => [])
+    ]);
+    return await landingPages.previewLandingPageSourceReadOnly(data || {}, masterAgents, fetch, agentAccounts);
   } catch (e) {
     return { ok: false, error: String((e && e.message) || e) };
   }
@@ -9136,9 +9152,13 @@ async function saveLandingPageSource(token, data = {}) {
   const nameHeader = String(hm.name || '').trim();
   const emailHeader = String(hm.email || '').trim();
 
-  const rawAgentAccounts = await sbSelectAll('Agent_Accounts', 'select=id,name,email,status').catch(() => []);
+  const [rawAgents, rawAgentAccounts] = await Promise.all([
+    sbSelectAll('Agents', 'select=name,email,team,role,status').catch(() => []),
+    sbSelectAll('Agent_Accounts', 'select=id,email').catch(() => [])
+  ]);
   const canonicalAgent = landingPages.resolveCanonicalAgentSelection(
     Object.assign({}, data || {}, { ownershipType }),
+    rawAgents,
     rawAgentAccounts
   );
   if (!canonicalAgent.ok) {
@@ -9155,8 +9175,8 @@ async function saveLandingPageSource(token, data = {}) {
   const hasRequiredMapping = !!(parsedRef.spreadsheetId && parsedRef.gid !== null && nameHeader && emailHeader);
   if (mode === 'save_and_enable') {
     if (isRecruitment) return { ok: false, error: 'Recruitment sources are permanently excluded from CRM buyer sync.' };
-    if (ownershipType === 'AGENT' && !canonicalAgent.active) {
-      return { ok: false, error: 'Selected CRM Agent account is inactive. Please select an active CRM Agent before enabling.' };
+    if (ownershipType === 'AGENT' && (!canonicalAgent.active || !canonicalAgent.eligibleRole)) {
+      return { ok: false, error: 'Selected CRM Agent is inactive or not an eligible sales Agent. Please select an active Agent before enabling.' };
     }
     if (!hasRequiredMapping) {
       return { ok: false, error: 'Complete Spreadsheet URL/ID, numeric gid, Name column, and Email column before enabling.' };
