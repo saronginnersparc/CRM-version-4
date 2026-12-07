@@ -256,6 +256,8 @@
     PINNED_LEAD_IDS = [];
     if (typeof ADMIN_SELECTED_AGENT_ !== 'undefined') ADMIN_SELECTED_AGENT_ = null;
     if (typeof ADMIN_LEADS_SUMMARY_ !== 'undefined') ADMIN_LEADS_SUMMARY_ = null;
+    if (typeof SHOW_UNASSIGNED_ONLY !== 'undefined') SHOW_UNASSIGNED_ONLY = false;
+    if (typeof setAdminLeadsMode_ === 'function') setAdminLeadsMode_(false);
     LEADS_LOADED_AT = 0; NEEDS_FOLLOWUP_LEADS_CACHE = null; UNASSIGNED_COUNT = 0;
     Object.keys(charts).forEach(function (k) {
       try { charts[k].destroy(); } catch (e) {}

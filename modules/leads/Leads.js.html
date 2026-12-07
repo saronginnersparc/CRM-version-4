@@ -617,12 +617,18 @@
 
   // Used by tab switches and the dashboard. Writes still call loadLeads() to force a fresh read.
   function loadLeadsIfFresh_(callback, force) {
-    if (typeof isAdmin === 'function' && !isAdmin() && !SHOW_UNASSIGNED_ONLY && shouldUseAgentRemoteLeads_()) {
-      renderLeadsTableHeader();
-      loadAgentLeadsPage_(function () {
-        if (typeof callback === 'function') callback();
-      }, true);
-      return;
+    if (typeof isAdmin === 'function' && !isAdmin()) {
+      setAdminLeadsMode_(false);
+      SHOW_UNASSIGNED_ONLY = false;
+      var toggleBtn = document.getElementById('unassigned-toggle-btn');
+      if (toggleBtn) toggleBtn.style.display = 'none';
+      if (shouldUseAgentRemoteLeads_()) {
+        renderLeadsTableHeader();
+        loadAgentLeadsPage_(function () {
+          if (typeof callback === 'function') callback();
+        }, true);
+        return;
+      }
     }
     if (!force && LEADS.length && Date.now() - LEADS_LOADED_AT < 120000) {
       renderLeadsTableHeader();
@@ -791,7 +797,7 @@
       if (el) el.style.display = showLeadTable ? '' : 'none';
     });
     var unassBtn = document.getElementById('unassigned-toggle-btn');
-    if (unassBtn) unassBtn.style.display = mode ? 'none' : '';
+    if (unassBtn) unassBtn.style.display = (mode || !(typeof isAdmin === 'function' && isAdmin())) ? 'none' : '';
   }
 
   var ADMIN_LEADS_PAGE_ = 1;
@@ -962,8 +968,7 @@
     UNASSIGNED_LEADS_CACHE = null;
     var toggleBtn = document.getElementById('unassigned-toggle-btn');
     if (toggleBtn) {
-      // Always show the button for both Admins AND Agents
-      toggleBtn.style.display = '';
+      toggleBtn.style.display = (typeof isAdmin === 'function' && isAdmin()) ? '' : 'none';
       toggleBtn.textContent = 'Show Unassigned Leads';
       toggleBtn.classList.remove('btn-gold');
       toggleBtn.classList.add('btn-outline');
@@ -988,6 +993,12 @@
 
   // ============= TOGGLE UNASSIGNED FILTER =============
   function toggleUnassignedFilter() {
+    if (typeof isAdmin !== 'function' || !isAdmin()) {
+      SHOW_UNASSIGNED_ONLY = false;
+      var btn = document.getElementById('unassigned-toggle-btn');
+      if (btn) btn.style.display = 'none';
+      return;
+    }
     var ticket = beginLoad('unassignedToggle');
     SHOW_UNASSIGNED_ONLY = !SHOW_UNASSIGNED_ONLY;
     var btn = document.getElementById('unassigned-toggle-btn');
@@ -2090,6 +2101,11 @@ function viewLeadModal(lead) {
     // path the "Show Unassigned Leads" toggle already uses, so the
     // Dashboard count and this filtered list can never disagree.
     if (type === 'agent' && value === 'Unassigned') {
+      if (typeof isAdmin !== 'function' || !isAdmin()) {
+        SHOW_UNASSIGNED_ONLY = false;
+        loadLeads();
+        return;
+      }
       SHOW_UNASSIGNED_ONLY = true;
       var toggleBtn = document.getElementById('unassigned-toggle-btn');
       if (toggleBtn) {

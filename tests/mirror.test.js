@@ -2156,3 +2156,174 @@ test('Phase 2 PWA Web Push: VAPID/RFC8291 dispatch, multi-device, 410 revoke, de
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
   }
 });
+
+test('Agent Role Data Isolation: fail-closed canonical Agents.email resolution across Leads & Aftersales', async () => {
+  const crypto = require('node:crypto');
+  const rpcPath = require.resolve('../api/rpc.js');
+  const prevRpc = require.cache[rpcPath];
+  const prevFetch = global.fetch;
+  const oldEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY
+  };
+
+  process.env.SUPABASE_URL = 'https://sb.example.test';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb-test-service-key-isolation';
+
+  const masterAgents = [
+    { name: 'Agent A', email: 'agenta@test.com', status: 'Active', role: 'Agent', team: 'Team 1' },
+    { name: 'Agent B', email: 'agentb@test.com', status: 'Active', role: 'Agent', team: 'Team 2' }
+  ];
+  const agentAccounts = [
+    { id: 'AG-A', name: 'Wrong Display Name A', email: 'agenta@test.com', status: 'active' },
+    { id: 'AG-B', name: 'Agent B', email: 'agentb@test.com', status: 'active' }
+  ];
+  const adminAccounts = [
+    { id: 'AD-1', name: 'Boss Admin', email: 'admin@test.com', status: 'active', role: 'Admin' }
+  ];
+  const leadsDb = [
+    { id: 'L-A1', name: 'Lead A1', agent: 'Agent A', stage: 'Inquiry Stage', db_created_at: '2026-12-01T00:00:00Z' },
+    { id: 'L-A2', name: 'Lead A2 Closed', agent: 'Agent A', stage: 'Closed Sales', db_created_at: '2026-12-02T00:00:00Z' },
+    { id: 'L-B1', name: 'Lead B1', agent: 'Agent B', stage: 'Inquiry Stage', db_created_at: '2026-12-03T00:00:00Z' },
+    { id: 'L-B2', name: 'Lead B2 Closed', agent: 'Agent B', stage: 'Closed Sales', db_created_at: '2026-12-04T00:00:00Z' },
+    { id: 'L-U1', name: 'Lead Unassigned', agent: '', stage: 'Inquiry Stage', db_created_at: '2026-12-05T00:00:00Z' }
+  ];
+  const aftersalesDb = [
+    { _sheet_row: 1, id: 'AS-A', leadId: 'L-A0', buyerName: 'Buyer A', agent: 'Agent A', clientReferenceCode: 'REF-A' },
+    { _sheet_row: 2, id: 'AS-B', leadId: 'L-B0', buyerName: 'Buyer B', agent: 'Agent B', clientReferenceCode: 'REF-B' }
+  ];
+
+  const observedLeadQueries = [];
+  global.fetch = async (url) => {
+    const u = String(url);
+    const jsonRes = (data, rangeTotal) => ({
+      ok: true,
+      status: 200,
+      headers: { get: (h) => (String(h).toLowerCase() === 'content-range' && rangeTotal !== undefined ? `0-0/${rangeTotal}` : null) },
+      text: async () => JSON.stringify(data)
+    });
+    if (u.includes('docs.google.com/spreadsheets') && u.includes('sheet=Buyers')) {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () => 'google.visualization.Query.setResponse(' + JSON.stringify({
+          status: 'ok',
+          table: {
+            cols: [{ label: 'ClientReferenceCode' }, { label: 'AccountStatus' }],
+            rows: [
+              { c: [{ v: 'REF-A' }, { v: 'ACTIVE' }] },
+              { c: [{ v: 'REF-B' }, { v: 'ACTIVE' }] }
+            ]
+          }
+        }) + ');'
+      };
+    }
+    if (u.includes('/rest/v1/Agents?')) return jsonRes(masterAgents);
+    if (u.includes('/rest/v1/Agent_Accounts?')) return jsonRes(agentAccounts);
+    if (u.includes('/rest/v1/Admin_Accounts?')) return jsonRes(adminAccounts);
+    if (u.includes('/rest/v1/Project%20Models?')) return jsonRes([]);
+    if (u.includes('/rest/v1/Aftersales_Tracker?')) {
+      const m = u.match(/agent=ilike\.([^&]+)/);
+      const ag = m ? decodeURIComponent(m[1]).toLowerCase() : '';
+      const filtered = ag ? aftersalesDb.filter(r => r.agent.toLowerCase() === ag) : aftersalesDb;
+      return jsonRes(filtered);
+    }
+    if (u.includes('/rest/v1/GMerged_Leads?')) {
+      observedLeadQueries.push(u);
+      if (u.includes('id=eq.')) {
+        const idM = u.match(/id=eq\.([^&]+)/);
+        const tid = idM ? decodeURIComponent(idM[1]) : '';
+        return jsonRes(leadsDb.filter(r => r.id === tid));
+      }
+      const agM = u.match(/agent=ilike\.([^&]+)/);
+      const eqM = u.match(/agent=eq\.([^&]+)/);
+      let filtered = leadsDb.slice();
+      if (agM) filtered = filtered.filter(r => r.agent.toLowerCase() === decodeURIComponent(agM[1]).toLowerCase());
+      else if (eqM) filtered = filtered.filter(r => r.agent === decodeURIComponent(eqM[1]));
+      return jsonRes(filtered, filtered.length);
+    }
+    return jsonRes([]);
+  };
+
+  try {
+    delete require.cache[rpcPath];
+    const rpc = require('../api/rpc.js');
+    const mkToken = (role, email) => {
+      const p = Buffer.from(JSON.stringify({ role, email, exp: Date.now() + 60000 })).toString('base64url');
+      return p + '.' + crypto.createHmac('sha256', process.env.SUPABASE_SERVICE_ROLE_KEY).update(p).digest('base64url');
+    };
+    const agentATok = mkToken('agent', 'agenta@test.com');
+    const ghostTok = mkToken('agent', 'ghost@test.com');
+    const adminTok = mkToken('admin', 'admin@test.com');
+
+    const invoke = (method, ...args) => new Promise(resolve => {
+      rpc({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+
+    // Test 1: Login as Agent A -> resolves via Agents.email ('agent a'), returns ONLY Agent A leads, 0 unassigned
+    const p1 = await invoke('getAgentLeadsPageForSession', agentATok, { page: 1, pageSize: 30, includeLookups: true });
+    assert.equal(p1.ok, true);
+    assert.deepEqual(p1.data.map(l => l.id), ['L-A1', 'L-A2']);
+    assert.equal(p1.unassignedCount, 0);
+    assert.deepEqual(p1.agents, ['agent a']);
+
+    const pLegacy = await invoke('getLeadsPageDataForSession', agentATok);
+    assert.equal(pLegacy.ok, true);
+    assert.deepEqual(pLegacy.data.leads.map(l => l.id), ['L-A1', 'L-A2']);
+    assert.deepEqual(pLegacy.data.unassigned, []);
+    assert.equal(pLegacy.data.unassignedCount, 0);
+
+    // Test 2: Agent A attempts cross-agent / admin / unassigned queries -> blocked
+    assert.equal((await invoke('getAdminLeadsSummaryForSession', agentATok, {})).ok, false);
+    assert.equal((await invoke('getAdminAgentLeadsForSession', agentATok, 'Agent B', {})).ok, false);
+    assert.equal((await invoke('getUnassignedPageForSession', agentATok, {})).ok, false);
+    assert.equal((await invoke('getLeadDetailsForSession', agentATok, 'L-B1')).ok, false);
+    assert.equal((await invoke('getLeadDetailsForSession', agentATok, 'L-U1')).ok, false);
+
+    // Test 3: Agent A Aftersales -> Agent A Aftersales cases and closed leads ONLY
+    const asList = await invoke('getMyAftersalesCases', 'agenta@test.com', 'Agent', {});
+    assert.equal(asList.ok, true);
+    assert.deepEqual(asList.data.map(c => c.id), ['AS-A']);
+    const asElig = await invoke('getEligibleLeadsForAftersales', agentATok);
+    assert.equal(asElig.ok, true);
+    assert.deepEqual(asElig.data.map(l => l.id), ['L-A2']);
+
+    // Test 4: Unresolved Agent identity fails closed with 0 protected records
+    const gPage = await invoke('getAgentLeadsPageForSession', ghostTok, {});
+    assert.equal(gPage.ok, false);
+    assert.match(gPage.error, /Unable to resolve your Agent account/i);
+    assert.deepEqual(gPage.data, []);
+    const gDash = await invoke('getFastDashboardForSession', ghostTok);
+    assert.equal(gDash.ok, false);
+    assert.match(gDash.error, /Unable to resolve your Agent account/i);
+    const gAs = await invoke('getMyAftersalesCases', 'ghost@test.com', 'Agent', {});
+    assert.equal(gAs.ok, false);
+    assert.match(gAs.error, /Unable to resolve your Agent account/i);
+    assert.deepEqual(gAs.data, []);
+    const gElig = await invoke('getEligibleLeadsForAftersales', ghostTok);
+    assert.equal(gElig.ok, false);
+    assert.deepEqual(gElig.data, []);
+
+    // Test 5: Admin global access preserved
+    const admAll = await invoke('getAdminAgentLeadsForSession', adminTok, 'Agent B', {});
+    assert.equal(admAll.ok, true);
+    assert.deepEqual(admAll.data.map(l => l.id).sort(), ['L-B1', 'L-B2']);
+    const admAs = await invoke('getMyAftersalesCases', 'admin@test.com', 'Admin', {});
+    assert.equal(admAs.ok, true);
+    assert.equal(admAs.data.length, 2);
+    const admElig = await invoke('getEligibleLeadsForAftersales', adminTok);
+    assert.equal(admElig.ok, true);
+    assert.deepEqual(admElig.data.map(l => l.id), ['L-A2', 'L-B2']);
+
+    // Test 6: Direct RPC invocation as Agent A supplying opts.agent = 'Agent B' -> overridden to Agent A
+    const spoof = await invoke('getAgentLeadsPageForSession', agentATok, { agent: 'Agent B', page: 1, pageSize: 30 });
+    assert.equal(spoof.ok, true);
+    assert.deepEqual(spoof.data.map(l => l.id), ['L-A1', 'L-A2']);
+    assert.ok(observedLeadQueries.some(q => q.includes('agent=ilike.agent%20a')));
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});

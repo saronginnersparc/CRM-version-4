@@ -598,10 +598,25 @@ async function getLookups() {
   });
 }
 
+async function getCachedMasterAgents() {
+  return memoRead('master:agents', 20000, () => sbSelectAll('Agents', 'select=name,email,status,role,team'));
+}
+
 async function getAgentNameByEmail(email) {
-  const rows = await getCachedAgentsAccounts();
-  const found = rows.find(r => String(r.email || '').trim().toLowerCase() === String(email || '').trim().toLowerCase());
-  return found ? String(found.name || '').trim().toLowerCase() : '';
+  const idLower = String(email || '').trim().toLowerCase();
+  if (!idLower) return '';
+  let lookupEmail = idLower;
+  if (!lookupEmail.includes('@')) {
+    const accounts = await getCachedAgentsAccounts();
+    const acc = (accounts || []).find(r => matchAccountIdentifier(r, idLower));
+    if (!acc || !acc.email) return '';
+    lookupEmail = String(acc.email).trim().toLowerCase();
+  }
+  const masterAgents = await getCachedMasterAgents();
+  const canonical = (masterAgents || []).find(r =>
+    r && String(r.email || '').trim().toLowerCase() === lookupEmail
+  );
+  return canonical ? String(canonical.name || '').trim().toLowerCase() : '';
 }
 
 // App field name -> exact Master Sheet / Supabase column header (spaced / title-case headers).
@@ -961,6 +976,9 @@ async function getUnassignedPageForSession(token, options) {
   try {
     const session = verifySession(token);
     const isAdmin = session.role === 'admin';
+    if (!isAdmin) {
+      return { ok: false, error: 'Restricted to Admin accounts.', data: [], total: 0 };
+    }
     const userEmail = String(session.email || '').trim().toLowerCase();
     timing('accountCheckMs');
 
@@ -1075,19 +1093,16 @@ async function getFastDashboardForSession(token) {
     }).length;
   } else {
     const agentName = await getAgentNameByEmail(session.email);
-    const [agentRows, unassignedMeta] = await Promise.all([
-      agentName
-        ? sbSelectAll('GMerged_Leads', `${selectCols}&agent=ilike.${encodeURIComponent(agentName)}&order=db_created_at.asc,id.asc`)
-        : Promise.resolve([]),
-      sbFetch(
-        'GMerged_Leads?select=id&or=(agent.is.null,agent.eq.,agent.ilike.*unassigned*)&limit=1',
-        { headers: { Prefer: 'count=exact' }, withMeta: true }
-      ).catch(() => ({ contentRange: '', data: [] }))
-    ]);
+    if (!agentName) {
+      return {
+        ok: false,
+        error: 'Unable to resolve your Agent account. Please contact IT.',
+        data: { total: 0, budget: 0, unassignedCount: 0, stages: [], temperatures: [], recent: [], timeline: [] }
+      };
+    }
+    const agentRows = await sbSelectAll('GMerged_Leads', `${selectCols}&agent=ilike.${encodeURIComponent(agentName)}&order=db_created_at.asc,id.asc`);
     leads = agentRows.filter(r => !isInactiveLead(r) && String(r.agent || '').trim().toLowerCase() === agentName);
-    const cr = String((unassignedMeta && unassignedMeta.contentRange) || '');
-    const m = cr.match(/\/(\d+)$/);
-    unassignedCount = m ? Number(m[1]) : (Array.isArray(unassignedMeta && unassignedMeta.data) ? unassignedMeta.data.length : 0);
+    unassignedCount = 0;
   }
 
   const stageMap = {};
@@ -1126,11 +1141,16 @@ async function getLeadsPageDataForSession(token) {
   const session = verifySession(token);
   const isAdmin = session.role === 'admin';
   const agentName = isAdmin ? '' : await getAgentNameByEmail(session.email);
+  if (!isAdmin && !agentName) {
+    return {
+      ok: false,
+      error: 'Unable to resolve your Agent account. Please contact IT.',
+      data: { leads: [], unassigned: [], unassignedCount: 0, agents: [], projectModels: [], projectTcp: [], projectTcpOk: true, followUps: [] }
+    };
+  }
   const leadQuery = isAdmin
     ? `${LEAD_LIST_SELECT_LEAN}&order=db_created_at.asc,id.asc`
-    : (agentName
-      ? `${LEAD_LIST_SELECT_LEAN}&or=(agent.ilike.${encodeURIComponent(agentName)},agent.is.null,agent.eq.,agent.ilike.*unassigned*)&order=db_created_at.asc,id.asc`
-      : `${LEAD_LIST_SELECT_LEAN}&or=(agent.is.null,agent.eq.,agent.ilike.*unassigned*)&order=db_created_at.asc,id.asc`);
+    : `${LEAD_LIST_SELECT_LEAN}&agent=ilike.${encodeURIComponent(agentName)}&order=db_created_at.asc,id.asc`;
 
   const [allRaw, lookups] = await Promise.all([
     sbSelectAll('GMerged_Leads', leadQuery),
@@ -1139,18 +1159,20 @@ async function getLeadsPageDataForSession(token) {
   const all = allRaw.map(normalizeLeadFromDb).filter(r => !isInactiveLead(r));
   const leads = isAdmin
     ? all
-    : (agentName ? all.filter(r => String(r.agent || '').trim().toLowerCase() === agentName) : []);
-  const unassigned = all.filter(r => {
-    const a = String(r.agent || '').trim().toLowerCase();
-    return a === '' || a === 'unassigned';
-  });
+    : all.filter(r => String(r.agent || '').trim().toLowerCase() === agentName);
+  const unassigned = isAdmin
+    ? all.filter(r => {
+        const a = String(r.agent || '').trim().toLowerCase();
+        return a === '' || a === 'unassigned';
+      })
+    : [];
   return {
     ok: true,
     data: {
       leads,
       unassigned,
       unassignedCount: unassigned.length,
-      agents: (lookups.data && lookups.data.agents) || [],
+      agents: isAdmin ? ((lookups.data && lookups.data.agents) || []) : [agentName],
       projectModels: (lookups.data && lookups.data.projectModels) || [],
       projectTcp: (lookups.data && lookups.data.projectTcp) || [],
       projectTcpOk: lookups.data ? lookups.data.projectTcpOk !== false : true,
@@ -1166,7 +1188,7 @@ async function getAgentLeadsPageForSession(token, opts = {}) {
   const page = Math.max(1, Number(opts.page) || 1);
   const pageSize = Math.min(100, Math.max(1, Number(opts.pageSize) || 30));
   if (!agentName) {
-    return { ok: true, data: [], total: 0, page, pageSize, totalPages: 1, sortApplied: String(opts.sort || 'recent') };
+    return { ok: false, error: 'Unable to resolve your Agent account. Please contact IT.', data: [], total: 0, page, pageSize, totalPages: 1, sortApplied: String(opts.sort || 'recent') };
   }
 
   const parts = [
@@ -1218,15 +1240,9 @@ async function getAgentLeadsPageForSession(token, opts = {}) {
   parts.push(`offset=${offset}`);
 
   const queryUrl = `GMerged_Leads?${parts.join('&')}`;
-  const [resMeta, lookupsRes, unassignedMeta] = await Promise.all([
+  const [resMeta, lookupsRes] = await Promise.all([
     sbFetch(queryUrl, { headers: { Prefer: 'count=exact' }, withMeta: true }),
-    opts.includeLookups ? getLookups() : Promise.resolve(null),
-    opts.includeLookups
-      ? sbFetch('GMerged_Leads?select=id&or=(agent.is.null,agent.eq.,agent.ilike.*unassigned*)&limit=1', {
-          headers: { Prefer: 'count=exact' },
-          withMeta: true
-        }).catch(() => null)
-      : Promise.resolve(null)
+    opts.includeLookups ? getLookups() : Promise.resolve(null)
   ]);
 
   const rows = (Array.isArray(resMeta && resMeta.data) ? resMeta.data : [])
@@ -1245,18 +1261,14 @@ async function getAgentLeadsPageForSession(token, opts = {}) {
     page,
     pageSize,
     totalPages,
-    sortApplied: sort === 'az' || sort === 'za' ? sort : 'recent'
+    sortApplied: sort === 'az' || sort === 'za' ? sort : 'recent',
+    unassignedCount: 0
   };
   if (lookupsRes && lookupsRes.data) {
-    out.agents = lookupsRes.data.agents || [];
+    out.agents = [agentName];
     out.projectModels = lookupsRes.data.projectModels || [];
     out.projectTcp = lookupsRes.data.projectTcp || [];
     out.projectTcpOk = lookupsRes.data.projectTcpOk !== false;
-  }
-  if (unassignedMeta) {
-    const ucr = String(unassignedMeta.contentRange || '');
-    const um = ucr.match(/\/(\d+)$/);
-    out.unassignedCount = um ? Number(um[1]) : 0;
   }
   return out;
 }
@@ -1272,8 +1284,7 @@ async function getLeadDetailsForSession(token, leadId) {
   if (session.role !== 'admin') {
     const agentName = await getAgentNameByEmail(session.email);
     const owner = String(lead.agent || '').trim().toLowerCase();
-    const isUnassigned = owner === '' || owner === 'unassigned';
-    if (!isUnassigned && (!agentName || owner !== agentName)) {
+    if (!agentName || owner !== agentName) {
       return { ok: false, error: 'Not authorized to view this lead.' };
     }
   }
@@ -2674,14 +2685,10 @@ async function getMyAftersalesCases(userEmail, userRole, refreshOrOpts) {
     );
     if (!ok) return { ok: false, error: 'Not authorized.' };
   } else {
-    const agents = await getCachedAgentsAccounts();
-    const found = agents.find(a =>
-      String(a.email || '').trim().toLowerCase() === emailLower &&
-      String(a.status || 'active').trim().toLowerCase() === 'active'
-    );
-    if (!found) return { ok: false, error: 'Not authorized.' };
-    agentName = String(found.name || '').trim().toLowerCase();
-    if (!agentName) return { ok: true, data: [], pagination: { page: 1, pageSize: 10, total: 0, totalPages: 1 } };
+    agentName = await getAgentNameByEmail(emailLower);
+    if (!agentName) {
+      return { ok: false, error: 'Unable to resolve your Agent account. Please contact IT.', data: [], pagination: { page: 1, pageSize: 10, total: 0, totalPages: 1 } };
+    }
   }
 
   const listKey = `aftersales:list:${role === 'admin' ? 'admin' : agentName}`;
@@ -2801,17 +2808,15 @@ async function getMyAftersalesCases(userEmail, userRole, refreshOrOpts) {
   };
 }
 
-async function getEligibleLeadsForAftersales(userEmail) {
-  const emailLower = String(userEmail || '').trim().toLowerCase();
-  const admins = await sbSelectAll('Admin_Accounts', 'select=email,status');
-  const isAdmin = admins.some(a =>
-    String(a.email || '').trim().toLowerCase() === emailLower &&
-    String(a.status || 'active').trim().toLowerCase() === 'active'
-  );
+async function getEligibleLeadsForAftersales(token) {
+  const session = verifySession(token);
+  const isAdmin = session.role === 'admin';
   let agentName = '';
   if (!isAdmin) {
-    agentName = await getAgentNameByEmail(userEmail);
-    if (!agentName) return { ok: true, data: [] };
+    agentName = await getAgentNameByEmail(session.email);
+    if (!agentName) {
+      return { ok: false, error: 'Unable to resolve your Agent account. Please contact IT.', data: [] };
+    }
   }
 
   const closedStageOr = 'or=(stage.ilike.closed%20sale,stage.ilike.closed%20sales,stage.ilike.closed%20won,stage.ilike.closed,stage.ilike.converted,stage.ilike.sold)';
