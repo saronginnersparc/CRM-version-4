@@ -2320,7 +2320,130 @@ test('Agent Role Data Isolation: fail-closed canonical Agents.email resolution a
     const spoof = await invoke('getAgentLeadsPageForSession', agentATok, { agent: 'Agent B', page: 1, pageSize: 30 });
     assert.equal(spoof.ok, true);
     assert.deepEqual(spoof.data.map(l => l.id), ['L-A1', 'L-A2']);
-    assert.ok(observedLeadQueries.some(q => q.includes('agent=ilike.agent%20a')));
+    assert.ok(observedLeadQueries.some(q => q.includes('agent.ilike.agent%20a') || q.includes('agent=ilike.agent%20a')));
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});
+
+test('Canonical Agent Identity: Cynthia mismatch (Agents vs Agent_Accounts) resolves via phone & scopes Leads/Aftersales', async () => {
+  const crypto = require('node:crypto');
+  const agentIdentity = require('../lib/agent-identity');
+  const lp = require('../lib/landing-pages');
+  const rpcPath = require.resolve('../api/rpc.js');
+  const prevRpc = require.cache[rpcPath];
+  const prevFetch = global.fetch;
+  const oldEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY
+  };
+
+  process.env.SUPABASE_URL = 'https://sb.example.test';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb-test-service-key-cynthia';
+
+  const masterAgents = [
+    { _sheet_row: 10, name: 'Cynthia Martin', email: 'martincynthia9210@gmail.com', contact: '9649080029', status: 'Active', role: 'Agent' },
+    { _sheet_row: 11, name: 'Erwin Baguioan', email: 'irwindgonzales6@gmail.com', contact: '9171112222', status: 'Active', role: 'Agent' }
+  ];
+  const agentAccounts = [
+    { id: 'U010', name: 'Cynthia Mabilin Martin', email: 'mommypropertyfinder@gmail.com', phone: '9649080029', status: 'active' },
+    { id: 'U011', name: 'Erwin Baguioan', email: 'irwindgonzales6@gmail.com', phone: '9171112222', status: 'active' }
+  ];
+  const leadsDb = [
+    { id: 'LP-TEST-1207', name: 'CRM LP TEST 1207', agent: 'Cynthia Mabilin Martin', originalAgent: 'Cynthia Mabilin Martin', stage: 'Inquiry Stage', db_created_at: '2026-12-07T00:00:00Z' },
+    { id: 'L-CYN-OLD1', name: 'Legacy Lead 1', agent: 'Cynthia Martin', originalAgent: 'Cynthia Martin', stage: 'Qualifying Stage', db_created_at: '2026-12-01T00:00:00Z' },
+    { id: 'L-CYN-OLD2', name: 'Legacy Lead 2', agent: 'Cynthia M. Martin', originalAgent: 'Cynthia M. Martin', stage: 'Closed Sales', db_created_at: '2026-12-02T00:00:00Z' },
+    { id: 'L-ERW-1', name: 'Erwin Lead', agent: 'Erwin Baguioan', originalAgent: 'Erwin Baguioan', stage: 'Inquiry Stage', db_created_at: '2026-12-03T00:00:00Z' }
+  ];
+  const aftersalesDb = [
+    { _sheet_row: 1, id: 'AS-CYN', leadId: 'L-CYN-EXISTING', buyerName: 'Legacy Lead 2', agent: 'Cynthia Mabilin Martin', clientReferenceCode: 'REF-CYN' },
+    { _sheet_row: 2, id: 'AS-ERW', leadId: 'L-ERW-9', buyerName: 'Erwin Buyer', agent: 'Erwin Baguioan', clientReferenceCode: 'REF-ERW' }
+  ];
+
+  // Unit check: resolveAccountToCanonicalAgent + Landing Page resolveCanonicalAgent
+  const resolved = agentIdentity.resolveAccountToCanonicalAgent(agentAccounts[0], masterAgents, []);
+  assert.equal(resolved.ok, true);
+  assert.equal(resolved.matchMethod, 'phone');
+  assert.equal(resolved.canonical.email, 'martincynthia9210@gmail.com');
+  assert.ok(resolved.aliases.includes('cynthia martin'));
+  assert.ok(resolved.aliases.includes('cynthia mabilin martin'));
+  assert.ok(resolved.aliases.includes('cynthia m. martin'));
+
+  const lpRes = lp.resolveCanonicalAgent({ agentLabel: 'Cynthia Mabilin Martin', canonicalAgentEmail: '' }, masterAgents, agentAccounts);
+  assert.equal(lpRes.ok, true);
+  assert.equal(lpRes.email, 'martincynthia9210@gmail.com');
+
+  const persistedLinks = [];
+  global.fetch = async (url, opts) => {
+    const u = String(url);
+    const jsonRes = (data, rangeTotal) => ({
+      ok: true,
+      status: 200,
+      headers: { get: (h) => (String(h).toLowerCase() === 'content-range' && rangeTotal !== undefined ? `0-0/${rangeTotal}` : null) },
+      text: async () => JSON.stringify(data)
+    });
+    if (u.includes('docs.google.com/spreadsheets') && u.includes('sheet=Buyers')) {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () => 'google.visualization.Query.setResponse(' + JSON.stringify({
+          status: 'ok',
+          table: {
+            cols: [{ label: 'ClientReferenceCode' }, { label: 'AccountStatus' }],
+            rows: [{ c: [{ v: 'REF-CYN' }, { v: 'ACTIVE' }] }, { c: [{ v: 'REF-ERW' }, { v: 'ACTIVE' }] }]
+          }
+        }) + ');'
+      };
+    }
+    if (u.includes('/rest/v1/Agents?')) return jsonRes(masterAgents);
+    if (u.includes('/rest/v1/Agent_Accounts?')) return jsonRes(agentAccounts);
+    if (u.includes('/rest/v1/Project%20Models?')) return jsonRes([]);
+    if (u.includes('/rest/v1/Facebook_Post_Log') && opts && opts.method === 'POST') {
+      const body = JSON.parse(opts.body);
+      persistedLinks.push(JSON.parse(body[0].submission));
+      return jsonRes([]);
+    }
+    if (u.includes('/rest/v1/Aftersales_Tracker?')) {
+      const hasCynthia = u.includes('cynthia%20martin') && u.includes('cynthia%20mabilin%20martin');
+      return jsonRes(hasCynthia ? aftersalesDb.filter(r => /cynthia/i.test(r.agent)) : aftersalesDb);
+    }
+    if (u.includes('/rest/v1/GMerged_Leads?')) {
+      const hasCynthia = u.includes('cynthia%20martin') && u.includes('cynthia%20mabilin%20martin');
+      const filtered = hasCynthia ? leadsDb.filter(r => /cynthia/i.test(r.agent)) : leadsDb;
+      return jsonRes(filtered, filtered.length);
+    }
+    return jsonRes([]);
+  };
+
+  try {
+    delete require.cache[rpcPath];
+    const rpc = require('../api/rpc.js');
+    const mkToken = (role, email) => {
+      const p = Buffer.from(JSON.stringify({ role, email, exp: Date.now() + 60000 })).toString('base64url');
+      return p + '.' + crypto.createHmac('sha256', process.env.SUPABASE_SERVICE_ROLE_KEY).update(p).digest('base64url');
+    };
+    const cynthiaTok = mkToken('agent', 'mommypropertyfinder@gmail.com');
+    const invoke = (method, ...args) => new Promise(resolve => {
+      rpc({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+
+    const page = await invoke('getAgentLeadsPageForSession', cynthiaTok, { page: 1, pageSize: 30 });
+    assert.equal(page.ok, true);
+    assert.deepEqual(page.data.map(l => l.id).sort(), ['L-CYN-OLD1', 'L-CYN-OLD2', 'LP-TEST-1207']);
+    assert.equal(page.data.some(l => l.id === 'L-ERW-1'), false);
+
+    const asList = await invoke('getMyAftersalesCases', 'mommypropertyfinder@gmail.com', 'Agent', {});
+    assert.equal(asList.ok, true);
+    assert.deepEqual(asList.data.map(c => c.id), ['AS-CYN']);
+
+    const asElig = await invoke('getEligibleLeadsForAftersales', cynthiaTok);
+    assert.equal(asElig.ok, true);
+    assert.deepEqual(asElig.data.map(l => l.id), ['L-CYN-OLD2']);
+
+    assert.ok(persistedLinks.some(l => l.accountId === 'U010' && l.canonicalAgentEmail === 'martincynthia9210@gmail.com'));
   } finally {
     global.fetch = prevFetch;
     for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
