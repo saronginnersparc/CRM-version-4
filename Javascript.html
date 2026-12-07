@@ -2079,18 +2079,14 @@
     var fields = [
       { key: 'name', placeholder: 'Name', required: true },
       { key: 'email', placeholder: 'Email', required: true },
-      { key: 'contact', placeholder: 'Phone / Mobile', required: false },
-      { key: 'createdAt', placeholder: 'Timestamp / FirstSeenDate', required: false },
-      { key: 'budget', placeholder: 'Budget', required: false },
-      { key: 'location', placeholder: 'Location', required: false },
-      { key: 'property', placeholder: 'Property', required: false }
+      { key: 'contact', placeholder: 'Phone / Mobile', required: false }
     ];
     fields.forEach(function (f) {
       var wrap = document.getElementById('it-lp-map-' + f.key + '-wrap');
       if (!wrap) return;
       var cur = hm[f.key] != null ? String(hm[f.key]) : '';
       if (headers && headers.length) {
-        var opts = '<option value="">' + (f.required ? '— Select column —' : '— None / Auto —') + '</option>';
+        var opts = '<option value="">' + (f.required ? '— Select column —' : '— None / Optional —') + '</option>';
         var matched = '';
         headers.forEach(function (h) {
           if (!matched && cur && h.toLowerCase() === cur.toLowerCase()) matched = h;
@@ -2098,10 +2094,6 @@
         if (!matched && f.key === 'name') matched = headers.find(function (h) { return /^(full\s*name|name|customer\s*name|client\s*name|buyer\s*name|first\s*name)$/i.test(h); }) || '';
         if (!matched && f.key === 'email') matched = headers.find(function (h) { return /^(email|email\s*address)$/i.test(h); }) || '';
         if (!matched && f.key === 'contact') matched = headers.find(function (h) { return /^(phone|mobile|mobile\s*number|contact\s*number|contact\s*no\.?)$/i.test(h); }) || '';
-        if (!matched && f.key === 'createdAt') matched = headers.find(function (h) { return /^(timestamp|firstseendate|first\s*seen\s*date|date\s*submitted|created\s*at)$/i.test(h); }) || '';
-        if (!matched && f.key === 'budget') matched = headers.find(function (h) { return /^budget$/i.test(h); }) || '';
-        if (!matched && f.key === 'location') matched = headers.find(function (h) { return /^(location|preferred\s*location|preferred\s*area)$/i.test(h); }) || '';
-        if (!matched && f.key === 'property') matched = headers.find(function (h) { return /^(property|property\s*type|property\s*interest)$/i.test(h); }) || '';
         headers.forEach(function (h) {
           var sel = (h === matched) ? ' selected' : '';
           opts += '<option value="' + escapeHtml(h) + '"' + sel + '>' + escapeHtml(h) + '</option>';
@@ -2279,11 +2271,7 @@
       headerMap: {
         name: val('it-lp-map-name'),
         email: val('it-lp-map-email'),
-        contact: val('it-lp-map-contact'),
-        createdAt: val('it-lp-map-createdAt'),
-        budget: val('it-lp-map-budget'),
-        location: val('it-lp-map-location'),
-        property: val('it-lp-map-property')
+        contact: val('it-lp-map-contact')
       }
     };
   }

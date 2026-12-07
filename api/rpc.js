@@ -9367,11 +9367,7 @@ async function saveLandingPageSource(token, data = {}) {
     headerMap: {
       name: nameHeader,
       email: emailHeader,
-      contact: String(hm.contact || '').trim(),
-      createdAt: String(hm.createdAt || '').trim(),
-      budget: String(hm.budget || '').trim(),
-      location: String(hm.location || '').trim(),
-      property: String(hm.property || '').trim()
+      contact: String(hm.contact || '').trim()
     },
     enabled,
     excluded,
