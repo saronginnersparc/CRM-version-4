@@ -1889,6 +1889,178 @@
 
   var IT_LP_DETECTED_HEADERS_ = [];
   var IT_LP_DETECTED_TABS_ = [];
+  var IT_LP_AGENT_HIGHLIGHT_ = -1;
+  var IT_LP_AGENT_FILTERED_ = [];
+
+  function getItLpAgentAccounts_() {
+    var list = (IT_LP_STATUS_CACHE_ && Array.isArray(IT_LP_STATUS_CACHE_.agentAccounts)) ? IT_LP_STATUS_CACHE_.agentAccounts : [];
+    return list;
+  }
+
+  function findItLpCanonicalAgent_(row) {
+    if (!row) return null;
+    var accounts = getItLpAgentAccounts_();
+    var tid = String(row.agentAccountId || '').trim();
+    var tem = String(row.canonicalAgentEmail || '').trim().toLowerCase();
+    var tname = String(row.agentLabel || '').trim().toLowerCase();
+    if (tid) {
+      var byId = accounts.find(function (a) { return String(a.id || '').trim() === tid; });
+      if (byId) return byId;
+    }
+    if (tem) {
+      var byEm = accounts.find(function (a) { return String(a.email || '').trim().toLowerCase() === tem; });
+      if (byEm) return byEm;
+    }
+    if (tname && tname.indexOf(',') === -1 && tname.indexOf('/') === -1) {
+      var matches = accounts.filter(function (a) { return String(a.name || '').trim().toLowerCase() === tname; });
+      if (matches.length === 1) return matches[0];
+    }
+    return null;
+  }
+
+  function setItLpAgentWarning_(msg) {
+    var w = document.getElementById('it-lp-agent-warning');
+    if (!w) return;
+    if (!msg) { w.hidden = true; w.textContent = ''; return; }
+    w.hidden = false;
+    w.textContent = msg;
+  }
+
+  function selectItLpAgent_(acc) {
+    var searchEl = document.getElementById('it-lp-add-agent-search');
+    var nameEl = document.getElementById('it-lp-add-agent');
+    var emailEl = document.getElementById('it-lp-add-agent-email');
+    var idEl = document.getElementById('it-lp-add-agent-id');
+    var clearBtn = document.getElementById('it-lp-agent-clear');
+    var dd = document.getElementById('it-lp-agent-dropdown');
+
+    if (!acc) {
+      if (searchEl) searchEl.value = '';
+      if (nameEl) nameEl.value = '';
+      if (emailEl) emailEl.value = '';
+      if (idEl) idEl.value = '';
+      if (clearBtn) clearBtn.hidden = true;
+      setItLpAgentWarning_('');
+    } else {
+      var isActive = String(acc.status || 'active').toLowerCase() === 'active';
+      if (searchEl) searchEl.value = acc.name || acc.email || '';
+      if (nameEl) nameEl.value = acc.name || acc.email || '';
+      if (emailEl) emailEl.value = acc.email || '';
+      if (idEl) idEl.value = acc.id || '';
+      if (clearBtn) clearBtn.hidden = false;
+      setItLpAgentWarning_(isActive ? '' : 'Inactive Agent: this source currently references an inactive Agent account.');
+    }
+    if (dd) dd.hidden = true;
+    if (searchEl) searchEl.setAttribute('aria-expanded', 'false');
+    IT_LP_AGENT_HIGHLIGHT_ = -1;
+  }
+
+  function clearItLpAgentSelection_() {
+    selectItLpAgent_(null);
+    var searchEl = document.getElementById('it-lp-add-agent-search');
+    if (searchEl) {
+      searchEl.focus();
+      renderItLpAgentDropdown_('');
+    }
+  }
+
+  function renderItLpAgentDropdown_(query) {
+    var dd = document.getElementById('it-lp-agent-dropdown');
+    var searchEl = document.getElementById('it-lp-add-agent-search');
+    var curEmail = String((document.getElementById('it-lp-add-agent-email') || {}).value || '').toLowerCase();
+    if (!dd) return;
+
+    var q = String(query || '').trim().toLowerCase();
+    var all = getItLpAgentAccounts_();
+    var visible = all.filter(function (a) {
+      var isActive = String(a.status || 'active').toLowerCase() === 'active';
+      var isSelectedInactive = !isActive && curEmail && String(a.email || '').toLowerCase() === curEmail;
+      if (!isActive && !isSelectedInactive) return false;
+      if (!q) return true;
+      return String(a.name || '').toLowerCase().indexOf(q) !== -1 ||
+        String(a.email || '').toLowerCase().indexOf(q) !== -1;
+    });
+
+    IT_LP_AGENT_FILTERED_ = visible;
+    if (!visible.length) {
+      dd.innerHTML = '<div class="lp-agent-empty">No matching active CRM Agents found.</div>';
+    } else {
+      dd.innerHTML = visible.map(function (a, idx) {
+        var isActive = String(a.status || 'active').toLowerCase() === 'active';
+        var cls = 'lp-agent-option' + (idx === IT_LP_AGENT_HIGHLIGHT_ ? ' is-active' : '');
+        var badge = isActive ? '' : ' <span class="lp-badge lp-badge-disabled" style="font-size:10px;padding:1px 6px;">Inactive Agent</span>';
+        return '<button type="button" class="' + cls + '" role="option" data-lp-agent-idx="' + idx + '">' +
+          '<span class="lp-agent-option-name">' + escapeHtml(a.name || a.email) + badge + '</span>' +
+          '<span class="lp-agent-option-email">' + escapeHtml(a.email || '') + '</span>' +
+        '</button>';
+      }).join('');
+    }
+    dd.hidden = false;
+    if (searchEl) searchEl.setAttribute('aria-expanded', 'true');
+  }
+
+  (function initItLpAgentCombo_() {
+    document.addEventListener('focusin', function (e) {
+      if (e.target && e.target.id === 'it-lp-add-agent-search') {
+        IT_LP_AGENT_HIGHLIGHT_ = -1;
+        renderItLpAgentDropdown_(e.target.value);
+      }
+    });
+    document.addEventListener('input', function (e) {
+      if (e.target && e.target.id === 'it-lp-add-agent-search') {
+        var nameEl = document.getElementById('it-lp-add-agent');
+        var emailEl = document.getElementById('it-lp-add-agent-email');
+        var idEl = document.getElementById('it-lp-add-agent-id');
+        var clearBtn = document.getElementById('it-lp-agent-clear');
+        if (nameEl) nameEl.value = '';
+        if (emailEl) emailEl.value = '';
+        if (idEl) idEl.value = '';
+        if (clearBtn) clearBtn.hidden = !e.target.value;
+        IT_LP_AGENT_HIGHLIGHT_ = 0;
+        renderItLpAgentDropdown_(e.target.value);
+      }
+    });
+    document.addEventListener('keydown', function (e) {
+      if (!e.target || e.target.id !== 'it-lp-add-agent-search') return;
+      var dd = document.getElementById('it-lp-agent-dropdown');
+      if (!dd || dd.hidden) {
+        if (e.key === 'ArrowDown') { renderItLpAgentDropdown_(e.target.value); e.preventDefault(); }
+        return;
+      }
+      var len = IT_LP_AGENT_FILTERED_.length;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (len) { IT_LP_AGENT_HIGHLIGHT_ = (IT_LP_AGENT_HIGHLIGHT_ + 1) % len; renderItLpAgentDropdown_(e.target.value); }
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (len) { IT_LP_AGENT_HIGHLIGHT_ = (IT_LP_AGENT_HIGHLIGHT_ - 1 + len) % len; renderItLpAgentDropdown_(e.target.value); }
+      } else if (e.key === 'Enter') {
+        if (len && IT_LP_AGENT_HIGHLIGHT_ >= 0 && IT_LP_AGENT_HIGHLIGHT_ < len) {
+          e.preventDefault();
+          selectItLpAgent_(IT_LP_AGENT_FILTERED_[IT_LP_AGENT_HIGHLIGHT_]);
+        }
+      } else if (e.key === 'Escape') {
+        dd.hidden = true;
+        e.target.setAttribute('aria-expanded', 'false');
+      }
+    });
+    document.addEventListener('mousedown', function (e) {
+      var opt = e.target && e.target.closest && e.target.closest('[data-lp-agent-idx]');
+      if (opt) {
+        e.preventDefault();
+        var idx = Number(opt.getAttribute('data-lp-agent-idx'));
+        if (IT_LP_AGENT_FILTERED_[idx]) selectItLpAgent_(IT_LP_AGENT_FILTERED_[idx]);
+        return;
+      }
+      var combo = document.getElementById('it-lp-agent-combo');
+      var dd = document.getElementById('it-lp-agent-dropdown');
+      if (combo && dd && !dd.hidden && !combo.contains(e.target)) {
+        dd.hidden = true;
+        var s = document.getElementById('it-lp-add-agent-search');
+        if (s) s.setAttribute('aria-expanded', 'false');
+      }
+    });
+  })();
 
   function renderItLpMappingControls_(headers, currentMap) {
     var hm = currentMap || {};
@@ -1954,7 +2126,21 @@
     var row = key ? reg.find(function (r) { return r.key === key; }) : null;
 
     document.getElementById('it-lp-edit-key').value = row ? row.key : '';
-    document.getElementById('it-lp-add-agent').value = row ? (row.agentLabel || '') : '';
+    if (row) {
+      var matchedAcc = findItLpCanonicalAgent_(row);
+      if (matchedAcc) {
+        selectItLpAgent_(matchedAcc);
+      } else {
+        selectItLpAgent_(null);
+        if (row.agentLabel) {
+          var sEl = document.getElementById('it-lp-add-agent-search');
+          if (sEl) sEl.value = row.agentLabel;
+          setItLpAgentWarning_('Current owner "' + row.agentLabel + '" does not match a single canonical Agent account. Please select a valid CRM Agent.');
+        }
+      }
+    } else {
+      selectItLpAgent_(null);
+    }
     document.getElementById('it-lp-add-family').value = row ? (row.family || 'LEADS_LANDING_PAGE') : 'LEADS_LANDING_PAGE';
     document.getElementById('it-lp-add-label').value = row ? (row.label || '') : '';
     document.getElementById('it-lp-add-url').value = row ? (row.spreadsheetId || '') : '';
@@ -2065,6 +2251,8 @@
     return {
       key: val('it-lp-edit-key'),
       agentLabel: val('it-lp-add-agent'),
+      canonicalAgentEmail: val('it-lp-add-agent-email'),
+      agentAccountId: val('it-lp-add-agent-id'),
       family: val('it-lp-add-family'),
       label: val('it-lp-add-label'),
       spreadsheetUrlOrId: val('it-lp-add-url'),
@@ -2178,6 +2366,10 @@
 
     var payload = collectItLpModalPayload_();
     payload.mode = mode || 'save';
+    if (!payload.canonicalAgentEmail && !payload.agentAccountId) {
+      if (errEl) { errEl.hidden = false; errEl.textContent = 'Please select a valid CRM Agent.'; }
+      return;
+    }
     if (saveBtn) saveBtn.disabled = true;
     if (enBtn) enBtn.disabled = true;
 

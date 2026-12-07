@@ -1399,10 +1399,20 @@
             <div class="gfb-form-grid">
               <div class="field">
                 <div class="lp-label-row">
-                  <label for="it-lp-add-agent">Agent *</label>
-                  <button type="button" class="lp-help-btn" aria-label="Agent help" data-lp-help="Select the CRM Agent who owns this landing page. Leads imported from this source will initially be assigned to this Agent.">?</button>
+                  <label for="it-lp-add-agent-search">Agent *</label>
+                  <button type="button" class="lp-help-btn" aria-label="Agent help" data-lp-help="Select the CRM Agent who owns this landing page. Leads imported from this source will initially be assigned to this Agent. Only valid CRM Agent accounts can be selected.">?</button>
                 </div>
-                <input type="text" id="it-lp-add-agent" placeholder="e.g. Cynthia Mabilin Martin" />
+                <div class="lp-agent-combo" id="it-lp-agent-combo">
+                  <div class="lp-agent-input-wrap">
+                    <input type="text" id="it-lp-add-agent-search" placeholder="Select an Agent" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="it-lp-agent-dropdown" />
+                    <button type="button" class="lp-agent-clear" id="it-lp-agent-clear" aria-label="Clear selected Agent" hidden onclick="clearItLpAgentSelection_()">&times;</button>
+                  </div>
+                  <div class="lp-agent-dropdown" id="it-lp-agent-dropdown" role="listbox" hidden></div>
+                </div>
+                <input type="hidden" id="it-lp-add-agent" value="" />
+                <input type="hidden" id="it-lp-add-agent-email" value="" />
+                <input type="hidden" id="it-lp-add-agent-id" value="" />
+                <div id="it-lp-agent-warning" class="lp-agent-warning" hidden></div>
               </div>
               <div class="field">
                 <div class="lp-label-row">

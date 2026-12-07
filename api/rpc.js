@@ -9024,7 +9024,18 @@ async function runLandingPageSync(token, opts = {}) {
 async function getLandingPageSyncStatus(token) {
   const user = verifyItRoleForFbPages_(token);
   if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
-  const rows = await sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.desc').catch(() => []);
+  const [rows, rawAgentAccounts] = await Promise.all([
+    sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.desc').catch(() => []),
+    sbSelectAll('Agent_Accounts', 'select=id,name,email,status&order=name.asc').catch(() => [])
+  ]);
+  const agentAccounts = (Array.isArray(rawAgentAccounts) ? rawAgentAccounts : [])
+    .filter(a => a && (a.email || a.name))
+    .map(a => ({
+      id: String(a.id || '').trim(),
+      name: String(a.name || a.email || '').trim(),
+      email: String(a.email || '').trim().toLowerCase(),
+      status: String(a.status || 'active').trim().toLowerCase()
+    }));
   let state = { updatedAt: '', sources: {} };
   const customSources = [];
   for (const r of rows) {
@@ -9046,6 +9057,8 @@ async function getLandingPageSyncStatus(token) {
       family: s.family,
       sourceType: s.sourceType,
       agentLabel: s.agentLabel,
+      canonicalAgentEmail: s.canonicalAgentEmail || '',
+      agentAccountId: s.agentAccountId || '',
       label: s.label,
       tabName: s.tabName || '',
       spreadsheetId: s.spreadsheetId || '',
@@ -9080,7 +9093,7 @@ async function getLandingPageSyncStatus(token) {
     blockedOrNeedsMapping: registry.filter(s => !s.enabled && !s.excluded).length,
     errors: totalErrors
   };
-  return { ok: true, summary, lastSync: state.updatedAt || '', sources: srcStates, registry };
+  return { ok: true, summary, lastSync: state.updatedAt || '', sources: srcStates, registry, agentAccounts };
 }
 
 async function inspectLandingPageSource(token, data = {}) {
@@ -9113,7 +9126,6 @@ async function saveLandingPageSource(token, data = {}) {
 
   const existingKey = String((data && data.key) || '').trim();
   const mode = String((data && data.mode) || 'save').trim();
-  const agentLabel = String((data && data.agentLabel) || '').trim();
   const label = String((data && data.label) || '').trim();
   const family = String((data && data.family) || 'LEADS_LANDING_PAGE').trim().toUpperCase();
   const tabName = String((data && data.tabName) || '').trim();
@@ -9122,7 +9134,12 @@ async function saveLandingPageSource(token, data = {}) {
   const nameHeader = String(hm.name || '').trim();
   const emailHeader = String(hm.email || '').trim();
 
-  if (!agentLabel) return { ok: false, error: 'Agent is required.' };
+  const rawAgentAccounts = await sbSelectAll('Agent_Accounts', 'select=id,name,email,status').catch(() => []);
+  const canonicalAgent = landingPages.resolveCanonicalAgentSelection(data, rawAgentAccounts);
+  if (!canonicalAgent.ok) {
+    return { ok: false, error: canonicalAgent.error || 'Please select a valid CRM Agent.' };
+  }
+  const agentLabel = canonicalAgent.name;
   if (!label) return { ok: false, error: 'Landing Page Name is required.' };
 
   const isRecruitment = family === 'RECRUITMENT';
@@ -9133,6 +9150,9 @@ async function saveLandingPageSource(token, data = {}) {
   const hasRequiredMapping = !!(parsedRef.spreadsheetId && parsedRef.gid !== null && nameHeader && emailHeader);
   if (mode === 'save_and_enable') {
     if (isRecruitment) return { ok: false, error: 'Recruitment sources are permanently excluded from CRM buyer sync.' };
+    if (!canonicalAgent.active) {
+      return { ok: false, error: 'Selected CRM Agent account is inactive. Please select an active CRM Agent before enabling.' };
+    }
     if (!hasRequiredMapping) {
       return { ok: false, error: 'Complete Spreadsheet URL/ID, numeric gid, Name column, and Email column before enabling.' };
     }
@@ -9195,8 +9215,8 @@ async function saveLandingPageSource(token, data = {}) {
     family,
     sourceType: isRecruitment ? 'RECRUITMENT' : 'BUYER_LEAD',
     agentLabel,
-    canonicalAgentEmail: '',
-    agentAccountId: '',
+    canonicalAgentEmail: canonicalAgent.email,
+    agentAccountId: canonicalAgent.id,
     spreadsheetId: parsedRef.spreadsheetId || '',
     gid: parsedRef.gid,
     tabName: tabName || (parsedRef.gid !== null ? `gid_${parsedRef.gid}` : ''),
