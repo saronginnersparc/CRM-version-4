@@ -8057,6 +8057,71 @@ async function getMirrorSyncStatus(token) {
   }
 }
 
+let MIRROR_CANCEL_MEM_ = null;
+
+async function setMirrorCancelFlag(runId) {
+  const payload = { runId: String(runId || ''), requestedAt: new Date().toISOString() };
+  MIRROR_CANCEL_MEM_ = payload;
+  if (process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      await sbFetchInner('Facebook_Post_Log?page_id=eq.MIRROR_CANCEL_FLAG', { method: 'DELETE' }).catch(() => {});
+      await sbFetchInner('Facebook_Post_Log', {
+        method: 'POST',
+        body: {
+          page_id: 'MIRROR_CANCEL_FLAG',
+          submission: JSON.stringify(payload),
+          created_at: payload.requestedAt
+        }
+      });
+    } catch {}
+  }
+}
+
+async function isMirrorCancelRequested(runId) {
+  const checkMatch = (flag) => {
+    if (!flag) return false;
+    if (flag.requestedAt && (Date.now() - Date.parse(flag.requestedAt) > 300000)) return false;
+    return !flag.runId || !runId || flag.runId === String(runId);
+  };
+  if (checkMatch(MIRROR_CANCEL_MEM_)) return true;
+  if (process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      const rows = await sbFetchInner('Facebook_Post_Log?page_id=eq.MIRROR_CANCEL_FLAG&select=submission&order=created_at.desc&limit=1');
+      if (Array.isArray(rows) && rows.length && rows[0].submission) {
+        const parsed = JSON.parse(rows[0].submission);
+        if (checkMatch(parsed)) {
+          MIRROR_CANCEL_MEM_ = parsed;
+          return true;
+        }
+      }
+    } catch {}
+  }
+  return false;
+}
+
+async function clearMirrorCancelFlag() {
+  MIRROR_CANCEL_MEM_ = null;
+  if (process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    await sbFetchInner('Facebook_Post_Log?page_id=eq.MIRROR_CANCEL_FLAG', { method: 'DELETE' }).catch(() => {});
+  }
+}
+
+async function cancelBackupMirror(token) {
+  try {
+    const s = verifySession(token);
+    if (s.role !== 'it') {
+      return { ok: false, error: 'Restricted to IT accounts.' };
+    }
+    return await mirror.cancelRun({
+      dest: mirrorDestination(),
+      requestCancel: setMirrorCancelFlag,
+      clearCancelled: clearMirrorCancelFlag
+    });
+  } catch (e) {
+    return { ok: false, error: String(e.message || 'Unable to cancel database sync.').replace(/secret|token|key/gi, '[redacted]') };
+  }
+}
+
 async function runItManualSync(token) {
   const s = verifySession(token);
   if (s.role !== 'it') {
@@ -8066,7 +8131,9 @@ async function runItManualSync(token) {
     origin: 'manual',
     mode: 'delta',
     dest: mirrorDestination(),
-    read: readMirrorSource
+    read: readMirrorSource,
+    isCancelled: (run) => isMirrorCancelRequested(run && run.runId),
+    clearCancelled: () => clearMirrorCancelFlag()
   });
   invalidateMemo('mirrorTab:');
   return res;
@@ -9767,7 +9834,8 @@ const HANDLERS = {
   previewLandingPageSource,
   saveLandingPageSource,
   getRecruitmentRecordsForSession,
-  syncRecruitmentSourcesForSession
+  syncRecruitmentSourcesForSession,
+  cancelBackupMirror
 };
 
 module.exports = async function handler(req, res) {

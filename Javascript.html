@@ -1320,7 +1320,7 @@
       (cfg.enabled || []).forEach(function (t) {
         var cp = tableCheckpoints[t.name] || (t.name === 'GMerged_Leads' && report.verified ? { timestamp: report.verified.timestamp, upper: report.verified.upper } : null);
         var rep = tableReports[t.name] || {};
-        var st = rep.status === 'FAILED' || rep.status === 'PARTIAL' ? 'Attention Required' : (cp ? 'Synced' : 'Never Verified');
+        var st = rep.status === 'FAILED' || rep.status === 'PARTIAL' ? 'Attention Required' : (rep.status === 'CANCELLED' ? 'Cancelled' : (cp ? 'Synced' : 'Never Verified'));
         rows.push({
           table: t.name,
           enabled: true,
@@ -1356,7 +1356,7 @@
     body.innerHTML = rows.map(function (r) {
       var tone = r.status === 'Synced' ? 'green'
         : (r.status === 'Mismatch' || r.status === 'Error' || r.status === 'Attention Required') ? 'red'
-        : r.status === 'Blocked' ? 'yellow' : 'gray';
+        : (r.status === 'Blocked' || r.status === 'Cancelled') ? 'yellow' : 'gray';
       var sbText = r.sourceCount == null ? 'Click Verify' : Number(r.sourceCount).toLocaleString();
       var shText = r.sheetCount == null ? 'Click Verify' : Number(r.sheetCount).toLocaleString();
       var syncText = r.lastSyncedAt ? formatItDateTime_(r.lastSyncedAt) : '—';
@@ -1387,8 +1387,8 @@
     var report = res.mirrorReport || {};
     var autoRun = report.automatic || null;
     var manRun = report.manual || null;
-    var activeRun = (autoRun && (autoRun.status === 'STARTED' || autoRun.status === 'BUSY')) ? autoRun
-      : (manRun && (manRun.status === 'STARTED' || manRun.status === 'BUSY')) ? manRun : null;
+    var activeRun = (autoRun && (autoRun.status === 'STARTED' || autoRun.status === 'RUNNING' || autoRun.status === 'CANCELLING' || autoRun.status === 'BUSY')) ? autoRun
+      : (manRun && (manRun.status === 'STARTED' || manRun.status === 'RUNNING' || manRun.status === 'CANCELLING' || manRun.status === 'BUSY')) ? manRun : null;
     var verifyHealth = IT_VERIFY_CACHE_ && IT_VERIFY_CACHE_.overallHealth;
     var enabledProblem = false;
     var tableReports = report.tableReports || {};
@@ -1489,18 +1489,31 @@
 
     // Active Run Recovery & Completion Persistence
     var cfgEnabled = (res.mirrorTablesConfig && res.mirrorTablesConfig.enabled) || [];
+    var cancelBtn = document.getElementById('it-btn-cancel-sync');
+    var syncBtn = document.getElementById('it-btn-sync');
     if (activeRun) {
-      var syncBtn = document.getElementById('it-btn-sync');
       if (syncBtn) { syncBtn.disabled = true; syncBtn.textContent = 'Syncing…'; }
+      if (cancelBtn) {
+        cancelBtn.hidden = false;
+        var isCancelling = String(activeRun.status || '').toUpperCase() === 'CANCELLING' || IT_SYNC_CANCEL_REQUESTED_;
+        cancelBtn.disabled = isCancelling;
+        cancelBtn.textContent = isCancelling ? 'Cancelling…' : 'Cancel Sync';
+      }
       if (typeof renderItSyncProgress_ === 'function') {
-        renderItSyncProgress_(report, cfgEnabled, { run: activeRun });
+        renderItSyncProgress_(report, cfgEnabled, { run: activeRun, cancelling: IT_SYNC_CANCEL_REQUESTED_ });
       }
       if (!IT_SYNC_LOOP_ACTIVE_ && !IT_SYNC_POLL_TIMER_ && typeof startItSyncStatusPolling_ === 'function') {
         startItSyncStatusPolling_();
       }
-    } else if (IT_SYNC_KEEP_SUMMARY_ && (manRun || autoRun)) {
-      if (typeof renderItSyncProgress_ === 'function') {
-        renderItSyncProgress_(report, cfgEnabled, { run: manRun || autoRun });
+    } else {
+      if (!IT_SYNC_LOOP_ACTIVE_) {
+        if (syncBtn) { syncBtn.disabled = false; syncBtn.textContent = 'Sync Now'; }
+        if (cancelBtn) { cancelBtn.hidden = true; cancelBtn.disabled = false; cancelBtn.textContent = 'Cancel Sync'; }
+      }
+      if (IT_SYNC_KEEP_SUMMARY_ && (manRun || autoRun)) {
+        if (typeof renderItSyncProgress_ === 'function') {
+          renderItSyncProgress_(report, cfgEnabled, { run: manRun || autoRun });
+        }
       }
     }
 
@@ -1541,6 +1554,55 @@
   var IT_SYNC_POLL_TIMER_ = null;
   var IT_SYNC_KEEP_SUMMARY_ = false;
   var IT_SYNC_RETRY_WAIT_SEC_ = 0;
+  var IT_SYNC_CANCEL_REQUESTED_ = false;
+
+  function openItCancelSyncModal_() {
+    var modal = document.getElementById('it-mirror-cancel-modal');
+    if (modal) modal.classList.add('active');
+  }
+
+  function closeItCancelSyncModal_() {
+    var modal = document.getElementById('it-mirror-cancel-modal');
+    if (modal) modal.classList.remove('active');
+  }
+
+  function confirmItCancelSync_() {
+    if (!isItRole() || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    closeItCancelSyncModal_();
+    IT_SYNC_CANCEL_REQUESTED_ = true;
+    var cancelBtn = document.getElementById('it-btn-cancel-sync');
+    if (cancelBtn) { cancelBtn.disabled = true; cancelBtn.textContent = 'Cancelling…'; }
+    var enabledTables = (IT_REPORT_CACHE_ && IT_REPORT_CACHE_.mirrorTablesConfig && IT_REPORT_CACHE_.mirrorTablesConfig.enabled) || [];
+    renderItSyncProgress_((IT_REPORT_CACHE_ && IT_REPORT_CACHE_.mirrorReport) || {}, enabledTables, { cancelling: true });
+
+    google.script.run.withSuccessHandler(function (res) {
+      if (!res || !res.ok) {
+        IT_SYNC_CANCEL_REQUESTED_ = false;
+        if (cancelBtn) { cancelBtn.disabled = false; cancelBtn.textContent = 'Cancel Sync'; }
+        showToast((res && res.error) || 'Unable to cancel database sync.', true);
+        return;
+      }
+      var st = String(res.status || '').toUpperCase();
+      if (st === 'CANCELLED' || st === 'IDLE') {
+        IT_SYNC_LOOP_ACTIVE_ = false;
+        IT_SYNC_CANCEL_REQUESTED_ = false;
+        stopItSyncStatusPolling_();
+        var syncBtn = document.getElementById('it-btn-sync');
+        if (syncBtn) { syncBtn.disabled = false; syncBtn.textContent = 'Sync Now'; }
+        if (cancelBtn) { cancelBtn.hidden = true; cancelBtn.disabled = false; cancelBtn.textContent = 'Cancel Sync'; }
+        IT_SYNC_KEEP_SUMMARY_ = true;
+        renderItSyncProgress_((IT_REPORT_CACHE_ && IT_REPORT_CACHE_.mirrorReport) || {}, enabledTables, { run: res, cancelled: true });
+        showToast(res.message || 'Sync cancelled safely.');
+        loadItMonitorAndRaffle(true);
+      } else {
+        showToast(res.message || 'Cancellation requested. Finishing current batch…');
+      }
+    }).withFailureHandler(function (err) {
+      IT_SYNC_CANCEL_REQUESTED_ = false;
+      if (cancelBtn) { cancelBtn.disabled = false; cancelBtn.textContent = 'Cancel Sync'; }
+      onError(err);
+    }).cancelBackupMirror(CURRENT_USER.calendarToken);
+  }
 
   function renderItSyncProgress_(report, enabledTables, opts) {
     var card = document.getElementById('it-sync-progress-card');
@@ -1551,10 +1613,12 @@
       { name: 'Agents' }, { name: 'Landing_Page_Leads' }
     ];
     var run = opts.run || (report && (report.manual || report.automatic)) || {};
-    var status = String(opts.terminalError ? 'FAILED' : (run.status || '')).toUpperCase();
+    var status = String(opts.terminalError ? 'FAILED' : (opts.cancelled ? 'CANCELLED' : (opts.cancelling ? 'CANCELLING' : (run.status || '')))).toUpperCase();
     var isBusy = status === 'BUSY' || !!opts.busy;
-    var isDone = status === 'SUCCESS' && !opts.terminalError;
-    var isFail = (status === 'FAILED' || status === 'PARTIAL' || !!opts.terminalError) && !isBusy && !opts.retrying;
+    var isCancelling = status === 'CANCELLING' || !!opts.cancelling;
+    var isCancelled = status === 'CANCELLED' || !!opts.cancelled;
+    var isDone = status === 'SUCCESS' && !opts.terminalError && !isCancelled;
+    var isFail = (status === 'FAILED' || status === 'PARTIAL' || !!opts.terminalError) && !isBusy && !opts.retrying && !isCancelled && !isCancelling;
 
     var tableReports = (report && report.tableReports) || {};
     var completedSet = {};
@@ -1577,7 +1641,7 @@
     for (var ti = 0; ti < tables.length; ti++) {
       if (!completedSet[tables[ti].name]) { firstPending = tables[ti].name; break; }
     }
-    var currentTable = isDone ? '' : ((run.currentTable && !completedSet[run.currentTable]) ? run.currentTable : firstPending);
+    var currentTable = isDone ? '' : ((run.stoppedTable || run.currentTable) && !completedSet[run.stoppedTable || run.currentTable] ? (run.stoppedTable || run.currentTable) : firstPending);
     var currentOrdinal = isDone ? totalCount : Math.min(totalCount, completedCount + 1);
 
     card.hidden = false;
@@ -1586,9 +1650,13 @@
     else if (isFail) card.classList.add('is-error');
 
     var titleText = isDone ? '✓ Sync completed successfully'
+      : isCancelled ? 'Sync cancelled safely.'
+      : isCancelling ? 'Cancelling sync…'
       : isFail ? 'Sync needs attention'
       : 'Syncing Supabase → Google Sheets';
     var subText = isDone ? (totalCount + ' of ' + totalCount + ' tables completed')
+      : isCancelled ? ('Stopped at ' + (currentTable || 'checkpoint') + ' · ' + completedCount + ' of ' + totalCount + ' tables completed')
+      : isCancelling ? 'Waiting for current batch to finish at the next safe checkpoint…'
       : isFail ? ('Failed: ' + ((run.failedTables && run.failedTables[0]) || currentTable || 'Mirror sync'))
       : ('Syncing table ' + currentOrdinal + ' of ' + totalCount + (currentTable ? ' — ' + currentTable : ''));
 
@@ -1603,6 +1671,12 @@
     var curLine = '';
     if (isDone) {
       curLine = totalCount + '/' + totalCount + ' tables synchronized cleanly.';
+    } else if (isCancelled) {
+      var cp = run.checkpoint || {};
+      var cpLabel = (cp.cursor && cp.cursor.stamp) || cp.upper || cp.lastVerifiedAt || (report && report.lastSyncedAt) || 'Preserved';
+      curLine = 'Stopped at: ' + (currentTable || '—') + ' · Last safe checkpoint: ' + formatItDateTime_(cpLabel);
+    } else if (isCancelling) {
+      curLine = 'Cancelling after current batch on ' + (currentTable || 'active table') + '… Completed batches are preserved.';
     } else if (isBusy || opts.retrying) {
       curLine = 'Waiting for current mirror operation to finish…' +
         (IT_SYNC_RETRY_WAIT_SEC_ > 0 ? ' Retrying in ' + IT_SYNC_RETRY_WAIT_SEC_ + ' seconds' : '');
@@ -1615,16 +1689,14 @@
     setText('it-sync-current-table', curLine);
 
     var tc = (run.tableCounts && currentTable && run.tableCounts[currentTable]) || run.counts || {};
+    if (isDone || isCancelled) {
+      tc = run.counts || tc;
+    }
     var ins = Number(tc.inserted || 0);
     var upd = Number(tc.updated || 0);
     var unch = Number(tc.unchanged || 0);
     var rej = Number(tc.rejected || 0);
     var proc = ins + upd + unch + rej;
-    if (isDone) {
-      var oc = run.counts || {};
-      ins = Number(oc.inserted || 0); upd = Number(oc.updated || 0); unch = Number(oc.unchanged || 0); rej = Number(oc.rejected || 0);
-      proc = ins + upd + unch + rej;
-    }
     setText('it-sync-live-counts', 'Processed: ' + proc.toLocaleString() + ' | Inserted: ' + ins.toLocaleString() +
       ' | Updated: ' + upd.toLocaleString() + ' | Unchanged: ' + unch.toLocaleString() + ' | Rejected: ' + rej.toLocaleString());
 
@@ -1636,10 +1708,13 @@
         var failedHere = isFail && ((run.failedTables && run.failedTables.indexOf(name) >= 0) || (!run.failedTables?.length && currentTable === name));
         if (isDone || completedSet[name]) {
           cls = 'st-done'; icon = '✓'; label = 'Completed';
+        } else if (isCancelled && currentTable === name) {
+          cls = 'st-busy'; icon = '■'; label = 'Cancelled';
         } else if (failedHere) {
           cls = 'st-fail'; icon = '✕'; label = 'Failed';
-        } else if (currentTable === name) {
-          if (isBusy || opts.retrying) { cls = 'st-busy'; icon = '⏳'; label = 'Retry Waiting'; }
+        } else if (currentTable === name && !isCancelled) {
+          if (isCancelling) { cls = 'st-busy'; icon = '⏳'; label = 'Cancelling'; }
+          else if (isBusy || opts.retrying) { cls = 'st-busy'; icon = '⏳'; label = 'Retry Waiting'; }
           else { cls = 'st-active'; icon = '●'; label = 'Syncing'; }
         }
         return '<div class="it-sync-tbl-item ' + cls + '">' +
@@ -1664,20 +1739,26 @@
       google.script.run.withSuccessHandler(function (sRes) {
         if (!sRes || !sRes.ok || !sRes.mirrorReport) return;
         var rep = sRes.mirrorReport;
-        var run = (rep.manual && (rep.manual.status === 'STARTED' || rep.manual.status === 'BUSY')) ? rep.manual
-          : (rep.automatic && (rep.automatic.status === 'STARTED' || rep.automatic.status === 'BUSY')) ? rep.automatic
+        var run = (rep.manual && (rep.manual.status === 'STARTED' || rep.manual.status === 'RUNNING' || rep.manual.status === 'CANCELLING' || rep.manual.status === 'BUSY')) ? rep.manual
+          : (rep.automatic && (rep.automatic.status === 'STARTED' || rep.automatic.status === 'RUNNING' || rep.automatic.status === 'CANCELLING' || rep.automatic.status === 'BUSY')) ? rep.automatic
           : (rep.manual || rep.automatic);
         if (!run) return;
-        renderItSyncProgress_(rep, sRes.enabledTables, { run: run, retrying: IT_SYNC_RETRY_WAIT_SEC_ > 0 });
+        renderItSyncProgress_(rep, sRes.enabledTables, { run: run, retrying: IT_SYNC_RETRY_WAIT_SEC_ > 0, cancelling: IT_SYNC_CANCEL_REQUESTED_ });
         var st = String(run.status || '').toUpperCase();
-        if (st === 'SUCCESS' || (!IT_SYNC_LOOP_ACTIVE_ && (st === 'FAILED' || st === 'PARTIAL'))) {
+        if (st === 'SUCCESS' || st === 'CANCELLED' || (!IT_SYNC_LOOP_ACTIVE_ && (st === 'FAILED' || st === 'PARTIAL'))) {
           stopItSyncStatusPolling_();
+          IT_SYNC_CANCEL_REQUESTED_ = false;
           var btn = document.getElementById('it-btn-sync');
           if (btn) { btn.disabled = false; btn.textContent = 'Sync Now'; }
+          var cBtn = document.getElementById('it-btn-cancel-sync');
+          if (cBtn) { cBtn.hidden = true; cBtn.disabled = false; cBtn.textContent = 'Cancel Sync'; }
           if (st === 'SUCCESS') {
             IT_SYNC_KEEP_SUMMARY_ = true;
             loadItMonitorAndRaffle(true);
             triggerItVerifyAllTables();
+          } else if (st === 'CANCELLED') {
+            IT_SYNC_KEEP_SUMMARY_ = true;
+            loadItMonitorAndRaffle(true);
           }
         }
       }).getMirrorSyncStatus(CURRENT_USER.calendarToken);
@@ -1703,34 +1784,46 @@
     IT_SYNC_LOOP_ACTIVE_ = true;
     IT_SYNC_KEEP_SUMMARY_ = true;
     IT_SYNC_RETRY_WAIT_SEC_ = 0;
+    IT_SYNC_CANCEL_REQUESTED_ = false;
     var retryStreak = 0;
     var btn = document.getElementById('it-btn-sync');
+    var cancelBtn = document.getElementById('it-btn-cancel-sync');
     if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
+    if (cancelBtn) { cancelBtn.hidden = false; cancelBtn.disabled = false; cancelBtn.textContent = 'Cancel Sync'; }
 
     var enabledTables = (IT_REPORT_CACHE_ && IT_REPORT_CACHE_.mirrorTablesConfig && IT_REPORT_CACHE_.mirrorTablesConfig.enabled) || [];
     renderItSyncProgress_((IT_REPORT_CACHE_ && IT_REPORT_CACHE_.mirrorReport) || {}, enabledTables, { run: { status: 'STARTED', completedTables: [] } });
     startItSyncStatusPolling_();
 
-    function finish(isSuccess, runObj, errMsg) {
+    function finish(isSuccess, runObj, errMsg, isCancelled) {
       IT_SYNC_LOOP_ACTIVE_ = false;
       IT_SYNC_RETRY_WAIT_SEC_ = 0;
+      IT_SYNC_CANCEL_REQUESTED_ = false;
       stopItSyncStatusPolling_();
       if (btn) { btn.disabled = false; btn.textContent = 'Sync Now'; }
+      if (cancelBtn) { cancelBtn.hidden = true; cancelBtn.disabled = false; cancelBtn.textContent = 'Cancel Sync'; }
       renderItSyncProgress_((IT_REPORT_CACHE_ && IT_REPORT_CACHE_.mirrorReport) || {}, enabledTables, {
         run: runObj || {},
-        terminalError: isSuccess ? '' : errMsg
+        cancelled: !!isCancelled,
+        terminalError: (isSuccess || isCancelled) ? '' : errMsg
       });
       if (isSuccess) {
         IT_VERIFY_CACHE_ = null;
         loadItMonitorAndRaffle(true);
         triggerItVerifyAllTables();
+      } else if (isCancelled) {
+        loadItMonitorAndRaffle(true);
       }
     }
 
     function step() {
+      if (IT_SYNC_CANCEL_REQUESTED_) {
+        finish(false, {}, '', true);
+        return;
+      }
       google.script.run.withSuccessHandler(function (r) {
         var isRetryable = r && !r.ok && (r.status === 'BUSY' || r.retryable === true);
-        if (isRetryable && retryStreak < 15) {
+        if (isRetryable && !IT_SYNC_CANCEL_REQUESTED_ && retryStreak < 15) {
           retryStreak++;
           var waitMs = Math.min(10000, 3000 + (retryStreak - 1) * 2000);
           IT_SYNC_RETRY_WAIT_SEC_ = Math.round(waitMs / 1000);
@@ -1741,18 +1834,23 @@
         retryStreak = 0;
         IT_SYNC_RETRY_WAIT_SEC_ = 0;
         if (r && r.ok) {
-          renderItSyncProgress_((IT_REPORT_CACHE_ && IT_REPORT_CACHE_.mirrorReport) || {}, enabledTables, { run: r });
+          if (r.cancelled || String(r.status || '').toUpperCase() === 'CANCELLED') {
+            finish(false, r, '', true);
+            showToast('Sync cancelled safely.');
+            return;
+          }
+          renderItSyncProgress_((IT_REPORT_CACHE_ && IT_REPORT_CACHE_.mirrorReport) || {}, enabledTables, { run: r, cancelling: IT_SYNC_CANCEL_REQUESTED_ });
           if (!r.done) { step(); return; }
-          finish(true, r, '');
+          finish(true, r, '', false);
           showToast('Sync complete · ' + r.counts.inserted + ' inserted · ' + r.counts.updated +
             ' updated · ' + r.counts.unchanged + ' unchanged · ' + r.counts.rejected + ' rejected');
           return;
         }
         var errText = (r && r.error) || 'Incremental sync failed.';
-        finish(false, r, errText);
+        finish(false, r, errText, false);
         showToast(errText, true);
       }).withFailureHandler(function (err) {
-        finish(false, {}, (err && err.message) || 'Incremental sync failed.');
+        finish(false, {}, (err && err.message) || 'Incremental sync failed.', false);
         onError(err);
       }).runItManualSync(CURRENT_USER.calendarToken);
     }

@@ -2677,3 +2677,221 @@ test('Guided 7-Step Add/Edit Landing Page Source Modal', () => {
   assert.match(jsHtml, /aria-expanded="/);
   assert.match(jsHtml, /crm_it_lp_group_open_v1/);
 });
+
+test('Database Mirror Cancel Sync: cooperative stop, resume, idempotency, stale recovery, and IT-only guard', async () => {
+  const indexHtml = fs.readFileSync(path.join(__dirname, '../Index.html'), 'utf8');
+  const jsHtml = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
+  assert.match(indexHtml, /id="it-btn-cancel-sync"/);
+  assert.match(indexHtml, /id="it-mirror-cancel-modal"/);
+  assert.match(indexHtml, /Cancel the current database sync\?/);
+  assert.match(indexHtml, /Keep Syncing/);
+  assert.match(jsHtml, /function confirmItCancelSync_\(\)/);
+  assert.match(jsHtml, /cancelBackupMirror/);
+
+  // Build 30 GMerged_Leads rows (> 1 PAGE_SIZE of 25) + 1 row in Admin_Accounts
+  const leads = Array.from({ length: 30 }, (_, i) => ({
+    id: `L-${String(i + 1).padStart(3, '0')}`,
+    name: `Lead ${i + 1}`,
+    db_updated_at: `2026-12-01T00:00:${String(i).padStart(2, '0')}.000Z`,
+    db_created_at: `2026-12-01T00:00:${String(i).padStart(2, '0')}.000Z`
+  }));
+  const admins = [{
+    id: 'AD-1',
+    name: 'Admin 1',
+    username: 'admin1',
+    email: 'admin1@test.com',
+    phone: '09170000000',
+    pin: '1111',
+    role: 'Admin',
+    status: 'active',
+    createdAt: '2026-12-01T00:00:00Z',
+    db_updated_at: '2026-12-01T00:00:00Z',
+    db_created_at: '2026-12-01T00:00:00Z'
+  }];
+  const tables = [
+    { name: 'GMerged_Leads', pk: 'id', group: 'required' },
+    { name: 'Admin_Accounts', pk: 'id', group: 'required' }
+  ];
+
+  // Shared mock bridge & destination sheet
+  let lockOwner = null;
+  let state = { latest: {}, windows: {}, checkpoints: {}, tableCheckpoints: {}, tableReports: {}, verified: null };
+  const sheetRows = { GMerged_Leads: new Map(), Admin_Accounts: new Map() };
+  let cancelFlag = false;
+  let readCalls = [];
+
+  const call = async (action, payload) => {
+    if (action === 'mirrorControl') {
+      if (payload.op === 'status') return { ok: true, op: 'status', owner: payload.owner, spreadsheetId: payload.backupSpreadsheetId, state: JSON.parse(JSON.stringify(state)) };
+      if (payload.op === 'claim') {
+        if (lockOwner && lockOwner !== payload.owner) throw Object.assign(Error('Mirror busy'), { busy: true });
+        lockOwner = payload.owner;
+        return { ok: true, op: 'claim', owner: payload.owner, spreadsheetId: payload.backupSpreadsheetId, now: '2026-12-07T06:00:00.000Z', state: JSON.parse(JSON.stringify(state)) };
+      }
+      if (payload.op === 'save') {
+        if (lockOwner !== payload.owner) throw Error('Not lock owner');
+        state = JSON.parse(JSON.stringify(payload.state));
+        return { ok: true, op: 'save', owner: payload.owner, revision: payload.revision, spreadsheetId: payload.backupSpreadsheetId };
+      }
+      if (payload.op === 'release') {
+        if (lockOwner === payload.owner) lockOwner = null;
+        return { ok: true, op: 'release', owner: payload.owner, spreadsheetId: payload.backupSpreadsheetId };
+      }
+    }
+    if (action === 'mirrorUpsertRows') {
+      const results = payload.tables.map((t) => {
+        const destMap = sheetRows[t.name];
+        let inserted = 0, updated = 0, unchanged = 0;
+        for (const r of t.rows) {
+          const k = r[t.pk];
+          if (!destMap.has(k)) { destMap.set(k, r); inserted++; }
+          else if (JSON.stringify(destMap.get(k)) !== JSON.stringify(r)) { destMap.set(k, r); updated++; }
+          else unchanged++;
+        }
+        return { tableName: t.name, sheetName: t.name, spreadsheetId: payload.backupSpreadsheetId, inputRows: t.rows.length, inserted, updated, unchanged, rejected: 0, errors: [] };
+      });
+      return { ok: true, runId: payload.runId, batchId: payload.batchId, spreadsheetId: payload.backupSpreadsheetId, results };
+    }
+    throw Error('Unexpected action ' + action);
+  };
+
+  const read = async (pathAndQuery) => {
+    readCalls.push(pathAndQuery);
+    const [tbl, qs] = pathAndQuery.split('?');
+    const src = tbl === 'GMerged_Leads' ? leads : admins;
+    const params = new URLSearchParams(qs);
+    if (params.get('select') === 'id' && params.get('or')?.includes('is.null')) return [];
+    if (params.get('select') === 'id' && params.get('id')?.startsWith('in.(')) {
+      const ids = params.get('id').slice(4, -1).split(',').map(s => s.replace(/^"|"$/g, ''));
+      return { data: ids.map(id => ({ id })), contentRange: `0-${ids.length - 1}/${ids.length}` };
+    }
+    if (params.get('db_updated_at') === 'is.null') return [];
+    let rows = src.slice();
+    const orStr = params.get('or');
+    if (orStr) {
+      const m = orStr.match(/db_updated_at\.gt\."([^"]+)"/);
+      if (m) rows = rows.filter(r => r.db_updated_at > m[1]);
+    }
+    const limit = Number(params.get('limit') || 25);
+    return rows.slice(0, limit);
+  };
+
+  // 9. Cancel while idle returns safe no-op
+  const idleCancel = await mirror.cancelRun({ dest: 'SHEET-1', call, requestCancel: () => { cancelFlag = true; } });
+  assert.equal(idleCancel.ok, true);
+  assert.equal(idleCancel.status, 'IDLE');
+  assert.equal(idleCancel.alreadyIdle, true);
+
+  // 1-6 & 12. Start runWindow; request cancel during page 1 of GMerged_Leads
+  // Page 1 (25 rows) completes and commits; Page 2 does NOT start; Admin_Accounts does NOT start.
+  let pagesSeen = 0;
+  const res1 = await mirror.runWindow({
+    origin: 'manual',
+    mode: 'delta',
+    dest: 'SHEET-1',
+    call: async (action, payload) => {
+      const out = await call(action, payload);
+      if (action === 'mirrorUpsertRows') {
+        pagesSeen++;
+        // Simulate IT clicking Cancel Sync mid-batch while lock is held!
+        const midCancel = await mirror.cancelRun({ dest: 'SHEET-1', call, requestCancel: () => { cancelFlag = true; } });
+        assert.equal(midCancel.status, 'CANCELLING');
+        // 10. Repeated Cancel while CANCELLING is idempotent
+        const midCancel2 = await mirror.cancelRun({ dest: 'SHEET-1', call, requestCancel: () => { cancelFlag = true; } });
+        assert.equal(midCancel2.status, 'CANCELLING');
+      }
+      return out;
+    },
+    read,
+    tables,
+    maxPages: 6,
+    isCancelled: () => cancelFlag,
+    clearCancelled: () => { cancelFlag = false; }
+  });
+
+  assert.equal(res1.ok, true);
+  assert.equal(res1.status, 'CANCELLED');
+  assert.equal(res1.cancelled, true);
+  assert.equal(pagesSeen, 1, 'Only batch 1 should run; next page must not start');
+  assert.equal(lockOwner, null, 'Lock/lease must be released after cancellation');
+  assert.equal(sheetRows.GMerged_Leads.size, 25, '25 completed rows must remain preserved');
+  assert.equal(sheetRows.Admin_Accounts.size, 0, 'Other tables must not start after cancellation');
+
+  // 10b. Repeated Cancel after CANCELLED returns safe IDLE no-op
+  const postCancel = await mirror.cancelRun({ dest: 'SHEET-1', call });
+  assert.equal(postCancel.ok, true);
+  assert.equal(postCancel.status, 'IDLE');
+
+  // 7 & 8. Resume continues from last checkpoint without duplicates
+  const res2 = await mirror.runWindow({
+    origin: 'manual',
+    mode: 'delta',
+    dest: 'SHEET-1',
+    call,
+    read,
+    tables,
+    maxPages: 10,
+    isCancelled: () => cancelFlag,
+    clearCancelled: () => { cancelFlag = false; }
+  });
+  assert.equal(res2.ok, true);
+  assert.equal(res2.done, true);
+  assert.equal(res2.status, 'SUCCESS');
+  assert.equal(sheetRows.GMerged_Leads.size, 30, 'All 30 rows synced after resume');
+  assert.equal(sheetRows.Admin_Accounts.size, 1, 'Admin_Accounts synced after resume');
+  assert.equal(res2.counts.inserted, 31, 'Cumulative run counts 30+1 without re-inserting duplicates');
+
+  // 11. Stale RUNNING/STARTED state is recoverable
+  const staleTs = new Date(Date.now() - 200000).toISOString();
+  const monitored = mirror.monitor({
+    verified: null,
+    latest: {
+      manual: { runId: 'RUN-STALE', status: 'STARTED', timestamp: staleTs, currentTable: 'GMerged_Leads' },
+      automatic: null
+    },
+    tableReports: {
+      GMerged_Leads: { table: 'GMerged_Leads', status: 'STARTED' }
+    }
+  });
+  assert.equal(monitored.manual.status, 'CANCELLED');
+  assert.equal(monitored.manual.staleRecovered, true);
+  assert.equal(monitored.tableReports.GMerged_Leads.status, 'CANCELLED');
+
+  // IT-only RPC guard on cancelBackupMirror
+  const rpcPath = require.resolve('../api/rpc.js');
+  const prevRpc = require.cache[rpcPath];
+  const oldEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    BACKUP_MIRROR_DISABLED: process.env.BACKUP_MIRROR_DISABLED
+  };
+  process.env.SUPABASE_URL = 'https://example.supabase.co';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb_secret_test_key';
+  process.env.BACKUP_MIRROR_DISABLED = '1';
+  const prevFetch = global.fetch;
+  global.fetch = async (url) => {
+    const u = String(url);
+    const jsonRes = (data) => ({ ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(data) });
+    if (u.includes('/rest/v1/Admin_Accounts?')) {
+      return jsonRes([{ id: 'AD-1', name: 'Admin', email: 'admin@test.com', pin: '1111', role: 'Admin', status: 'active' }]);
+    }
+    return jsonRes([]);
+  };
+  try {
+    delete require.cache[rpcPath];
+    const handler = require('../api/rpc.js');
+    const callRpc = async (method, args) => {
+      let out;
+      await handler({ method: 'POST', body: { method, args } }, { status: () => ({ json: (d) => { out = d; } }) });
+      return out.result;
+    };
+    const admTok = (await callRpc('loginWithPin', ['admin@test.com', '1111'])).calendarToken;
+    const denied = await callRpc('cancelBackupMirror', [admTok]);
+    assert.equal(denied.ok, false);
+    assert.match(denied.error, /Restricted to IT/i);
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});
