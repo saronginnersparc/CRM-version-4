@@ -9134,8 +9134,54 @@ async function markAllNotificationsRead(token) {
 async function runLandingPageSync(token, opts = {}) {
   const user = verifyItRoleForFbPages_(token);
   if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
-  const report = await landingPages.syncLandingPageSources({ sbSelectAll, sbFetch }, opts || {});
+  const options = opts || {};
+  const onlyKey = String(options.sourceKey || '').trim();
+
+  const fbRows = await sbSelectAll(
+    'Facebook_Post_Log',
+    `select=submission,_sheet_row&submission=like.*${encodeURIComponent('"__type":"landing-page-custom-source"')}*&order=_sheet_row.desc`
+  ).catch(() => []);
+  const customSources = [];
+  for (const r of fbRows) {
+    try {
+      const p = JSON.parse(r.submission || '{}');
+      if (p && p.__type === 'landing-page-custom-source' && p.key) customSources.push(p);
+    } catch {}
+  }
+  const merged = landingPages.mergeLandingSourceRegistry(landingPages.LANDING_PAGE_SOURCE_REGISTRY, customSources);
+  const targetSrc = onlyKey ? merged.find(s => s.key === onlyKey) : null;
+
+  if (targetSrc && targetSrc.family === 'RECRUITMENT') {
+    const recSources = merged.filter(s => s.family === 'RECRUITMENT');
+    const recRep = await recruitment.syncRecruitmentSources({ sbSelectAll, sbFetch }, { registry: recSources, sourceKey: onlyKey });
+    return {
+      ok: true,
+      checkedAt: recRep.checkedAt,
+      sourcesEvaluated: recRep.sourcesEvaluated,
+      sourcesSynced: recRep.sourcesSynced,
+      stagedRows: 0,
+      inserted: recRep.inserted,
+      enriched: 0,
+      errors: recRep.errors,
+      perSource: recRep.perSource,
+      routedTo: 'Recruitment_Leads'
+    };
+  }
+
+  const report = await landingPages.syncLandingPageSources({ sbSelectAll, sbFetch }, options);
   if (report && (report.inserted > 0 || report.enriched > 0)) invalidateMemo('leads:');
+
+  if (!onlyKey) {
+    const recSources = merged.filter(s => s.family === 'RECRUITMENT' && s.enabled);
+    if (recSources.length) {
+      const recRep = await recruitment.syncRecruitmentSources({ sbSelectAll, sbFetch }, { registry: recSources });
+      report.sourcesSynced += Number(recRep.sourcesSynced || 0);
+      report.errors += Number(recRep.errors || 0);
+      if (Array.isArray(recRep.perSource)) {
+        report.perSource = (report.perSource || []).concat(recRep.perSource.map(x => Object.assign({ family: 'RECRUITMENT', routedTo: 'Recruitment_Leads' }, x)));
+      }
+    }
+  }
   return report;
 }
 
@@ -9292,9 +9338,8 @@ async function saveLandingPageSource(token, data = {}) {
 
   const hasRequiredMapping = !!(parsedRef.spreadsheetId && parsedRef.gid !== null && nameHeader && emailHeader);
   if (mode === 'save_and_enable') {
-    if (isRecruitment) return { ok: false, error: 'Recruitment sources are permanently excluded from CRM buyer sync.' };
-    if (ownershipType === 'AGENT' && (!canonicalAgent.active || !canonicalAgent.eligibleRole)) {
-      return { ok: false, error: 'Selected CRM Agent is inactive or not an eligible sales Agent. Please select an active Agent before enabling.' };
+    if (ownershipType === 'AGENT' && (!canonicalAgent.active || (!isRecruitment && !canonicalAgent.eligibleRole))) {
+      return { ok: false, error: 'Selected CRM Agent is inactive or not an eligible Agent. Please select an active Agent before enabling.' };
     }
     if (!hasRequiredMapping) {
       return { ok: false, error: 'Complete Spreadsheet URL/ID, numeric gid, Name column, and Email column before enabling.' };
@@ -9302,15 +9347,10 @@ async function saveLandingPageSource(token, data = {}) {
   }
 
   let enabled = false;
-  let excluded = isRecruitment;
+  const excluded = false;
   let status = 'NEEDS_MAPPING';
   let reason = '';
-  if (isRecruitment) {
-    enabled = false;
-    excluded = true;
-    status = 'EXCLUDED_RECRUITMENT';
-    reason = 'Recruitment excluded from CRM buyer Leads';
-  } else if (!hasRequiredMapping) {
+  if (!hasRequiredMapping) {
     enabled = false;
     status = 'NEEDS_MAPPING';
     reason = 'Incomplete source URL, gid, or Name/Email mapping';

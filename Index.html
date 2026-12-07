@@ -1426,7 +1426,7 @@
           <div class="card" style="padding:12px 14px;"><div style="font-size:11.5px;color:#64748b;font-weight:600;">Total Configured</div><div id="lp-card-total" style="font-size:20px;font-weight:800;color:var(--navy-dark);margin-top:2px;">&mdash;</div></div>
           <div class="card" style="padding:12px 14px;"><div style="font-size:11.5px;color:#64748b;font-weight:600;">Enabled Buyer Sources</div><div id="lp-card-enabled" style="font-size:20px;font-weight:800;color:#166534;margin-top:2px;">&mdash;</div></div>
           <div class="card" style="padding:12px 14px;"><div style="font-size:11.5px;color:#64748b;font-weight:600;">Blocked / Needs Mapping</div><div id="lp-card-blocked" style="font-size:20px;font-weight:800;color:#b45309;margin-top:2px;">&mdash;</div></div>
-          <div class="card" style="padding:12px 14px;"><div style="font-size:11.5px;color:#64748b;font-weight:600;">Recruitment Excluded</div><div id="lp-card-recruit" style="font-size:20px;font-weight:800;color:#475569;margin-top:2px;">&mdash;</div></div>
+          <div class="card" style="padding:12px 14px;"><div style="font-size:11.5px;color:#64748b;font-weight:600;">Recruitment Sources</div><div id="lp-card-recruit" style="font-size:20px;font-weight:800;color:#475569;margin-top:2px;">&mdash;</div></div>
           <div class="card" style="padding:12px 14px;"><div style="font-size:11.5px;color:#64748b;font-weight:600;">Last Successful Sync</div><div id="lp-card-last" style="font-size:13px;font-weight:700;color:var(--text);margin-top:6px;">&mdash;</div></div>
           <div class="card" style="padding:12px 14px;"><div style="font-size:11.5px;color:#64748b;font-weight:600;">Errors</div><div id="lp-card-errors" style="font-size:20px;font-weight:800;color:#991b1b;margin-top:2px;">0</div></div>
         </div>
@@ -1485,13 +1485,13 @@
               <div class="field">
                 <div class="lp-label-row">
                   <label for="it-lp-add-family">Source Family *</label>
-                  <button type="button" class="lp-help-btn" aria-label="Source Family help" data-lp-help="Choose the type of landing page: Personal Branding / Leads Landing Page, ALARA, SAVIA, or Recruitment. Recruitment sources are excluded from buyer CRM Leads.">?</button>
+                  <button type="button" class="lp-help-btn" aria-label="Source Family help" data-lp-help="Choose the type of landing page: Personal Branding / Leads Landing Page, ALARA, SAVIA, or Recruitment. Recruitment sources are routed to the Recruitment module (separate from buyer CRM Leads).">?</button>
                 </div>
                 <select id="it-lp-add-family">
                   <option value="LEADS_LANDING_PAGE">Personal Branding / Leads Landing Page</option>
                   <option value="ALARA">ALARA</option>
                   <option value="SAVIA">SAVIA</option>
-                  <option value="RECRUITMENT">Recruitment (Excluded from CRM Leads)</option>
+                  <option value="RECRUITMENT">Recruitment</option>
                 </select>
               </div>
               <div class="field">

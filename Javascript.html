@@ -1767,9 +1767,8 @@
   }
 
   function lpStatusBadge_(row) {
-    if (row.excluded || row.family === 'RECRUITMENT') return '<span class="lp-badge lp-badge-recruit">Recruitment Excluded</span>';
     if (row.errors > 0) return '<span class="lp-badge lp-badge-error">Source Error</span>';
-    if (row.status === 'NEEDS_MAPPING') return '<span class="lp-badge lp-badge-mapping">Needs Mapping</span>';
+    if (row.status === 'NEEDS_MAPPING' || row.status === 'BLOCKED / NEEDS MAPPING' || !row.spreadsheetId || row.gid === '') return '<span class="lp-badge lp-badge-mapping">Needs Mapping</span>';
     if (!row.enabled) return '<span class="lp-badge lp-badge-disabled">Disabled</span>';
     return '<span class="lp-badge lp-badge-active">Active</span>';
   }
@@ -1872,12 +1871,11 @@
       container.innerHTML = groups.map(function (g) {
         var rows = reg.filter(function (r) { return String(r.family || '') === g.family; });
         var configured = rows.length;
-        var activeCount = rows.filter(function (r) { return r.enabled && !r.excluded && r.status !== 'NEEDS_MAPPING'; }).length;
-        var needsMapCount = rows.filter(function (r) { return !r.excluded && (r.status === 'NEEDS_MAPPING' || !r.spreadsheetId || r.gid === ''); }).length;
+        var activeCount = rows.filter(function (r) { return r.enabled && r.status !== 'NEEDS_MAPPING' && r.status !== 'BLOCKED / NEEDS MAPPING'; }).length;
+        var needsMapCount = rows.filter(function (r) { return r.status === 'NEEDS_MAPPING' || r.status === 'BLOCKED / NEEDS MAPPING' || !r.spreadsheetId || r.gid === ''; }).length;
 
-        var countsHtml = g.recruit
-          ? '<span>Configured: ' + configured + '</span><span style="background:#e2e8f0;color:#334155;">Excluded from CRM Leads</span>'
-          : '<span>Configured: ' + configured + '</span><span>Active: ' + activeCount + '</span><span>Needs Mapping: ' + needsMapCount + '</span>';
+        var countsHtml = '<span>Configured: ' + configured + '</span><span>Active: ' + activeCount + '</span><span>Needs Mapping: ' + needsMapCount + '</span>' +
+          (g.recruit ? '<span style="background:#eef2ff;color:#1e40af;">Routed to Recruitment Module</span>' : '');
 
         var bodyRowsHtml = rows.length ? rows.map(function (r) {
           var safeKey = escapeHtml(r.key).replace(/'/g, '');
@@ -1886,9 +1884,7 @@
           var rowsTxt = r.processed ? (r.processed + ' (' + r.inserted + ' new)') : '0';
 
           var actions = [];
-          if (g.recruit) {
-            actions.push('<button type="button" class="btn btn-outline btn-sm" onclick="showItLpSourceDetails_(\'' + safeKey + '\')">Details</button>');
-          } else if (r.status === 'NEEDS_MAPPING' || !r.spreadsheetId || r.gid === '') {
+          if (r.status === 'NEEDS_MAPPING' || r.status === 'BLOCKED / NEEDS MAPPING' || !r.spreadsheetId || r.gid === '') {
             actions.push('<button type="button" class="btn btn-primary btn-sm" onclick="openItLpSourceModal_(\'' + safeKey + '\')">Fix Mapping</button>');
             actions.push('<button type="button" class="btn btn-outline btn-sm" onclick="showItLpSourceDetails_(\'' + safeKey + '\')">Details</button>');
           } else if (r.enabled) {

@@ -2584,6 +2584,44 @@ test('Recruitment Tab: separate Recruitment_Leads storage, duplicate protection,
     const admRecs = await invoke('getRecruitmentRecordsForSession', adminTok, {});
     assert.equal(admRecs.ok, true);
     assert.equal(admRecs.data.length, 2);
+
+    // IT can Save & Enable a RECRUITMENT source in Landing Page Monitor, and it routes to Recruitment_Leads (never GMerged_Leads)
+    const itAccounts = [{ id: 'AD-IT', name: 'IT User', email: 'it@test.com', pin: '3333', role: 'IT', status: 'active' }];
+    const prevFetch2 = global.fetch;
+    const savedConfigs = [];
+    global.fetch = async (url, opts) => {
+      const u = String(url);
+      const method = String((opts && opts.method) || 'GET').toUpperCase();
+      const jsonRes = (data) => ({ ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(data) });
+      if (u.includes('/rest/v1/Admin_Accounts?')) return jsonRes(itAccounts);
+      if (u.includes('/rest/v1/Agents?')) return jsonRes(masterAgents);
+      if (u.includes('/rest/v1/Agent_Accounts?')) return jsonRes(agentAccounts);
+      if (u.includes('/rest/v1/Facebook_Post_Log') && method === 'POST') {
+        const body = JSON.parse(opts.body);
+        savedConfigs.push(JSON.parse(body[0].submission));
+        return jsonRes([]);
+      }
+      if (u.includes('/rest/v1/Facebook_Post_Log')) return jsonRes([]);
+      return jsonRes([]);
+    };
+    const itTok = (await invoke('loginWithPin', 'it@test.com', '3333')).calendarToken;
+    const saveRec = await invoke('saveLandingPageSource', itTok, {
+      mode: 'save_and_enable',
+      family: 'RECRUITMENT',
+      ownershipType: 'AGENT',
+      canonicalAgentEmail: 'lenizapasion51@gmail.com',
+      label: 'Leniza Custom Recruitment',
+      spreadsheetUrlOrId: '196sivh0MOzMVgVN6Kefhk5DKH-dKxNkD9JUDEHcDM5M',
+      gid: 548915551,
+      headerMap: { name: 'Applicant Name', email: 'Email', contact: 'Mobile' }
+    });
+    assert.equal(saveRec.ok, true);
+    assert.equal(saveRec.source.family, 'RECRUITMENT');
+    assert.equal(saveRec.source.enabled, true);
+    assert.equal(saveRec.source.excluded, false);
+    assert.equal(saveRec.source.status, 'VERIFIED_ENABLED');
+    assert.equal(savedConfigs[0].family, 'RECRUITMENT');
+    global.fetch = prevFetch2;
   } finally {
     global.fetch = prevFetch;
     for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
