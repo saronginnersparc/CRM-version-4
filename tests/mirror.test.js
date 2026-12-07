@@ -2895,3 +2895,128 @@ test('Database Mirror Cancel Sync: cooperative stop, resume, idempotency, stale 
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
   }
 });
+
+test('Recruitment Source Sync Status: Sheila 3 rows (3 new -> 0 new), Leniza isolated, and error persistence', async () => {
+  const recruitment = require('../lib/recruitment.js');
+  const masterAgents = [
+    { name: 'Leniza Pasion', email: 'lenizapasion51@gmail.com', status: 'Active', role: 'Agent', team: 'Team A' },
+    { name: 'Sheila Mae Fajutagana', email: 'sheilafajutagana@gmail.com', status: 'Active', role: 'Agent', team: 'Team A' }
+  ];
+  const recruitmentLeadsDb = [];
+  const fbLog = [];
+
+  const sbSelectAll = async (table, qs = '') => {
+    if (table === 'Agents') return masterAgents;
+    if (table === 'Recruitment_Leads') return recruitmentLeadsDb.slice();
+    if (table === 'Facebook_Post_Log') {
+      if (qs.includes('landing-page-sync-state')) {
+        return fbLog.filter(r => String(r.submission || '').includes('landing-page-sync-state')).slice(-1);
+      }
+      return fbLog.slice();
+    }
+    return [];
+  };
+  const sbFetch = async (pathAndQuery, opts = {}) => {
+    const method = String(opts.method || 'GET').toUpperCase();
+    const tbl = pathAndQuery.split('?')[0];
+    if (tbl === 'Recruitment_Leads' && method === 'POST') {
+      const rows = Array.isArray(opts.body) ? opts.body : [opts.body];
+      rows.forEach(r => recruitmentLeadsDb.push(r));
+      return [];
+    }
+    if (tbl === 'Facebook_Post_Log' && method === 'POST') {
+      const rows = Array.isArray(opts.body) ? opts.body : [opts.body];
+      rows.forEach(r => fbLog.push(r));
+      return [];
+    }
+    if (tbl === 'Facebook_Post_Log' && method === 'PATCH') {
+      const m = pathAndQuery.match(/_sheet_row=eq\.(\d+)/);
+      const id = m ? Number(m[1]) : null;
+      const target = fbLog.find(r => r._sheet_row === id);
+      if (target) Object.assign(target, opts.body);
+      return [];
+    }
+    return [];
+  };
+
+  const registry = [
+    {
+      key: 'recruitment-1',
+      family: 'RECRUITMENT',
+      enabled: true,
+      assignedAgent: 'Leniza Pasion',
+      label: 'Leniza Recruitment',
+      spreadsheetId: '196sivh0MOzMVgVN6Kefhk5DKH-dKxNkD9JUDEHcDM5M',
+      gid: 548915551,
+      headerMap: { name: 'Name', email: 'Email', contact: 'Phone' }
+    },
+    {
+      key: 'recruitment-2',
+      family: 'RECRUITMENT',
+      enabled: true,
+      assignedAgent: 'Sheila Mae Fajutagana',
+      label: 'Sheila Recruitment',
+      spreadsheetId: '1lEpMAxNnrpeYsPKMU1mpljxmK8onM5c4jXeAfRNV-fY',
+      gid: 0,
+      headerMap: { name: 'Name', email: 'Email', contact: 'Phone' }
+    }
+  ];
+
+  const sheilaSheet = {
+    headers: ['Name', 'Email', 'Phone'],
+    rows: [
+      ['Applicant 1', 'app1@test.com', '09170000001'],
+      ['Applicant 2', 'app2@test.com', '09170000002'],
+      ['Applicant 3', 'app3@test.com', '09170000003']
+    ]
+  };
+  const lenizaSheet = {
+    headers: ['Name', 'Email', 'Phone'],
+    rows: [
+      ['Len Applicant 1', 'len1@test.com', '09180000001'],
+      ['Len Applicant 2', 'len2@test.com', '09180000002']
+    ]
+  };
+  const fetchSheetTab = async (sid) => {
+    if (sid === '1lEpMAxNnrpeYsPKMU1mpljxmK8onM5c4jXeAfRNV-fY') return sheilaSheet;
+    if (sid === '196sivh0MOzMVgVN6Kefhk5DKH-dKxNkD9JUDEHcDM5M') return lenizaSheet;
+    throw new Error('Unexpected sheet ' + sid);
+  };
+
+  // 1. Sync Sheila only -> 3 processed, 3 inserted, Leniza untouched
+  const rep1 = await recruitment.syncRecruitmentSources({ sbSelectAll, sbFetch, fetchSheetTab }, { registry, sourceKey: 'recruitment-2' });
+  assert.equal(rep1.sourcesSynced, 1);
+  assert.equal(rep1.inserted, 3);
+  const state1 = JSON.parse(fbLog.at(-1).submission);
+  assert.equal(state1.sources['recruitment-2'].processed, 3);
+  assert.equal(state1.sources['recruitment-2'].inserted, 3);
+  assert.ok(state1.sources['recruitment-2'].lastSuccessAt);
+  assert.equal(state1.sources['recruitment-1'], undefined, 'Leniza status must remain isolated');
+
+  // 2. Second sync of Sheila with same 3 rows -> 3 processed, 0 inserted
+  const rep2 = await recruitment.syncRecruitmentSources({ sbSelectAll, sbFetch, fetchSheetTab }, { registry, sourceKey: 'recruitment-2' });
+  assert.equal(rep2.inserted, 0);
+  const state2 = JSON.parse(fbLog.at(-1).submission);
+  assert.equal(state2.sources['recruitment-2'].processed, 3);
+  assert.equal(state2.sources['recruitment-2'].inserted, 0);
+  assert.ok(state2.sources['recruitment-2'].lastSuccessAt);
+
+  // 3. Sync Leniza -> 2 processed, 2 inserted, Sheila still 3 (0 new)
+  const rep3 = await recruitment.syncRecruitmentSources({ sbSelectAll, sbFetch, fetchSheetTab }, { registry, sourceKey: 'recruitment-1' });
+  assert.equal(rep3.inserted, 2);
+  const state3 = JSON.parse(fbLog.at(-1).submission);
+  assert.equal(state3.sources['recruitment-1'].processed, 2);
+  assert.equal(state3.sources['recruitment-1'].inserted, 2);
+  assert.equal(state3.sources['recruitment-2'].processed, 3);
+  assert.equal(state3.sources['recruitment-2'].inserted, 0);
+
+  // 4. Error during Sheila sync preserves lastSuccessAt, records lastAttemptAt & error
+  const failFetch = async () => { throw new Error('Sheet HTTP 500'); };
+  const repErr = await recruitment.syncRecruitmentSources({ sbSelectAll, sbFetch, fetchSheetTab: failFetch }, { registry, sourceKey: 'recruitment-2' });
+  assert.equal(repErr.errors, 1);
+  const stateErr = JSON.parse(fbLog.at(-1).submission);
+  assert.equal(stateErr.sources['recruitment-2'].errors, 1);
+  assert.match(stateErr.sources['recruitment-2'].error, /Sheet HTTP 500/);
+  assert.ok(stateErr.sources['recruitment-2'].lastAttemptAt);
+  assert.ok(stateErr.sources['recruitment-2'].lastSuccessAt);
+});

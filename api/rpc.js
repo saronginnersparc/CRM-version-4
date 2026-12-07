@@ -9322,6 +9322,8 @@ async function getLandingPageSyncStatus(token) {
       updatedByUserId: s.updatedByUserId || '',
       updatedAt: s.updatedAt || '',
       lastSuccessAt: st.lastSuccessAt || '',
+      lastAttemptAt: st.lastAttemptAt || '',
+      lastError: st.error || '',
       processed: Number(st.processed || 0),
       inserted: Number(st.inserted || 0),
       enriched: Number(st.enriched || 0),
@@ -9578,7 +9580,22 @@ async function syncRecruitmentSourcesForSession(token) {
     }
     agentName = identity.canonicalName;
   }
-  return recruitment.syncRecruitmentSources({ sbSelectAll, sbFetch }, agentName ? { agentName } : {});
+  const fbRows = await sbSelectAll(
+    'Facebook_Post_Log',
+    `select=submission,_sheet_row&submission=like.*${encodeURIComponent('"__type":"landing-page-custom-source"')}*&order=_sheet_row.desc`
+  ).catch(() => []);
+  const customSources = [];
+  for (const r of fbRows) {
+    try {
+      const p = JSON.parse(r.submission || '{}');
+      if (p && p.__type === 'landing-page-custom-source' && p.key) customSources.push(p);
+    } catch {}
+  }
+  const merged = landingPages.mergeLandingSourceRegistry(landingPages.LANDING_PAGE_SOURCE_REGISTRY, customSources);
+  const recSources = merged.filter(s => s.family === 'RECRUITMENT');
+  const opts = { registry: recSources };
+  if (agentName) opts.agentName = agentName;
+  return recruitment.syncRecruitmentSources({ sbSelectAll, sbFetch }, opts);
 }
 
 async function addLandingPageSource(token, data = {}) {

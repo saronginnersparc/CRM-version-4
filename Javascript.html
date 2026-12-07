@@ -1890,6 +1890,8 @@
       'Added at: ' + fmtTs(row.addedAt),
       'Last edited by: ' + editedBy,
       'Last edited at: ' + fmtTs(row.updatedAt),
+      row.lastAttemptAt ? ('Last Attempt: ' + fmtTs(row.lastAttemptAt)) : '',
+      row.lastError ? ('Last Error: ' + row.lastError) : '',
       row.reason ? ('Note: ' + row.reason) : ''
     ].filter(Boolean).join('\n');
     alert(details);
@@ -1979,7 +1981,7 @@
         var bodyRowsHtml = rows.length ? rows.map(function (r) {
           var safeKey = escapeHtml(r.key).replace(/'/g, '');
           var tabTxt = (r.tabName || '—') + (r.gid !== '' ? ' (' + escapeHtml(String(r.gid)) + ')' : '');
-          var syncTxt = r.lastSuccessAt ? new Date(r.lastSuccessAt).toLocaleString() : '—';
+          var syncTxt = r.lastSuccessAt ? new Date(r.lastSuccessAt).toLocaleString() : (r.lastAttemptAt ? ('Attempted: ' + new Date(r.lastAttemptAt).toLocaleString()) : '—');
           var rowsTxt = r.processed ? (r.processed + ' (' + r.inserted + ' new)') : '0';
 
           var actions = [];
