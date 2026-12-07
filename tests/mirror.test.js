@@ -2628,3 +2628,42 @@ test('Recruitment Tab: separate Recruitment_Leads storage, duplicate protection,
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
   }
 });
+
+test('Guided 7-Step Add/Edit Landing Page Source Modal', () => {
+  const indexHtml = fs.readFileSync(path.join(__dirname, '../Index.html'), 'utf8');
+  const jsHtml = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
+
+  // All 7 steps exist in sequential order
+  const stepTitles = [
+    'Step 1 — Connect Google Sheet',
+    'Step 2 — Select Source Tab',
+    'Step 3 — Source Details',
+    'Step 4 — Select Agent',
+    'Step 5 — Map Required Fields',
+    'Step 6 — Preview',
+    'Step 7 — Save Source'
+  ];
+  let prevIdx = -1;
+  for (const title of stepTitles) {
+    const idx = indexHtml.indexOf(title);
+    assert.ok(idx > prevIdx, `Expected "${title}" in sequential order`);
+    prevIdx = idx;
+  }
+
+  // Advanced section hides manual spreadsheetId, gid, and tabName inside <details>
+  assert.match(indexHtml, /<details class="lp-advanced-details" id="it-lp-advanced-details">/);
+  assert.match(indexHtml, /id="it-lp-adv-spreadsheet-id"/);
+  assert.match(indexHtml, /id="it-lp-add-gid"/);
+  assert.match(indexHtml, /id="it-lp-add-tab"/);
+
+  // Only Name, Email, and Phone/Contact (Optional) exist in Step 5 mapping
+  assert.match(indexHtml, /id="it-lp-map-name-wrap"/);
+  assert.match(indexHtml, /id="it-lp-map-email-wrap"/);
+  assert.match(indexHtml, /id="it-lp-map-contact-wrap"/);
+  assert.doesNotMatch(indexHtml, /id="it-lp-map-(timestamp|budget|location|property|notes)-wrap"/);
+
+  // Stepper logic skips Step 4 when Ownership Type !== AGENT and gates Save & Enable
+  assert.match(jsHtml, /own === 'AGENT' \? \[1, 2, 3, 4, 5, 6, 7\] : \[1, 2, 3, 5, 6, 7\]/);
+  assert.match(jsHtml, /goItLpStep_\(own === 'AGENT' \? 4 : 5\)/);
+  assert.match(jsHtml, /function refreshItLpStepButtons_\(\)/);
+});

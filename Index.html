@@ -1452,134 +1452,264 @@
           <div class="lp-modal-body">
             <input type="hidden" id="it-lp-edit-key" value="" />
 
-            <div class="lp-section-title">Source Information</div>
-            <div class="gfb-form-grid">
-              <div class="field">
-                <div class="lp-label-row">
-                  <label for="it-lp-add-ownership">Ownership Type *</label>
-                  <button type="button" class="lp-help-btn" aria-label="Ownership Type help" data-lp-help="Choose whether this landing page belongs to a specific Agent, a Project / Subdivision, or is Shared / Unassigned for later routing.">?</button>
-                </div>
-                <select id="it-lp-add-ownership" onchange="onItLpOwnershipTypeChanged_()">
-                  <option value="AGENT">Agent</option>
-                  <option value="PROJECT_SUBDIVISION">Project / Subdivision</option>
-                  <option value="SHARED_UNASSIGNED">Shared / Unassigned</option>
-                </select>
-              </div>
-              <div class="field">
-                <div class="lp-label-row">
-                  <label for="it-lp-add-agent-search" id="it-lp-agent-label-text">Agent *</label>
-                  <button type="button" class="lp-help-btn" aria-label="Agent help" data-lp-help="Select an Agent only if this landing page belongs to a specific Agent. Leave blank for subdivision, project, shared, or unassigned landing pages.">?</button>
-                </div>
-                <div class="lp-agent-combo" id="it-lp-agent-combo">
-                  <div class="lp-agent-input-wrap">
-                    <input type="text" id="it-lp-add-agent-search" placeholder="Select an Agent" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="it-lp-agent-dropdown" />
-                    <button type="button" class="lp-agent-clear" id="it-lp-agent-clear" aria-label="Clear selected Agent" hidden onclick="clearItLpAgentSelection_()">&times;</button>
+            <div class="lp-stepper" id="it-lp-stepper">
+              <!-- STEP 1: CONNECT GOOGLE SHEET -->
+              <div class="lp-step is-active" id="it-lp-step-1" data-lp-step="1">
+                <div class="lp-step-header" onclick="onItLpStepHeaderClick_(1)">
+                  <div class="lp-step-head-left">
+                    <span class="lp-step-circle" id="it-lp-step-circle-1">1</span>
+                    <div class="lp-step-meta">
+                      <div class="lp-step-title">Step 1 — Connect Google Sheet</div>
+                      <div class="lp-step-summary" id="it-lp-step-summary-1">Paste the Google Sheet URL and click Inspect Source.</div>
+                    </div>
                   </div>
-                  <div class="lp-agent-dropdown" id="it-lp-agent-dropdown" role="listbox" hidden></div>
+                  <span class="lp-step-edit-tag" id="it-lp-step-edit-1" hidden>Change</span>
                 </div>
-                <input type="hidden" id="it-lp-add-agent" value="" />
-                <input type="hidden" id="it-lp-add-agent-email" value="" />
-                <input type="hidden" id="it-lp-add-agent-id" value="" />
-                <div id="it-lp-agent-warning" class="lp-agent-warning" hidden></div>
-              </div>
-              <div class="field">
-                <div class="lp-label-row">
-                  <label for="it-lp-add-family">Source Family *</label>
-                  <button type="button" class="lp-help-btn" aria-label="Source Family help" data-lp-help="Choose the type of landing page: Personal Branding / Leads Landing Page, ALARA, SAVIA, or Recruitment. Recruitment sources are routed to the Recruitment module (separate from buyer CRM Leads).">?</button>
-                </div>
-                <select id="it-lp-add-family">
-                  <option value="LEADS_LANDING_PAGE">Personal Branding / Leads Landing Page</option>
-                  <option value="ALARA">ALARA</option>
-                  <option value="SAVIA">SAVIA</option>
-                  <option value="RECRUITMENT">Recruitment</option>
-                </select>
-              </div>
-              <div class="field">
-                <div class="lp-label-row">
-                  <label for="it-lp-add-label">Landing Page Name *</label>
-                  <button type="button" class="lp-help-btn" aria-label="Landing Page Name help" data-lp-help="Enter the public or recognizable name of the landing page, such as MPF Landing Page or Home Partners PH. This is stored as the lead source page.">?</button>
-                </div>
-                <input type="text" id="it-lp-add-label" placeholder="e.g. MPF Landing Page" />
-              </div>
-              <div class="field">
-                <div class="lp-label-row">
-                  <label for="it-lp-add-gid">Tab / gid *</label>
-                  <button type="button" class="lp-help-btn" aria-label="Tab / gid help" data-lp-help="Unique ID of the Google Sheet tab containing submissions. It appears after gid= in the Sheet URL. Inspect Source should detect it automatically.">?</button>
-                </div>
-                <input type="text" id="it-lp-add-gid" placeholder="e.g. 70694963" />
-              </div>
-              <div class="field gfb-field-full">
-                <div class="lp-label-row">
-                  <label for="it-lp-add-url">Google Spreadsheet URL / ID *</label>
-                  <button type="button" class="lp-help-btn" aria-label="Google Spreadsheet URL help" data-lp-help="Open the Google Sheet where this landing page stores submissions and paste the full Google Sheets URL here. CRM reads this Sheet only and never modifies it.">?</button>
-                </div>
-                <div class="lp-url-row">
-                  <input type="text" id="it-lp-add-url" placeholder="https://docs.google.com/spreadsheets/d/.../edit#gid=0" />
-                  <button type="button" class="btn btn-outline" id="it-lp-inspect-btn" onclick="inspectItLpSource()">Inspect Source</button>
-                  <button type="button" class="lp-help-btn" aria-label="Inspect Source help" data-lp-help="Reads the Google Sheet in read-only mode and discovers available tabs, gids, and headers. Use this before manually entering mappings.">?</button>
+                <div class="lp-step-body" id="it-lp-step-body-1">
+                  <div class="field">
+                    <div class="lp-label-row">
+                      <label for="it-lp-add-url">Google Spreadsheet URL / ID *</label>
+                      <button type="button" class="lp-help-btn" aria-label="Google Spreadsheet URL help" data-lp-help="Paste the full Google Sheets URL here. CRM reads this Sheet in read-only mode and never modifies it.">?</button>
+                    </div>
+                    <div class="lp-url-row">
+                      <input type="text" id="it-lp-add-url" placeholder="https://docs.google.com/spreadsheets/d/.../edit#gid=0" oninput="onItLpUrlChanged_()" />
+                      <button type="button" class="btn btn-primary" id="it-lp-inspect-btn" onclick="inspectItLpSource()">Inspect Source</button>
+                    </div>
+                  </div>
                 </div>
               </div>
-              <div class="field gfb-field-full" id="it-lp-tab-select-wrap" hidden>
-                <label for="it-lp-tab-select">Detected Tabs (Read-Only)</label>
-                <select id="it-lp-tab-select" onchange="onItLpTabSelected_()"></select>
-              </div>
-              <div class="field">
-                <div class="lp-label-row">
-                  <label for="it-lp-add-tab">Tab Name</label>
-                  <button type="button" class="lp-help-btn" aria-label="Tab Name help" data-lp-help="Exact Google Sheet tab name containing the landing-page submissions, such as Leads, EmailList, Inquiries, or Consultations.">?</button>
+
+              <!-- STEP 2: SELECT SOURCE TAB -->
+              <div class="lp-step is-pending" id="it-lp-step-2" data-lp-step="2">
+                <div class="lp-step-header" onclick="onItLpStepHeaderClick_(2)">
+                  <div class="lp-step-head-left">
+                    <span class="lp-step-circle" id="it-lp-step-circle-2">2</span>
+                    <div class="lp-step-meta">
+                      <div class="lp-step-title">Step 2 — Select Source Tab</div>
+                      <div class="lp-step-summary" id="it-lp-step-summary-2">Choose the sheet tab containing submissions.</div>
+                    </div>
+                  </div>
+                  <span class="lp-step-edit-tag" id="it-lp-step-edit-2" hidden>Change</span>
                 </div>
-                <input type="text" id="it-lp-add-tab" placeholder="e.g. EmailList" />
-              </div>
-              <div class="field" id="it-lp-edit-enabled-wrap" hidden>
-                <div class="lp-label-row">
-                  <label>Sync Status</label>
-                  <button type="button" class="lp-help-btn" aria-label="Enabled for Landing Page Sync help" data-lp-help="Enable only after Inspect Source and Preview Source confirm the source and mappings are correct.">?</button>
+                <div class="lp-step-body" id="it-lp-step-body-2" hidden>
+                  <div class="field" id="it-lp-tab-select-wrap" hidden>
+                    <label for="it-lp-tab-select">Detected Tabs (Read-Only)</label>
+                    <select id="it-lp-tab-select" onchange="onItLpTabSelected_()"></select>
+                  </div>
+                  <details class="lp-advanced-details" id="it-lp-advanced-details">
+                    <summary>Advanced</summary>
+                    <div class="gfb-form-grid">
+                      <div class="field gfb-field-full">
+                        <label for="it-lp-adv-spreadsheet-id">Spreadsheet ID</label>
+                        <input type="text" id="it-lp-adv-spreadsheet-id" placeholder="Auto-extracted from URL" oninput="onItLpAdvSpreadsheetIdInput_(this.value)" />
+                      </div>
+                      <div class="field">
+                        <div class="lp-label-row">
+                          <label for="it-lp-add-gid">Tab / gid *</label>
+                          <button type="button" class="lp-help-btn" aria-label="Tab / gid help" data-lp-help="Auto-filled when you select a detected tab. Only edit manually if auto-detection fails.">?</button>
+                        </div>
+                        <input type="text" id="it-lp-add-gid" placeholder="e.g. 0" oninput="refreshItLpStepButtons_()" />
+                      </div>
+                      <div class="field">
+                        <div class="lp-label-row">
+                          <label for="it-lp-add-tab">Tab Name</label>
+                          <button type="button" class="lp-help-btn" aria-label="Tab Name help" data-lp-help="Auto-filled from the selected Google Sheet tab.">?</button>
+                        </div>
+                        <input type="text" id="it-lp-add-tab" placeholder="e.g. Applicants" />
+                      </div>
+                    </div>
+                  </details>
+                  <div class="lp-step-actions">
+                    <button type="button" class="btn btn-primary" onclick="advanceFromItLpTabStep_()">Continue</button>
+                  </div>
                 </div>
-                <label class="lp-checkbox-field">
-                  <input type="checkbox" id="it-lp-edit-enabled" />
-                  <span>Enabled for Landing Page Sync</span>
-                </label>
+              </div>
+
+              <!-- STEP 3: SOURCE DETAILS -->
+              <div class="lp-step is-pending" id="it-lp-step-3" data-lp-step="3">
+                <div class="lp-step-header" onclick="onItLpStepHeaderClick_(3)">
+                  <div class="lp-step-head-left">
+                    <span class="lp-step-circle" id="it-lp-step-circle-3">3</span>
+                    <div class="lp-step-meta">
+                      <div class="lp-step-title">Step 3 — Source Details</div>
+                      <div class="lp-step-summary" id="it-lp-step-summary-3">Set Source Family, Page Name, and Ownership Type.</div>
+                    </div>
+                  </div>
+                  <span class="lp-step-edit-tag" id="it-lp-step-edit-3" hidden>Change</span>
+                </div>
+                <div class="lp-step-body" id="it-lp-step-body-3" hidden>
+                  <div class="gfb-form-grid">
+                    <div class="field">
+                      <div class="lp-label-row">
+                        <label for="it-lp-add-family">Source Family *</label>
+                        <button type="button" class="lp-help-btn" aria-label="Source Family help" data-lp-help="Choose the type of landing page. Recruitment sources are routed to the Recruitment module (separate from buyer CRM Leads).">?</button>
+                      </div>
+                      <select id="it-lp-add-family" onchange="refreshItLpStepButtons_()">
+                        <option value="LEADS_LANDING_PAGE">Personal Branding / Leads Landing Page</option>
+                        <option value="ALARA">ALARA</option>
+                        <option value="SAVIA">SAVIA</option>
+                        <option value="RECRUITMENT">Recruitment</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <div class="lp-label-row">
+                        <label for="it-lp-add-label">Landing Page / Recruitment Page Name *</label>
+                        <button type="button" class="lp-help-btn" aria-label="Landing Page Name help" data-lp-help="Enter a recognizable name for this page, such as MPF Landing Page or Recruitment - Leniza.">?</button>
+                      </div>
+                      <input type="text" id="it-lp-add-label" placeholder="e.g. MPF Landing Page" oninput="refreshItLpStepButtons_()" />
+                    </div>
+                    <div class="field gfb-field-full">
+                      <div class="lp-label-row">
+                        <label for="it-lp-add-ownership">Ownership Type *</label>
+                        <button type="button" class="lp-help-btn" aria-label="Ownership Type help" data-lp-help="Choose Agent to assign leads to a canonical CRM Agent, or Project / Subdivision or Shared / Unassigned to skip Agent selection.">?</button>
+                      </div>
+                      <select id="it-lp-add-ownership" onchange="onItLpOwnershipTypeChanged_()">
+                        <option value="AGENT">Agent</option>
+                        <option value="PROJECT_SUBDIVISION">Project / Subdivision</option>
+                        <option value="SHARED_UNASSIGNED">Shared / Unassigned</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="lp-step-actions">
+                    <button type="button" class="btn btn-primary" onclick="advanceFromItLpDetailsStep_()">Continue</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- STEP 4: AGENT OWNER (ONLY IF OWNERSHIP = AGENT) -->
+              <div class="lp-step is-pending" id="it-lp-step-4" data-lp-step="4">
+                <div class="lp-step-header" onclick="onItLpStepHeaderClick_(4)">
+                  <div class="lp-step-head-left">
+                    <span class="lp-step-circle" id="it-lp-step-circle-4">4</span>
+                    <div class="lp-step-meta">
+                      <div class="lp-step-title">Step 4 — Select Agent</div>
+                      <div class="lp-step-summary" id="it-lp-step-summary-4">Choose the canonical Agent from the Agents roster.</div>
+                    </div>
+                  </div>
+                  <span class="lp-step-edit-tag" id="it-lp-step-edit-4" hidden>Change</span>
+                </div>
+                <div class="lp-step-body" id="it-lp-step-body-4" hidden>
+                  <div class="field">
+                    <div class="lp-label-row">
+                      <label for="it-lp-add-agent-search" id="it-lp-agent-label-text">Agent *</label>
+                      <button type="button" class="lp-help-btn" aria-label="Agent help" data-lp-help="Search and select the canonical CRM Agent from the Agents roster.">?</button>
+                    </div>
+                    <div class="lp-agent-combo" id="it-lp-agent-combo">
+                      <div class="lp-agent-input-wrap">
+                        <input type="text" id="it-lp-add-agent-search" placeholder="Select an Agent" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="it-lp-agent-dropdown" />
+                        <button type="button" class="lp-agent-clear" id="it-lp-agent-clear" aria-label="Clear selected Agent" hidden onclick="clearItLpAgentSelection_()">&times;</button>
+                      </div>
+                      <div class="lp-agent-dropdown" id="it-lp-agent-dropdown" role="listbox" hidden></div>
+                    </div>
+                    <input type="hidden" id="it-lp-add-agent" value="" />
+                    <input type="hidden" id="it-lp-add-agent-email" value="" />
+                    <input type="hidden" id="it-lp-add-agent-id" value="" />
+                    <div id="it-lp-agent-warning" class="lp-agent-warning" hidden></div>
+                  </div>
+                  <div class="lp-step-actions">
+                    <button type="button" class="btn btn-primary" onclick="advanceFromItLpAgentStep_()">Continue</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- STEP 5: HEADER MAPPING -->
+              <div class="lp-step is-pending" id="it-lp-step-5" data-lp-step="5">
+                <div class="lp-step-header" onclick="onItLpStepHeaderClick_(5)">
+                  <div class="lp-step-head-left">
+                    <span class="lp-step-circle" id="it-lp-step-circle-5">5</span>
+                    <div class="lp-step-meta">
+                      <div class="lp-step-title">Step 5 — Map Required Fields</div>
+                      <div class="lp-step-summary" id="it-lp-step-summary-5">Map Name (required), Email (required), and Phone (optional).</div>
+                    </div>
+                  </div>
+                  <span class="lp-step-edit-tag" id="it-lp-step-edit-5" hidden>Change</span>
+                </div>
+                <div class="lp-step-body" id="it-lp-step-body-5" hidden>
+                  <div style="margin-bottom:10px;">
+                    <span id="it-lp-inspect-hint" class="lp-muted-hint">Run Inspect Source to populate header dropdowns.</span>
+                  </div>
+                  <div class="gfb-form-grid">
+                    <div class="field">
+                      <div class="lp-label-row">
+                        <label for="it-lp-map-name">Name *</label>
+                        <button type="button" class="lp-help-btn" aria-label="Name help" data-lp-help="Required. Select the source column containing the lead's full name.">?</button>
+                      </div>
+                      <div id="it-lp-map-name-wrap"></div>
+                    </div>
+                    <div class="field">
+                      <div class="lp-label-row">
+                        <label for="it-lp-map-email">Email *</label>
+                        <button type="button" class="lp-help-btn" aria-label="Email help" data-lp-help="Required. Select the source column containing the lead's email address.">?</button>
+                      </div>
+                      <div id="it-lp-map-email-wrap"></div>
+                    </div>
+                    <div class="field gfb-field-full">
+                      <div class="lp-label-row">
+                        <label for="it-lp-map-contact">Phone / Contact (Optional)</label>
+                        <button type="button" class="lp-help-btn" aria-label="Phone / Contact help" data-lp-help="Optional. Select the source column containing the lead's phone or mobile number if available.">?</button>
+                      </div>
+                      <div id="it-lp-map-contact-wrap"></div>
+                    </div>
+                  </div>
+                  <div class="lp-helper-box">Auto-generated by CRM: Agent ownership, <code>originalAgent</code>, <code>source</code>, <code>stage</code>, <code>temperature</code>, <code>createRequestId</code>, <code>leadSourcePage</code>, <code>sourcesheet</code>, and <code>createdAt</code>.</div>
+                  <div class="lp-step-actions">
+                    <button type="button" class="btn btn-primary" onclick="advanceFromItLpMappingStep_()">Continue</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- STEP 6: PREVIEW -->
+              <div class="lp-step is-pending" id="it-lp-step-6" data-lp-step="6">
+                <div class="lp-step-header" onclick="onItLpStepHeaderClick_(6)">
+                  <div class="lp-step-head-left">
+                    <span class="lp-step-circle" id="it-lp-step-circle-6">6</span>
+                    <div class="lp-step-meta">
+                      <div class="lp-step-title">Step 6 — Preview</div>
+                      <div class="lp-step-summary" id="it-lp-step-summary-6">Run a read-only preview before saving.</div>
+                    </div>
+                  </div>
+                  <span class="lp-step-edit-tag" id="it-lp-step-edit-6" hidden>Change</span>
+                </div>
+                <div class="lp-step-body" id="it-lp-step-body-6" hidden>
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                    <span class="lp-muted-hint">Read-only check: verifies detected rows, READY/INCOMPLETE counts, and sample records.</span>
+                    <button type="button" class="btn btn-outline" id="it-lp-preview-btn" onclick="previewItLpSource()">Preview Source</button>
+                  </div>
+                  <div id="it-lp-preview-box" class="lp-preview-box" hidden></div>
+                  <div class="lp-step-actions">
+                    <button type="button" class="btn btn-primary" onclick="goItLpStep_(7)">Continue to Save</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- STEP 7: SAVE -->
+              <div class="lp-step is-pending" id="it-lp-step-7" data-lp-step="7">
+                <div class="lp-step-header" onclick="onItLpStepHeaderClick_(7)">
+                  <div class="lp-step-head-left">
+                    <span class="lp-step-circle" id="it-lp-step-circle-7">7</span>
+                    <div class="lp-step-meta">
+                      <div class="lp-step-title">Step 7 — Save Source</div>
+                      <div class="lp-step-summary" id="it-lp-step-summary-7">Review and save or enable this source.</div>
+                    </div>
+                  </div>
+                </div>
+                <div class="lp-step-body" id="it-lp-step-body-7" hidden>
+                  <div id="it-lp-save-summary" class="lp-summary-grid"></div>
+                  <div class="field" id="it-lp-edit-enabled-wrap" hidden>
+                    <label class="lp-checkbox-field">
+                      <input type="checkbox" id="it-lp-edit-enabled" />
+                      <span>Enabled for Landing Page Sync</span>
+                    </label>
+                  </div>
+                </div>
               </div>
             </div>
 
-            <div class="lp-section-divider"></div>
-            <div class="lp-section-head">
-              <div class="lp-section-title" style="margin:0;">Header Mapping</div>
-              <span id="it-lp-inspect-hint" class="lp-muted-hint">Run Inspect Source to populate header dropdowns, or enter column names.</span>
-            </div>
-            <div class="gfb-form-grid">
-              <div class="field">
-                <div class="lp-label-row">
-                  <label for="it-lp-map-name">Name *</label>
-                  <button type="button" class="lp-help-btn" aria-label="Name help" data-lp-help="Required. Select the source column containing the lead's full name.">?</button>
-                </div>
-                <div id="it-lp-map-name-wrap"></div>
-              </div>
-              <div class="field">
-                <div class="lp-label-row">
-                  <label for="it-lp-map-email">Email *</label>
-                  <button type="button" class="lp-help-btn" aria-label="Email help" data-lp-help="Required. Select the source column containing the lead's email address. Name + Email are required for CRM promotion.">?</button>
-                </div>
-                <div id="it-lp-map-email-wrap"></div>
-              </div>
-              <div class="field">
-                <div class="lp-label-row">
-                  <label for="it-lp-map-contact">Phone / Contact</label>
-                  <button type="button" class="lp-help-btn" aria-label="Phone / Contact help" data-lp-help="Optional. Select the source column containing the lead's phone or mobile number if available.">?</button>
-                </div>
-                <div id="it-lp-map-contact-wrap"></div>
-              </div>
-            </div>
-
-            <div class="lp-helper-box">Auto-generated by CRM: Agent ownership, <code>originalAgent</code>, <code>source</code>, <code>stage</code>, <code>temperature</code>, <code>createRequestId</code>, <code>leadSourcePage</code>, <code>sourcesheet</code>, and <code>createdAt</code>.</div>
-
-            <div id="it-lp-preview-box" class="lp-preview-box" hidden></div>
             <div id="it-lp-add-error" class="lp-error-box" hidden></div>
           </div>
 
           <div class="modal-actions lp-modal-footer">
             <button type="button" class="btn btn-outline" onclick="closeItLpSourceModal()">Cancel</button>
-            <button type="button" class="btn btn-outline" id="it-lp-preview-btn" onclick="previewItLpSource()">Preview Source</button>
             <button type="button" class="btn btn-outline" id="it-lp-save-btn" onclick="saveItLpSource('save')">Save Source</button>
             <button type="button" class="btn btn-primary" id="it-lp-save-enable-btn" onclick="saveItLpSource('save_and_enable')">Save &amp; Enable</button>
           </div>

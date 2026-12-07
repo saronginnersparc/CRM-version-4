@@ -2058,6 +2058,34 @@
     if (dd) dd.hidden = true;
     if (searchEl) searchEl.setAttribute('aria-expanded', 'false');
     IT_LP_AGENT_HIGHLIGHT_ = -1;
+    if (typeof refreshItLpStepButtons_ === 'function') refreshItLpStepButtons_();
+  }
+
+  var IT_LP_CURRENT_STEP_ = 1;
+  var IT_LP_MAX_STEP_ = 1;
+
+  function extractItLpSpreadsheetId_(raw) {
+    var s = String(raw || '').trim();
+    if (!s) return '';
+    var m = s.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/i);
+    if (m && m[1]) return m[1];
+    return /^[a-zA-Z0-9-_]{15,}$/.test(s) ? s : '';
+  }
+
+  function onItLpUrlChanged_() {
+    var urlEl = document.getElementById('it-lp-add-url');
+    var advEl = document.getElementById('it-lp-adv-spreadsheet-id');
+    var extracted = extractItLpSpreadsheetId_(urlEl ? urlEl.value : '');
+    if (advEl && extracted) advEl.value = extracted;
+    refreshItLpStepButtons_();
+  }
+
+  function onItLpAdvSpreadsheetIdInput_(val) {
+    var urlEl = document.getElementById('it-lp-add-url');
+    if (urlEl && (!String(urlEl.value || '').trim() || /^[a-zA-Z0-9-_]{15,}$/.test(String(urlEl.value || '').trim()))) {
+      urlEl.value = String(val || '').trim();
+    }
+    refreshItLpStepButtons_();
   }
 
   function onItLpOwnershipTypeChanged_() {
@@ -2067,6 +2095,163 @@
     var own = ownEl ? String(ownEl.value || 'AGENT') : 'AGENT';
     if (lblEl) lblEl.textContent = own === 'AGENT' ? 'Agent *' : 'Agent (Optional)';
     if (searchEl) searchEl.placeholder = own === 'AGENT' ? 'Select an Agent' : 'Optional — leave blank if unassigned';
+    if (own !== 'AGENT') {
+      selectItLpAgent_(null);
+      if (IT_LP_CURRENT_STEP_ === 4) IT_LP_CURRENT_STEP_ = 5;
+    }
+    renderItLpStepper_();
+  }
+
+  function isItLpStepValid_(step) {
+    var p = collectItLpModalPayload_();
+    if (step === 1) return !!extractItLpSpreadsheetId_(p.spreadsheetUrlOrId);
+    if (step === 2) return p.gid !== '' && /^\d+$/.test(p.gid);
+    if (step === 3) return !!p.family && !!p.label && !!p.ownershipType;
+    if (step === 4) return p.ownershipType !== 'AGENT' || !!(p.canonicalAgentEmail || p.agentAccountId);
+    if (step === 5) return !!(p.headerMap && p.headerMap.name && p.headerMap.email);
+    if (step === 6) return true;
+    return false;
+  }
+
+  function getItLpStepSummaryText_(step) {
+    var p = collectItLpModalPayload_();
+    if (step === 1) {
+      var sid = extractItLpSpreadsheetId_(p.spreadsheetUrlOrId);
+      if (!sid) return 'Paste the Google Sheet URL and click Inspect Source.';
+      return 'Sheet ID: ' + sid + (IT_LP_DETECTED_TABS_.length ? (' · ' + IT_LP_DETECTED_TABS_.length + ' tabs detected') : '');
+    }
+    if (step === 2) {
+      if (p.gid === '') return 'Choose the sheet tab containing submissions.';
+      return (p.tabName || ('gid_' + p.gid)) + ' (gid=' + p.gid + ')';
+    }
+    if (step === 3) {
+      if (!p.label) return 'Set Source Family, Page Name, and Ownership Type.';
+      var famMap = { LEADS_LANDING_PAGE: 'Personal Branding / Leads', ALARA: 'ALARA', SAVIA: 'SAVIA', RECRUITMENT: 'Recruitment' };
+      var ownMap = { AGENT: 'Agent', PROJECT_SUBDIVISION: 'Project / Subdivision', SHARED_UNASSIGNED: 'Shared / Unassigned' };
+      return (famMap[p.family] || p.family) + ' · ' + p.label + ' · ' + (ownMap[p.ownershipType] || p.ownershipType);
+    }
+    if (step === 4) {
+      return p.agentLabel ? ('Agent: ' + p.agentLabel) : 'Choose the canonical Agent from the Agents roster.';
+    }
+    if (step === 5) {
+      var hm = p.headerMap || {};
+      if (!hm.name || !hm.email) return 'Map Name (required), Email (required), and Phone (optional).';
+      return 'Name: ' + hm.name + ' · Email: ' + hm.email + (hm.contact ? (' · Phone: ' + hm.contact) : ' · Phone: None');
+    }
+    if (step === 6) {
+      var prevBox = document.getElementById('it-lp-preview-box');
+      return (prevBox && !prevBox.hidden) ? 'Preview completed (read-only).' : 'Run a read-only preview before saving.';
+    }
+    return 'Review and save or enable this source.';
+  }
+
+  function refreshItLpSaveSummary_() {
+    var box = document.getElementById('it-lp-save-summary');
+    if (!box) return;
+    var p = collectItLpModalPayload_();
+    var hm = p.headerMap || {};
+    var sid = extractItLpSpreadsheetId_(p.spreadsheetUrlOrId) || p.spreadsheetUrlOrId || '—';
+    var ownerText = p.ownershipType === 'AGENT'
+      ? (p.agentLabel || 'Not selected')
+      : (p.ownershipType === 'PROJECT_SUBDIVISION' ? 'Unassigned (Project / Subdivision)' : 'Unassigned (Shared / Unassigned)');
+    box.innerHTML =
+      '<div><strong>Sheet ID:</strong> ' + escapeHtml(sid) + '</div>' +
+      '<div><strong>Tab:</strong> ' + escapeHtml((p.tabName || ('gid_' + p.gid)) + ' (gid=' + p.gid + ')') + '</div>' +
+      '<div><strong>Family:</strong> ' + escapeHtml(p.family) + '</div>' +
+      '<div><strong>Page Name:</strong> ' + escapeHtml(p.label || '—') + '</div>' +
+      '<div><strong>Owner:</strong> ' + escapeHtml(ownerText) + '</div>' +
+      '<div><strong>Mapping:</strong> Name=' + escapeHtml(hm.name || '—') + ', Email=' + escapeHtml(hm.email || '—') + (hm.contact ? (', Phone=' + escapeHtml(hm.contact)) : '') + '</div>';
+  }
+
+  function refreshItLpStepButtons_() {
+    var saveBtn = document.getElementById('it-lp-save-btn');
+    var enBtn = document.getElementById('it-lp-save-enable-btn');
+    var canSaveDraft = isItLpStepValid_(1) && isItLpStepValid_(2);
+    var canSaveEnable = isItLpStepValid_(1) && isItLpStepValid_(2) && isItLpStepValid_(3) && isItLpStepValid_(4) && isItLpStepValid_(5);
+    if (saveBtn) saveBtn.disabled = !canSaveDraft;
+    if (enBtn) enBtn.disabled = !canSaveEnable;
+  }
+
+  function renderItLpStepper_() {
+    var ownEl = document.getElementById('it-lp-add-ownership');
+    var own = ownEl ? String(ownEl.value || 'AGENT') : 'AGENT';
+    var visibleSteps = own === 'AGENT' ? [1, 2, 3, 4, 5, 6, 7] : [1, 2, 3, 5, 6, 7];
+    var step4El = document.getElementById('it-lp-step-4');
+    if (step4El) step4El.hidden = (own !== 'AGENT');
+
+    visibleSteps.forEach(function (step, idx) {
+      var el = document.getElementById('it-lp-step-' + step);
+      var body = document.getElementById('it-lp-step-body-' + step);
+      var circle = document.getElementById('it-lp-step-circle-' + step);
+      var summary = document.getElementById('it-lp-step-summary-' + step);
+      var editTag = document.getElementById('it-lp-step-edit-' + step);
+      if (!el || !body) return;
+
+      var isActive = (step === IT_LP_CURRENT_STEP_);
+      var isDone = !isActive && (step < IT_LP_CURRENT_STEP_ || (step <= IT_LP_MAX_STEP_ && isItLpStepValid_(step)));
+      el.classList.remove('is-active', 'is-done', 'is-pending');
+      el.classList.add(isActive ? 'is-active' : (isDone ? 'is-done' : 'is-pending'));
+      body.hidden = !isActive;
+      if (editTag) editTag.hidden = !isDone;
+      if (circle) circle.innerHTML = isDone ? '&#10003;' : String(idx + 1);
+      if (summary) summary.textContent = getItLpStepSummaryText_(step);
+    });
+
+    if (IT_LP_CURRENT_STEP_ === 7) refreshItLpSaveSummary_();
+    refreshItLpStepButtons_();
+  }
+
+  function goItLpStep_(step) {
+    var errEl = document.getElementById('it-lp-add-error');
+    if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
+    IT_LP_CURRENT_STEP_ = step;
+    if (step > IT_LP_MAX_STEP_) IT_LP_MAX_STEP_ = step;
+    renderItLpStepper_();
+  }
+
+  function onItLpStepHeaderClick_(step) {
+    if (step === IT_LP_CURRENT_STEP_) return;
+    if (step <= IT_LP_MAX_STEP_ || isItLpStepValid_(step)) {
+      goItLpStep_(step);
+    }
+  }
+
+  function advanceFromItLpTabStep_() {
+    var errEl = document.getElementById('it-lp-add-error');
+    if (!isItLpStepValid_(2)) {
+      if (errEl) { errEl.hidden = false; errEl.textContent = 'Please select a detected tab or enter a numeric Tab / gid under Advanced.'; }
+      return;
+    }
+    goItLpStep_(3);
+  }
+
+  function advanceFromItLpDetailsStep_() {
+    var errEl = document.getElementById('it-lp-add-error');
+    if (!isItLpStepValid_(3)) {
+      if (errEl) { errEl.hidden = false; errEl.textContent = 'Please enter a Landing Page / Recruitment Page Name.'; }
+      return;
+    }
+    var ownEl = document.getElementById('it-lp-add-ownership');
+    var own = ownEl ? String(ownEl.value || 'AGENT') : 'AGENT';
+    goItLpStep_(own === 'AGENT' ? 4 : 5);
+  }
+
+  function advanceFromItLpAgentStep_() {
+    var errEl = document.getElementById('it-lp-add-error');
+    if (!isItLpStepValid_(4)) {
+      if (errEl) { errEl.hidden = false; errEl.textContent = 'Please select a canonical Agent from the Agents roster.'; }
+      return;
+    }
+    goItLpStep_(5);
+  }
+
+  function advanceFromItLpMappingStep_() {
+    var errEl = document.getElementById('it-lp-add-error');
+    if (!isItLpStepValid_(5)) {
+      if (errEl) { errEl.hidden = false; errEl.textContent = 'Name and Email column mappings are required.'; }
+      return;
+    }
+    goItLpStep_(6);
   }
 
   function clearItLpAgentSelection_() {
@@ -2203,9 +2388,9 @@
           var sel = (h === matched) ? ' selected' : '';
           opts += '<option value="' + escapeHtml(h) + '"' + sel + '>' + escapeHtml(h) + '</option>';
         });
-        wrap.innerHTML = '<select id="it-lp-map-' + f.key + '">' + opts + '</select>';
+        wrap.innerHTML = '<select id="it-lp-map-' + f.key + '" onchange="refreshItLpStepButtons_()">' + opts + '</select>';
       } else {
-        wrap.innerHTML = '<input type="text" id="it-lp-map-' + f.key + '" value="' + escapeHtml(cur) + '" placeholder="' + escapeHtml(f.placeholder) + '" />';
+        wrap.innerHTML = '<input type="text" id="it-lp-map-' + f.key + '" value="' + escapeHtml(cur) + '" placeholder="' + escapeHtml(f.placeholder) + '" oninput="refreshItLpStepButtons_()" />';
       }
     });
   }
@@ -2229,6 +2414,8 @@
     if (err) { err.hidden = true; err.textContent = ''; }
     if (prevBox) { prevBox.hidden = true; prevBox.innerHTML = ''; }
     if (tabWrap) tabWrap.hidden = true;
+    var advDetails = document.getElementById('it-lp-advanced-details');
+    if (advDetails) advDetails.open = false;
     if (hintEl) hintEl.textContent = 'Run Inspect Source to populate header dropdowns, or enter column names.';
 
     var reg = (IT_LP_STATUS_CACHE_ && IT_LP_STATUS_CACHE_.registry) || [];
@@ -2238,7 +2425,6 @@
     var ownEl = document.getElementById('it-lp-add-ownership');
     var initialOwnership = (row && row.ownershipType) ? row.ownershipType : 'AGENT';
     if (ownEl) ownEl.value = initialOwnership;
-    onItLpOwnershipTypeChanged_();
     if (row) {
       var matchedAcc = findItLpCanonicalAgent_(row);
       if (matchedAcc) {
@@ -2257,6 +2443,8 @@
     document.getElementById('it-lp-add-family').value = row ? (row.family || 'LEADS_LANDING_PAGE') : 'LEADS_LANDING_PAGE';
     document.getElementById('it-lp-add-label').value = row ? (row.label || '') : '';
     document.getElementById('it-lp-add-url').value = row ? (row.spreadsheetId || '') : '';
+    var advSidEl = document.getElementById('it-lp-adv-spreadsheet-id');
+    if (advSidEl) advSidEl.value = row ? (row.spreadsheetId || '') : '';
     document.getElementById('it-lp-add-gid').value = row && row.gid !== '' ? String(row.gid) : '';
     document.getElementById('it-lp-add-tab').value = row ? (row.tabName || '') : '';
 
@@ -2270,7 +2458,23 @@
         : 'Add Landing Page Source';
     }
     renderItLpMappingControls_([], row && row.headerMap ? row.headerMap : { name: 'Name', email: 'Email' });
+    onItLpOwnershipTypeChanged_();
+
+    if (!row || !row.spreadsheetId) {
+      IT_LP_CURRENT_STEP_ = 1;
+      IT_LP_MAX_STEP_ = 1;
+    } else if (row.status === 'NEEDS_MAPPING') {
+      IT_LP_CURRENT_STEP_ = 5;
+      IT_LP_MAX_STEP_ = 5;
+    } else {
+      IT_LP_CURRENT_STEP_ = 7;
+      IT_LP_MAX_STEP_ = 7;
+    }
+    renderItLpStepper_();
     if (modal) modal.classList.add('active');
+    if (row && row.spreadsheetId && row.status === 'NEEDS_MAPPING') {
+      inspectItLpSource({ keepStep: true });
+    }
   }
 
   function closeItLpSourceModal() {
@@ -2355,7 +2559,8 @@
     var tab = IT_LP_DETECTED_TABS_.find(function (t) { return String(t.gid) === String(sel.value); });
     if (gidEl) gidEl.value = String(sel.value);
     if (tabEl && tab) tabEl.value = tab.name || '';
-    inspectItLpSource();
+    renderItLpStepper_();
+    inspectItLpSource({ keepStep: true });
   }
 
   function collectItLpModalPayload_() {
@@ -2381,8 +2586,9 @@
     };
   }
 
-  function inspectItLpSource() {
+  function inspectItLpSource(opts) {
     if (!isItRole() || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    var keepStep = !!(opts && opts.keepStep);
     var btn = document.getElementById('it-lp-inspect-btn');
     var errEl = document.getElementById('it-lp-add-error');
     var hintEl = document.getElementById('it-lp-inspect-hint');
@@ -2394,27 +2600,42 @@
       if (btn) { btn.disabled = false; btn.textContent = 'Inspect Source'; }
       if (!res || !res.ok) {
         if (errEl) { errEl.hidden = false; errEl.textContent = sanitizeItLpError_(res && res.error); }
+        var advFail = document.getElementById('it-lp-advanced-details');
+        if (advFail) advFail.open = true;
+        if (!keepStep && extractItLpSpreadsheetId_(payload.spreadsheetUrlOrId)) goItLpStep_(2);
         return;
       }
+      var advSidEl = document.getElementById('it-lp-adv-spreadsheet-id');
+      if (advSidEl && res.spreadsheetId) advSidEl.value = res.spreadsheetId;
       if (res.gid !== undefined && res.gid !== null) document.getElementById('it-lp-add-gid').value = String(res.gid);
       if (res.tabName) document.getElementById('it-lp-add-tab').value = res.tabName;
 
       IT_LP_DETECTED_TABS_ = Array.isArray(res.tabs) ? res.tabs : [];
       var tabWrap = document.getElementById('it-lp-tab-select-wrap');
       var tabSel = document.getElementById('it-lp-tab-select');
+      var advDetails = document.getElementById('it-lp-advanced-details');
       if (tabWrap && tabSel && IT_LP_DETECTED_TABS_.length) {
         tabWrap.hidden = false;
         tabSel.innerHTML = IT_LP_DETECTED_TABS_.map(function (t) {
           var sel = Number(t.gid) === Number(res.gid) ? ' selected' : '';
           return '<option value="' + escapeHtml(String(t.gid)) + '"' + sel + '>' + escapeHtml(t.name) + ' (gid=' + escapeHtml(String(t.gid)) + ')</option>';
         }).join('');
+        if (advDetails) advDetails.open = false;
+      } else {
+        if (tabWrap) tabWrap.hidden = true;
+        if (advDetails) advDetails.open = true;
       }
       IT_LP_DETECTED_HEADERS_ = Array.isArray(res.headers) ? res.headers : [];
       renderItLpMappingControls_(IT_LP_DETECTED_HEADERS_, payload.headerMap);
       if (hintEl) hintEl.textContent = 'Detected ' + IT_LP_DETECTED_HEADERS_.length + ' headers · ' + Number(res.rowCount || 0) + ' non-empty rows.';
+      if (!keepStep) goItLpStep_(2);
+      else renderItLpStepper_();
     }).withFailureHandler(function (err) {
       if (btn) { btn.disabled = false; btn.textContent = 'Inspect Source'; }
       if (errEl) { errEl.hidden = false; errEl.textContent = sanitizeItLpError_(err); }
+      var advFail = document.getElementById('it-lp-advanced-details');
+      if (advFail) advFail.open = true;
+      if (!keepStep && extractItLpSpreadsheetId_(payload.spreadsheetUrlOrId)) goItLpStep_(2);
     }).inspectLandingPageSource(CURRENT_USER.calendarToken, {
       spreadsheetUrlOrId: payload.spreadsheetUrlOrId,
       gid: payload.gid
@@ -2461,6 +2682,7 @@
           (!res.headersValid ? (' <span style="color:#991b1b;">(' + escapeHtml(res.headerError) + ')</span>') : '') +
         '</div>' +
         (samplesHtml ? ('<div class="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Phone</th><th>Queue</th></tr></thead><tbody>' + samplesHtml + '</tbody></table></div>') : '<div>No sample rows found.</div>');
+      renderItLpStepper_();
     }).withFailureHandler(function (err) {
       if (btn) { btn.disabled = false; btn.textContent = 'Preview Source'; }
       if (errEl) { errEl.hidden = false; errEl.textContent = sanitizeItLpError_(err); }
