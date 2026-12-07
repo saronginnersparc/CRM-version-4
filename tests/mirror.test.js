@@ -1323,6 +1323,9 @@ test('Profile RPCs: crmGetMyProfile, crmSaveMyProfile, crmChangeMyPin, crmGetMyP
       }
       return { ok: true, status: 201, text: async () => JSON.stringify(body), headers: new Map() };
     }
+    if (rel.startsWith('Agents')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify([{ _sheet_row: 1, name: agentRow.name, email: agentRow.email, contact: agentRow.phone, status: 'Active', role: 'Agent', team: 'Alpha' }]), headers: new Map([['content-range', '0-1/1']]) };
+    }
     if (rel.startsWith('Agent_Accounts')) {
       const wantEmail = decodeURIComponent((rel.match(/email=(?:eq|ilike)\.([^&]+)/) || [])[1] || '');
       const list = (!wantEmail || wantEmail.toLowerCase() === agentRow.email) ? [agentRow] : [];
@@ -1705,6 +1708,9 @@ test('Live Agent Activity 10-row pagination, GA4 Admin+IT frontend auth, and Cal
     if (rel.startsWith('Admin_Accounts')) {
       return { ok: true, status: 200, text: async () => JSON.stringify([{ email: 'kyle@test.com', name: 'Kyle Admin', role: 'Admin', status: 'active' }]), headers: new Map([['content-range', '0-1/1']]) };
     }
+    if (rel.startsWith('Agents')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify([{ _sheet_row: 1, name: agentRow.name, email: agentRow.email, contact: agentRow.phone, status: 'Active', role: 'Agent', team: 'Alpha' }]), headers: new Map([['content-range', '0-1/1']]) };
+    }
     if (rel.startsWith('Agent_Accounts')) {
       return { ok: true, status: 200, text: async () => JSON.stringify([
         { email: 'bea@test.com', name: 'Bea Sarong', status: 'active' },
@@ -1893,6 +1899,9 @@ test('Phase 1 Notification Center: Lead assignment, Calendar assignment, Tech Re
       return { ok: true, status: 200, text: async () => JSON.stringify(list), headers: new Map([['content-range', '0-2/2']]) };
     }
 
+    if (rel.startsWith('Agents')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify([{ _sheet_row: 1, name: agentRow.name, email: agentRow.email, contact: agentRow.phone, status: 'Active', role: 'Agent', team: 'Alpha' }]), headers: new Map([['content-range', '0-1/1']]) };
+    }
     if (rel.startsWith('Agent_Accounts')) {
       const list = [
         { email: 'bea@test.com', name: 'Bea Sarong', status: 'active' },
@@ -2098,6 +2107,9 @@ test('Phase 2 PWA Web Push: VAPID/RFC8291 dispatch, multi-device, 410 revoke, de
     }
     if (rel.startsWith('Admin_Accounts')) {
       return { ok: true, status: 200, text: async () => JSON.stringify([{ email: 'kyle@test.com', name: 'Kyle Admin', role: 'Admin', status: 'active' }]), headers: new Map([['content-range', '0-1/1']]) };
+    }
+    if (rel.startsWith('Agents')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify([{ _sheet_row: 1, name: agentRow.name, email: agentRow.email, contact: agentRow.phone, status: 'Active', role: 'Agent', team: 'Alpha' }]), headers: new Map([['content-range', '0-1/1']]) };
     }
     if (rel.startsWith('Agent_Accounts')) {
       return { ok: true, status: 200, text: async () => JSON.stringify([{ email: 'bea@test.com', name: 'Bea Sarong', status: 'active' }]), headers: new Map([['content-range', '0-1/1']]) };
@@ -2320,7 +2332,8 @@ test('Agent Role Data Isolation: fail-closed canonical Agents.email resolution a
     const spoof = await invoke('getAgentLeadsPageForSession', agentATok, { agent: 'Agent B', page: 1, pageSize: 30 });
     assert.equal(spoof.ok, true);
     assert.deepEqual(spoof.data.map(l => l.id), ['L-A1', 'L-A2']);
-    assert.ok(observedLeadQueries.some(q => q.includes('agent.ilike.agent%20a') || q.includes('agent=ilike.agent%20a')));
+    assert.ok(observedLeadQueries.some(q => q.includes('agent=ilike.agent%20a')));
+    assert.equal(observedLeadQueries.some(q => q.includes('or=(agent.ilike') || q.includes('and=(or=')), false);
   } finally {
     global.fetch = prevFetch;
     for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
@@ -2328,8 +2341,7 @@ test('Agent Role Data Isolation: fail-closed canonical Agents.email resolution a
   }
 });
 
-test('Canonical Agent Identity: Cynthia mismatch (Agents vs Agent_Accounts) resolves via phone & scopes Leads/Aftersales', async () => {
-  const crypto = require('node:crypto');
+test('Canonical Agent Identity: login via Agent_Accounts resolves to canonical Agents record without alias OR queries', async () => {
   const agentIdentity = require('../lib/agent-identity');
   const lp = require('../lib/landing-pages');
   const rpcPath = require.resolve('../api/rpc.js');
@@ -2344,40 +2356,42 @@ test('Canonical Agent Identity: Cynthia mismatch (Agents vs Agent_Accounts) reso
   process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb-test-service-key-cynthia';
 
   const masterAgents = [
-    { _sheet_row: 10, name: 'Cynthia Martin', email: 'martincynthia9210@gmail.com', contact: '9649080029', status: 'Active', role: 'Agent' },
-    { _sheet_row: 11, name: 'Erwin Baguioan', email: 'irwindgonzales6@gmail.com', contact: '9171112222', status: 'Active', role: 'Agent' }
+    { _sheet_row: 10, name: 'Cynthia Martin', email: 'martincynthia9210@gmail.com', contact: '9649080029', status: 'Active', role: 'Agent', team: 'Team C' },
+    { _sheet_row: 11, name: 'Erwin Baguioan', email: 'irwindgonzales6@gmail.com', contact: '9171112222', status: 'Active', role: 'Agent', team: 'Team E' }
   ];
   const agentAccounts = [
-    { id: 'U010', name: 'Cynthia Mabilin Martin', email: 'mommypropertyfinder@gmail.com', phone: '9649080029', status: 'active' },
-    { id: 'U011', name: 'Erwin Baguioan', email: 'irwindgonzales6@gmail.com', phone: '9171112222', status: 'active' }
+    { id: 'U010', name: 'Cynthia Mabilin Martin', email: 'mommypropertyfinder@gmail.com', phone: '9649080029', pin: '1234', status: 'active' },
+    { id: 'U011', name: 'Erwin Baguioan', email: 'irwindgonzales6@gmail.com', phone: '9171112222', pin: '5678', status: 'active' },
+    { id: 'U999', name: 'Unmapped Account', email: 'unmapped@test.com', phone: '9990001111', pin: '9999', status: 'active' }
   ];
   const leadsDb = [
-    { id: 'LP-TEST-1207', name: 'CRM LP TEST 1207', agent: 'Cynthia Mabilin Martin', originalAgent: 'Cynthia Mabilin Martin', stage: 'Inquiry Stage', db_created_at: '2026-12-07T00:00:00Z' },
-    { id: 'L-CYN-OLD1', name: 'Legacy Lead 1', agent: 'Cynthia Martin', originalAgent: 'Cynthia Martin', stage: 'Qualifying Stage', db_created_at: '2026-12-01T00:00:00Z' },
-    { id: 'L-CYN-OLD2', name: 'Legacy Lead 2', agent: 'Cynthia M. Martin', originalAgent: 'Cynthia M. Martin', stage: 'Closed Sales', db_created_at: '2026-12-02T00:00:00Z' },
+    { id: 'LP-TEST-1207', name: 'CRM LP TEST 1207', agent: 'Cynthia Martin', originalAgent: 'Cynthia Martin', stage: 'Inquiry Stage', db_created_at: '2026-12-07T00:00:00Z' },
+    { id: 'L-CYN-OLD2', name: 'Legacy Lead 2', agent: 'Cynthia Martin', originalAgent: 'Cynthia Martin', stage: 'Closed Sales', db_created_at: '2026-12-02T00:00:00Z' },
     { id: 'L-ERW-1', name: 'Erwin Lead', agent: 'Erwin Baguioan', originalAgent: 'Erwin Baguioan', stage: 'Inquiry Stage', db_created_at: '2026-12-03T00:00:00Z' }
   ];
   const aftersalesDb = [
-    { _sheet_row: 1, id: 'AS-CYN', leadId: 'L-CYN-EXISTING', buyerName: 'Legacy Lead 2', agent: 'Cynthia Mabilin Martin', clientReferenceCode: 'REF-CYN' },
+    { _sheet_row: 1, id: 'AS-CYN', leadId: 'L-CYN-EXISTING', buyerName: 'Buyer Cyn', agent: 'Cynthia Martin', clientReferenceCode: 'REF-CYN' },
     { _sheet_row: 2, id: 'AS-ERW', leadId: 'L-ERW-9', buyerName: 'Erwin Buyer', agent: 'Erwin Baguioan', clientReferenceCode: 'REF-ERW' }
   ];
 
-  // Unit check: resolveAccountToCanonicalAgent + Landing Page resolveCanonicalAgent
+  // Unit check: resolveAccountToCanonicalAgent + Landing Page resolveCanonicalAgent (Agents only)
   const resolved = agentIdentity.resolveAccountToCanonicalAgent(agentAccounts[0], masterAgents, []);
   assert.equal(resolved.ok, true);
   assert.equal(resolved.matchMethod, 'phone');
-  assert.equal(resolved.canonical.email, 'martincynthia9210@gmail.com');
-  assert.ok(resolved.aliases.includes('cynthia martin'));
-  assert.ok(resolved.aliases.includes('cynthia mabilin martin'));
-  assert.ok(resolved.aliases.includes('cynthia m. martin'));
+  assert.equal(resolved.canonicalAgent.name, 'Cynthia Martin');
+  assert.equal(resolved.canonicalAgent.email, 'martincynthia9210@gmail.com');
 
-  const lpRes = lp.resolveCanonicalAgent({ agentLabel: 'Cynthia Mabilin Martin', canonicalAgentEmail: '' }, masterAgents, agentAccounts);
+  const cynthiaSource = lp.LANDING_PAGE_SOURCE_REGISTRY.find(s => s.key === 'cynthia-leads');
+  const lpRes = lp.resolveCanonicalAgent(cynthiaSource, masterAgents, []);
   assert.equal(lpRes.ok, true);
+  assert.equal(lpRes.name, 'Cynthia Martin');
   assert.equal(lpRes.email, 'martincynthia9210@gmail.com');
 
   const persistedLinks = [];
+  const observedUrls = [];
   global.fetch = async (url, opts) => {
     const u = String(url);
+    observedUrls.push(u);
     const jsonRes = (data, rangeTotal) => ({
       ok: true,
       status: 200,
@@ -2398,6 +2412,7 @@ test('Canonical Agent Identity: Cynthia mismatch (Agents vs Agent_Accounts) reso
         }) + ');'
       };
     }
+    if (u.includes('/rest/v1/Admin_Accounts?')) return jsonRes([]);
     if (u.includes('/rest/v1/Agents?')) return jsonRes(masterAgents);
     if (u.includes('/rest/v1/Agent_Accounts?')) return jsonRes(agentAccounts);
     if (u.includes('/rest/v1/Project%20Models?')) return jsonRes([]);
@@ -2407,12 +2422,14 @@ test('Canonical Agent Identity: Cynthia mismatch (Agents vs Agent_Accounts) reso
       return jsonRes([]);
     }
     if (u.includes('/rest/v1/Aftersales_Tracker?')) {
-      const hasCynthia = u.includes('cynthia%20martin') && u.includes('cynthia%20mabilin%20martin');
-      return jsonRes(hasCynthia ? aftersalesDb.filter(r => /cynthia/i.test(r.agent)) : aftersalesDb);
+      const m = u.match(/agent=ilike\.([^&]+)/);
+      const ag = m ? decodeURIComponent(m[1]).toLowerCase() : '';
+      return jsonRes(ag ? aftersalesDb.filter(r => r.agent.toLowerCase() === ag) : aftersalesDb);
     }
     if (u.includes('/rest/v1/GMerged_Leads?')) {
-      const hasCynthia = u.includes('cynthia%20martin') && u.includes('cynthia%20mabilin%20martin');
-      const filtered = hasCynthia ? leadsDb.filter(r => /cynthia/i.test(r.agent)) : leadsDb;
+      const m = u.match(/agent=ilike\.([^&]+)/);
+      const ag = m ? decodeURIComponent(m[1]).toLowerCase() : '';
+      const filtered = ag ? leadsDb.filter(r => r.agent.toLowerCase() === ag) : leadsDb;
       return jsonRes(filtered, filtered.length);
     }
     return jsonRes([]);
@@ -2421,20 +2438,29 @@ test('Canonical Agent Identity: Cynthia mismatch (Agents vs Agent_Accounts) reso
   try {
     delete require.cache[rpcPath];
     const rpc = require('../api/rpc.js');
-    const mkToken = (role, email) => {
-      const p = Buffer.from(JSON.stringify({ role, email, exp: Date.now() + 60000 })).toString('base64url');
-      return p + '.' + crypto.createHmac('sha256', process.env.SUPABASE_SERVICE_ROLE_KEY).update(p).digest('base64url');
-    };
-    const cynthiaTok = mkToken('agent', 'mommypropertyfinder@gmail.com');
     const invoke = (method, ...args) => new Promise(resolve => {
       rpc({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
     });
 
+    // 1. Unresolved Agent_Accounts login fails closed!
+    const badLogin = await invoke('loginWithPin', 'unmapped@test.com', '9999');
+    assert.equal(badLogin.ok, false);
+    assert.match(badLogin.error, /Unable to resolve your Agent account/i);
+
+    // 2. Cynthia logs in via Agent_Accounts -> resolves to canonical Agents record ('Cynthia Martin') in session
+    const loginRes = await invoke('loginWithPin', 'mommypropertyfinder@gmail.com', '1234');
+    assert.equal(loginRes.ok, true);
+    assert.equal(loginRes.canonicalAgent.name, 'Cynthia Martin');
+    assert.equal(loginRes.canonicalAgent.email, 'martincynthia9210@gmail.com');
+    const cynthiaTok = loginRes.calendarToken;
+
+    // 3. Leads page uses single canonical filter agent=ilike.cynthia%20martin (NO alias OR query!)
     const page = await invoke('getAgentLeadsPageForSession', cynthiaTok, { page: 1, pageSize: 30 });
     assert.equal(page.ok, true);
-    assert.deepEqual(page.data.map(l => l.id).sort(), ['L-CYN-OLD1', 'L-CYN-OLD2', 'LP-TEST-1207']);
+    assert.deepEqual(page.data.map(l => l.id).sort(), ['L-CYN-OLD2', 'LP-TEST-1207']);
     assert.equal(page.data.some(l => l.id === 'L-ERW-1'), false);
 
+    // 4. Aftersales & Eligible Leads scoped strictly to canonical Cynthia Martin
     const asList = await invoke('getMyAftersalesCases', 'mommypropertyfinder@gmail.com', 'Agent', {});
     assert.equal(asList.ok, true);
     assert.deepEqual(asList.data.map(c => c.id), ['AS-CYN']);
@@ -2443,6 +2469,8 @@ test('Canonical Agent Identity: Cynthia mismatch (Agents vs Agent_Accounts) reso
     assert.equal(asElig.ok, true);
     assert.deepEqual(asElig.data.map(l => l.id), ['L-CYN-OLD2']);
 
+    // 5. Verify zero malformed or=(agent.ilike / and=(or= PostgREST logic tree queries
+    assert.equal(observedUrls.some(u => u.includes('or=(agent.ilike') || u.includes('and=(or=')), false);
     assert.ok(persistedLinks.some(l => l.accountId === 'U010' && l.canonicalAgentEmail === 'martincynthia9210@gmail.com'));
   } finally {
     global.fetch = prevFetch;

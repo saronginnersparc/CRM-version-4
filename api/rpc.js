@@ -249,12 +249,16 @@ async function sbSelectAll(table, query = 'select=*') {
 }
 
 // HMAC-signed session token (stateless, works across Vercel serverless invocations)
-function signSession(email, role) {
-  const payload = Buffer.from(JSON.stringify({
+function signSession(email, role, extra = null) {
+  const payloadObj = {
     email: String(email || '').trim().toLowerCase(),
     role: String(role || '').trim().toLowerCase(),
     exp: Date.now() + 12 * 60 * 60 * 1000
-  })).toString('base64url');
+  };
+  if (extra && extra.canonicalAgent && typeof extra.canonicalAgent === 'object') {
+    payloadObj.canonicalAgent = extra.canonicalAgent;
+  }
+  const payload = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
   const sig = crypto.createHmac('sha256', SUPABASE_KEY || 'crm-v4').update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
@@ -407,13 +411,23 @@ async function loginWithPin(identifier, pin) {
       sbFetch(table, { method: 'POST', body: [syncRow] }).then(() => invalidateMemo('acct:')).catch(() => {});
     }
 
+    let canonicalAgent = null;
+    if (resolvedRole === 'Agent') {
+      const resolved = await resolveCanonicalAgentIdentityForSession(email || name);
+      if (!resolved.ok || !resolved.canonicalAgent) {
+        return { ok: false, error: resolved.reason || 'Unable to resolve your Agent account. Please contact IT.' };
+      }
+      canonicalAgent = resolved.canonicalAgent;
+    }
+
     return {
       ok: true,
       email: email || name,
-      name,
+      name: canonicalAgent ? canonicalAgent.name : name,
       phone,
       role: resolvedRole,
-      calendarToken: signSession(email || name, resolvedRole)
+      canonicalAgent,
+      calendarToken: signSession(email || name, resolvedRole, canonicalAgent ? { canonicalAgent } : null)
     };
   }
 
@@ -620,8 +634,23 @@ async function getCachedPersistedAgentLinks() {
   });
 }
 
-async function resolveCanonicalAgentIdentityForSession(identifier) {
-  const idLower = String(identifier || '').trim().toLowerCase();
+async function resolveCanonicalAgentIdentityForSession(sessionOrIdentifier) {
+  if (sessionOrIdentifier && typeof sessionOrIdentifier === 'object') {
+    const ca = sessionOrIdentifier.canonicalAgent;
+    if (ca && String(ca.name || '').trim()) {
+      return {
+        ok: true,
+        canonicalName: String(ca.name || '').trim().toLowerCase(),
+        canonicalDisplayName: String(ca.name || '').trim(),
+        canonicalEmail: String(ca.email || '').trim().toLowerCase(),
+        canonicalAgent: ca,
+        matchMethod: 'session'
+      };
+    }
+    sessionOrIdentifier = sessionOrIdentifier.email || '';
+  }
+
+  const idLower = String(sessionOrIdentifier || '').trim().toLowerCase();
   if (!idLower) return { ok: false, reason: 'Unable to resolve your Agent account. Please contact IT.' };
 
   const [accounts, masterAgents, persistedLinks] = await Promise.all([
@@ -653,7 +682,6 @@ async function resolveCanonicalAgentIdentityForSession(identifier) {
           canonicalAgentName: String(res.canonical.name || '').trim(),
           canonicalSheetRow: res.canonical._sheet_row || null,
           matchMethod: res.matchMethod,
-          aliases: res.aliases,
           linkedAt: new Date().toISOString()
         };
         PENDING_BG_TASKS.push(
@@ -670,9 +698,7 @@ async function resolveCanonicalAgentIdentityForSession(identifier) {
       canonicalName: String(res.canonical.name || '').trim().toLowerCase(),
       canonicalDisplayName: String(res.canonical.name || '').trim(),
       canonicalEmail: String(res.canonical.email || '').trim().toLowerCase(),
-      accountId: String(matchedAccount.id || '').trim(),
-      accountName: String(matchedAccount.name || '').trim(),
-      aliases: res.aliases,
+      canonicalAgent: res.canonicalAgent,
       matchMethod: res.matchMethod
     };
   }
@@ -689,9 +715,7 @@ async function resolveCanonicalAgentIdentityForSession(identifier) {
           canonicalName: cname,
           canonicalDisplayName: String(c.name || '').trim(),
           canonicalEmail: idLower,
-          accountId: '',
-          accountName: String(c.name || '').trim(),
-          aliases: [cname],
+          canonicalAgent: agentIdentity.toCanonicalAgentObject(c),
           matchMethod: 'master_email'
         };
       }
@@ -1179,7 +1203,7 @@ async function getFastDashboardForSession(token) {
       return a === '' || a === 'unassigned';
     }).length;
   } else {
-    const identity = await resolveCanonicalAgentIdentityForSession(session.email);
+    const identity = await resolveCanonicalAgentIdentityForSession(session);
     if (!identity.ok) {
       return {
         ok: false,
@@ -1187,10 +1211,8 @@ async function getFastDashboardForSession(token) {
         data: { total: 0, budget: 0, unassignedCount: 0, stages: [], temperatures: [], recent: [], timeline: [] }
       };
     }
-    const agentFilter = agentIdentity.buildSupabaseAgentOrFilter(identity.aliases);
-    const agentRows = await sbSelectAll('GMerged_Leads', `${selectCols}&${agentFilter}&order=db_created_at.asc,id.asc`);
-    const aliasSet = new Set(identity.aliases);
-    leads = agentRows.filter(r => !isInactiveLead(r) && aliasSet.has(String(r.agent || '').trim().toLowerCase()));
+    const agentRows = await sbSelectAll('GMerged_Leads', `${selectCols}&agent=ilike.${encodeURIComponent(identity.canonicalName)}&order=db_created_at.asc,id.asc`);
+    leads = agentRows.filter(r => !isInactiveLead(r) && String(r.agent || '').trim().toLowerCase() === identity.canonicalName);
     unassignedCount = 0;
   }
 
@@ -1229,7 +1251,7 @@ async function getFastDashboardForSession(token) {
 async function getLeadsPageDataForSession(token) {
   const session = verifySession(token);
   const isAdmin = session.role === 'admin';
-  const identity = isAdmin ? null : await resolveCanonicalAgentIdentityForSession(session.email);
+  const identity = isAdmin ? null : await resolveCanonicalAgentIdentityForSession(session);
   if (!isAdmin && (!identity || !identity.ok)) {
     return {
       ok: false,
@@ -1237,20 +1259,18 @@ async function getLeadsPageDataForSession(token) {
       data: { leads: [], unassigned: [], unassignedCount: 0, agents: [], projectModels: [], projectTcp: [], projectTcpOk: true, followUps: [] }
     };
   }
-  const agentFilter = isAdmin ? '' : agentIdentity.buildSupabaseAgentOrFilter(identity.aliases);
   const leadQuery = isAdmin
     ? `${LEAD_LIST_SELECT_LEAN}&order=db_created_at.asc,id.asc`
-    : `${LEAD_LIST_SELECT_LEAN}&${agentFilter}&order=db_created_at.asc,id.asc`;
+    : `${LEAD_LIST_SELECT_LEAN}&agent=ilike.${encodeURIComponent(identity.canonicalName)}&order=db_created_at.asc,id.asc`;
 
   const [allRaw, lookups] = await Promise.all([
     sbSelectAll('GMerged_Leads', leadQuery),
     getLookups()
   ]);
   const all = allRaw.map(normalizeLeadFromDb).filter(r => !isInactiveLead(r));
-  const aliasSet = isAdmin ? null : new Set(identity.aliases);
   const leads = isAdmin
     ? all
-    : all.filter(r => aliasSet.has(String(r.agent || '').trim().toLowerCase()));
+    : all.filter(r => String(r.agent || '').trim().toLowerCase() === identity.canonicalName);
   const unassigned = isAdmin
     ? all.filter(r => {
         const a = String(r.agent || '').trim().toLowerCase();
@@ -1275,17 +1295,16 @@ async function getLeadsPageDataForSession(token) {
 async function getAgentLeadsPageForSession(token, opts = {}) {
   const session = verifySession(token);
   if (session.role === 'admin') return { ok: true, legacy: true };
-  const identity = await resolveCanonicalAgentIdentityForSession(session.email);
+  const identity = await resolveCanonicalAgentIdentityForSession(session);
   const page = Math.max(1, Number(opts.page) || 1);
   const pageSize = Math.min(100, Math.max(1, Number(opts.pageSize) || 30));
   if (!identity.ok) {
     return { ok: false, error: identity.reason || 'Unable to resolve your Agent account. Please contact IT.', data: [], total: 0, page, pageSize, totalPages: 1, sortApplied: String(opts.sort || 'recent') };
   }
 
-  const agentFilter = agentIdentity.buildSupabaseAgentOrFilter(identity.aliases);
   const parts = [
     LEAD_LIST_SELECT_LEAN,
-    agentFilter.startsWith('or=(') ? `and=(${agentFilter})` : agentFilter,
+    `agent=ilike.${encodeURIComponent(identity.canonicalName)}`,
     'and=(or(lead_status.is.null,lead_status.not.in.(inactive,archived,deleted,Inactive,Archived,Deleted)))'
   ];
 
@@ -1337,10 +1356,9 @@ async function getAgentLeadsPageForSession(token, opts = {}) {
     opts.includeLookups ? getLookups() : Promise.resolve(null)
   ]);
 
-  const aliasSet = new Set(identity.aliases);
   const rows = (Array.isArray(resMeta && resMeta.data) ? resMeta.data : [])
     .map(normalizeLeadFromDb)
-    .filter(r => !isInactiveLead(r) && aliasSet.has(String(r.agent || '').trim().toLowerCase()));
+    .filter(r => !isInactiveLead(r) && String(r.agent || '').trim().toLowerCase() === identity.canonicalName);
 
   const cr = String((resMeta && resMeta.contentRange) || '');
   const m = cr.match(/\/(\d+)$/);
@@ -1375,9 +1393,9 @@ async function getLeadDetailsForSession(token, leadId) {
   if (!raw) return { ok: false, error: 'Lead not found.' };
   const lead = normalizeLeadFromDb(raw);
   if (session.role !== 'admin') {
-    const identity = await resolveCanonicalAgentIdentityForSession(session.email);
+    const identity = await resolveCanonicalAgentIdentityForSession(session);
     const owner = String(lead.agent || '').trim().toLowerCase();
-    if (!identity.ok || !identity.aliases.includes(owner)) {
+    if (!identity.ok || owner !== identity.canonicalName) {
       return { ok: false, error: 'Not authorized to view this lead.' };
     }
   }
@@ -2790,8 +2808,7 @@ async function getMyAftersalesCases(userEmail, userRole, refreshOrOpts) {
     let milestonesByRef = {};
     let portalSyncOk = true;
 
-    const rawAfFilter = role === 'admin' ? '' : agentIdentity.buildSupabaseAgentOrFilter(agentIdentityObj.aliases);
-    const agentQuery = role === 'admin' ? '' : `&${rawAfFilter.startsWith('or=(') ? `and=(${rawAfFilter})` : rawAfFilter}`;
+    const agentQuery = role === 'admin' ? '' : `&agent=ilike.${encodeURIComponent(agentIdentityObj.canonicalName)}`;
     const [allCases, bpData] = await Promise.all([
       sbSelectAll('Aftersales_Tracker', `${AFTERSALES_LIST_SELECT}${agentQuery}&order=_sheet_row.desc`),
       BUYER_PORTAL_SHEET_ID
@@ -2803,8 +2820,7 @@ async function getMyAftersalesCases(userEmail, userRole, refreshOrOpts) {
 
     let cases = allCases;
     if (role !== 'admin') {
-      const aliasSet = new Set(agentIdentityObj.aliases);
-      cases = cases.filter(c => aliasSet.has(String(c.agent || '').trim().toLowerCase()));
+      cases = cases.filter(c => String(c.agent || '').trim().toLowerCase() === agentIdentityObj.canonicalName);
     }
     cases = cases.filter(c => c.buyerPortalDeleted !== true && String(c.buyerPortalDeleted || '').toLowerCase() !== 'true');
 
@@ -2908,15 +2924,14 @@ async function getEligibleLeadsForAftersales(token) {
   const isAdmin = session.role === 'admin';
   let identity = null;
   if (!isAdmin) {
-    identity = await resolveCanonicalAgentIdentityForSession(session.email);
+    identity = await resolveCanonicalAgentIdentityForSession(session);
     if (!identity.ok) {
       return { ok: false, error: identity.reason || 'Unable to resolve your Agent account. Please contact IT.', data: [] };
     }
   }
 
   const closedStageOr = 'or=(stage.ilike.closed%20sale,stage.ilike.closed%20sales,stage.ilike.closed%20won,stage.ilike.closed,stage.ilike.converted,stage.ilike.sold)';
-  const rawAgentFilter = isAdmin ? '' : agentIdentity.buildSupabaseAgentOrFilter(identity.aliases);
-  const agentFilter = isAdmin ? '' : `&${rawAgentFilter.startsWith('or=(') ? `and=(${rawAgentFilter})` : rawAgentFilter}`;
+  const agentFilter = isAdmin ? '' : `&agent=ilike.${encodeURIComponent(identity.canonicalName)}`;
   const leadsQuery = `select=id,name,location,stage,agent,db_created_at&${closedStageOr}${agentFilter}&order=db_created_at.desc`;
 
   const [leads, cases] = await Promise.all([
@@ -2924,12 +2939,11 @@ async function getEligibleLeadsForAftersales(token) {
     sbSelectAll('Aftersales_Tracker', 'select=leadId')
   ]);
   const existingLeadIds = new Set(cases.map(c => String(c.leadId || '').trim().toUpperCase()).filter(Boolean));
-  const aliasSet = isAdmin ? null : new Set(identity.aliases);
   const eligible = leads
     .map(normalizeLeadFromDb)
     .filter(l => isClosedStage(l.stage))
     .filter(l => !existingLeadIds.has(String(l.id || '').trim().toUpperCase()))
-    .filter(l => isAdmin || aliasSet.has(String(l.agent || '').trim().toLowerCase()));
+    .filter(l => isAdmin || String(l.agent || '').trim().toLowerCase() === identity.canonicalName);
 
   return { ok: true, data: eligible };
 }
@@ -5586,10 +5600,9 @@ async function searchArchivedRecords(token, scope, query) {
   if (q.length < 2) return { ok: true, data: [] };
 
   const isAdmin = session.role === 'admin';
-  const identity = isAdmin ? null : await resolveCanonicalAgentIdentityForSession(session.email);
+  const identity = isAdmin ? null : await resolveCanonicalAgentIdentityForSession(session);
   if (!isAdmin && (!identity || !identity.ok)) return { ok: true, data: [] };
   const agentName = isAdmin ? '' : identity.canonicalName;
-  const aliasSet = isAdmin ? null : new Set(identity.aliases);
 
   const sheetId = String(
     process.env.BACKUP_SPREADSHEET_ID ||
@@ -5603,7 +5616,7 @@ async function searchArchivedRecords(token, scope, query) {
     const matches = [];
     for (let i = rows.length - 1; i >= 0 && matches.length < 80; i--) {
       const r = scope === 'aftersales' ? rows[i] : normalizeLeadFromDb(rows[i]);
-      if (!isAdmin && !aliasSet.has(String(r.agent || '').trim().toLowerCase())) continue;
+      if (!isAdmin && String(r.agent || '').trim().toLowerCase() !== agentName) continue;
       const hay = scope === 'aftersales'
         ? [r.id, r.buyerName, r.project, r.houseModel, r.agent, r.clientReferenceCode].join(' ').toLowerCase()
         : [r.id, r.name, r.contact, r.email, r.agent, r.location, r.property].join(' ').toLowerCase();
