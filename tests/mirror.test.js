@@ -4757,3 +4757,189 @@ test('Database Monitor clarity & DatabaseStorage 5-card UI structure', () => {
   assert.match(jsHtml, /historical archive row/);
   assert.match(jsHtml, /Differing records:/);
 });
+
+
+test('Messenger Inbox reply post-send auto-claim, failure safety, Agent protection, U006 Manny/Annalyn access, and Admin non-claim', async () => {
+  const env = {
+    SUPABASE_URL: 'https://source.invalid',
+    SUPABASE_SERVICE_ROLE_KEY: 'fixture-key',
+    SESSION_SECRET: 'messenger-reply-claim-secret'
+  };
+  const oldEnv = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
+  const rpcPath = require.resolve('../api/rpc');
+  const prevRpc = require.cache[rpcPath];
+  const prevFetch = global.fetch;
+
+  const adminAccounts = [
+    { id: 'AD-1', name: 'CRM Admin', email: 'admin@test.com', pin: '0000', role: 'Admin', status: 'active' }
+  ];
+  const agentAccounts = [
+    { id: 'U010', name: 'Cynthia Mabilin Martin', email: 'cynthia@test.com', pin: '1111', role: 'Agent', status: 'active' },
+    { id: 'U020', name: 'Agent Bob', email: 'bob@test.com', pin: '2222', role: 'Agent', status: 'active' },
+    { id: 'U006', name: 'Annalyn Salting Violenta, Manny Alberto Violenta', username: 'annalyn&manny', email: 'anniemazing2@gmail.com', pin: '3333', role: 'Agent', status: 'active' }
+  ];
+  const agents = [
+    { name: 'Cynthia Martin', email: 'cynthia@test.com', team: 'Team A', role: 'Agent', status: 'Active' },
+    { name: 'Bob Cruz', email: 'bob@test.com', team: 'Team B', role: 'Agent', status: 'Active' },
+    { name: 'Manny Alberto Violenta', email: 'violentamanny@gmail.com', team: 'Fiery Achievers', role: 'Agent', status: 'Active' },
+    { name: 'Annalyn Salting Violenta', email: 'anniemazing2@gmail.com', team: 'Fiery Achievers', role: 'Agent', status: 'Active' }
+  ];
+  const fbLog = [
+    {
+      _sheet_row: 101,
+      submission: JSON.stringify({
+        __type: 'facebook-page-config',
+        archivedAt: '__config__',
+        id: '111000111',
+        name: 'Shared Test Page',
+        accessToken: 'PAGE_TOK_111',
+        version: 'v26.0',
+        status: 'active',
+        agentEmails: ['cynthia@test.com', 'bob@test.com', 'anniemazing2@gmail.com']
+      })
+    },
+    {
+      _sheet_row: 102,
+      submission: JSON.stringify({
+        __type: 'agent-account-pairing',
+        archivedAt: '__config__',
+        accountId: 'U006',
+        username: 'annalyn&manny',
+        accountEmail: 'anniemazing2@gmail.com',
+        primaryName: 'Manny Alberto Violenta',
+        primaryEmail: 'violentamanny@gmail.com',
+        displayName: 'Manny / Annalyn Violenta',
+        active: true,
+        memberNames: ['Manny Alberto Violenta', 'Annalyn Salting Violenta'],
+        memberEmails: ['violentamanny@gmail.com', 'anniemazing2@gmail.com']
+      })
+    }
+  ];
+
+  // 5 distinct conversations mapped to 5 leads
+  const leadsDb = [
+    { id: 'PM-111000111-9001', name: 'Lead Unassigned 1', agent: '', originalAgent: '', source: 'Facebook Messenger', createRequestId: 'messenger-import:messenger-111000111-9001' },
+    { id: 'PM-111000111-9002', name: 'Lead Unassigned Fail', agent: '', originalAgent: '', source: 'Facebook Messenger', createRequestId: 'messenger-import:messenger-111000111-9002' },
+    { id: 'PM-111000111-9003', name: 'Lead Owned Cynthia', agent: 'Cynthia Martin', originalAgent: 'Cynthia Martin', source: 'Facebook Messenger', createRequestId: 'messenger-import:messenger-111000111-9003' },
+    { id: 'PM-111000111-9004', name: 'Lead Owned Manny', agent: 'Manny Alberto Violenta', originalAgent: 'Manny Alberto Violenta', source: 'Facebook Messenger', createRequestId: 'messenger-import:messenger-111000111-9004' },
+    { id: 'PM-111000111-9005', name: 'Lead Owned Annalyn', agent: 'Annalyn Salting Violenta', originalAgent: 'Annalyn Salting Violenta', source: 'Facebook Messenger', createRequestId: 'messenger-import:messenger-111000111-9005' },
+    { id: 'PM-111000111-9006', name: 'Lead Unassigned U006', agent: '', originalAgent: '', source: 'Facebook Messenger', createRequestId: 'messenger-import:messenger-111000111-9006' },
+    { id: 'PM-111000111-9007', name: 'Lead Unassigned Admin', agent: '', originalAgent: '', source: 'Facebook Messenger', createRequestId: 'messenger-import:messenger-111000111-9007' }
+  ];
+
+  const convToCustomer = {
+    conv_1: { id: '9001', name: 'Lead Unassigned 1' },
+    conv_2: { id: '9002', name: 'Lead Unassigned Fail' },
+    conv_3: { id: '9003', name: 'Lead Owned Cynthia' },
+    conv_4: { id: '9004', name: 'Lead Owned Manny' },
+    conv_5: { id: '9005', name: 'Lead Owned Annalyn' },
+    conv_6: { id: '9006', name: 'Lead Unassigned U006' },
+    conv_7: { id: '9007', name: 'Lead Unassigned Admin' }
+  };
+
+  let failGraphSend = false;
+
+  try {
+    Object.assign(process.env, env);
+    delete require.cache[rpcPath];
+
+    global.fetch = async (url, opts = {}) => {
+      const u = String(url);
+      const method = (opts.method || 'GET').toUpperCase();
+      const jsonRes = (data, status = 200) => ({ ok: status < 400, status, headers: { get: () => null }, text: async () => JSON.stringify(data), json: async () => data });
+      if (u.includes('/rest/v1/Admin_Accounts')) return jsonRes(adminAccounts);
+      if (u.includes('/rest/v1/Agent_Accounts')) return jsonRes(agentAccounts);
+      if (u.includes('/rest/v1/Agents')) return jsonRes(agents);
+      if (u.includes('/rest/v1/FB_Page_Access')) return jsonRes([]);
+      if (u.includes('/rest/v1/Facebook_Post_Log')) return jsonRes(fbLog);
+      if (u.includes('/rest/v1/GMerged_Leads')) {
+        if (method === 'PATCH') {
+          const m = u.match(/id=eq\.([^&]+)/);
+          const id = m ? decodeURIComponent(m[1]) : '';
+          const body = JSON.parse(opts.body);
+          const target = leadsDb.find(l => l.id === id);
+          if (target) Object.assign(target, body);
+          return jsonRes([target]);
+        }
+        const cr = u.match(/createRequestId=eq\.([^&]+)/);
+        if (cr) return jsonRes(leadsDb.filter(l => l.createRequestId === decodeURIComponent(cr[1])));
+        const idM = u.match(/id=eq\.([^&]+)/);
+        if (idM) return jsonRes(leadsDb.filter(l => l.id === decodeURIComponent(idM[1])));
+        return jsonRes(leadsDb);
+      }
+      if (u.includes('graph.facebook.com')) {
+        if (u.includes('/111000111/messages') && method === 'POST') {
+          if (failGraphSend) {
+            return jsonRes({ error: { message: 'Graph send failed', code: 100 } }, 400);
+          }
+          return jsonRes({ recipient_id: '9001', message_id: 'mid.ok' });
+        }
+        for (const [cid, cust] of Object.entries(convToCustomer)) {
+          if (u.includes(`/${cid}/messages`)) {
+            return jsonRes({
+              data: [{ id: 'm_cust', from: { id: cust.id, name: cust.name }, created_time: new Date(Date.now() - 60000).toISOString() }]
+            });
+          }
+          if (u.includes(`/${cid}`)) {
+            return jsonRes({ id: cid, participants: { data: [{ id: '111000111', name: 'Shared Test Page' }, cust] } });
+          }
+        }
+        return jsonRes({ data: [] });
+      }
+      return jsonRes({});
+    };
+
+    const handler = require('../api/rpc');
+    const callRpc = (method, args = []) => new Promise(resolve => {
+      handler({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+
+    const cynthiaTok = (await callRpc('loginWithPin', ['cynthia@test.com', '1111'])).calendarToken;
+    const bobTok = (await callRpc('loginWithPin', ['bob@test.com', '2222'])).calendarToken;
+    const u006Tok = (await callRpc('loginWithPin', ['annalyn&manny', '3333'])).calendarToken;
+    const adminTok = (await callRpc('loginWithPin', ['admin@test.com', '0000'])).calendarToken;
+
+    // Test 1: Unassigned lead + Agent sends successful CRM reply -> auto-claimed to Cynthia Martin
+    failGraphSend = false;
+    const t1 = await callRpc('sendMessengerReply', [cynthiaTok, '111000111', 'conv_1', 'Hello from CRM', 'req-test-1-1234567890']);
+    assert.equal(t1.ok, true, t1.error);
+    assert.equal(leadsDb.find(l => l.id === 'PM-111000111-9001').agent, 'Cynthia Martin');
+
+    // Test 2: Unassigned lead + Graph send fails -> ownership remains blank
+    failGraphSend = true;
+    const t2 = await callRpc('sendMessengerReply', [cynthiaTok, '111000111', 'conv_2', 'Hello will fail', 'req-test-2-1234567890']);
+    assert.equal(t2.ok, false);
+    assert.equal(leadsDb.find(l => l.id === 'PM-111000111-9002').agent, '');
+
+    // Test 3: Lead owned by Agent A (Cynthia) + Agent B (Bob) attempts CRM reply -> DENIED, owner unchanged
+    failGraphSend = false;
+    const t3 = await callRpc('sendMessengerReply', [bobTok, '111000111', 'conv_3', 'Bob stealing', 'req-test-3-1234567890']);
+    assert.equal(t3.ok, false);
+    assert.match(t3.error, /assigned to another agent/i);
+    assert.equal(leadsDb.find(l => l.id === 'PM-111000111-9003').agent, 'Cynthia Martin');
+
+    // Test 4: U006 + lead owned by Manny -> allowed
+    const t4 = await callRpc('sendMessengerReply', [u006Tok, '111000111', 'conv_4', 'Reply Manny lead', 'req-test-4-1234567890']);
+    assert.equal(t4.ok, true);
+    assert.equal(leadsDb.find(l => l.id === 'PM-111000111-9004').agent, 'Manny Alberto Violenta');
+
+    // Test 5: U006 + lead owned by Annalyn -> allowed
+    const t5 = await callRpc('sendMessengerReply', [u006Tok, '111000111', 'conv_5', 'Reply Annalyn lead', 'req-test-5-1234567890']);
+    assert.equal(t5.ok, true);
+    assert.equal(leadsDb.find(l => l.id === 'PM-111000111-9005').agent, 'Annalyn Salting Violenta');
+
+    // Test 6: U006 + Unassigned lead + successful reply -> owner = Manny Alberto Violenta
+    const t6 = await callRpc('sendMessengerReply', [u006Tok, '111000111', 'conv_6', 'Claim U006 lead', 'req-test-6-1234567890']);
+    assert.equal(t6.ok, true);
+    assert.equal(leadsDb.find(l => l.id === 'PM-111000111-9006').agent, 'Manny Alberto Violenta');
+
+    // Test 7: Admin reply to Unassigned lead -> lead remains Unassigned
+    const t7 = await callRpc('sendMessengerReply', [adminTok, '111000111', 'conv_7', 'Admin reply', 'req-test-7-1234567890']);
+    assert.equal(t7.ok, true);
+    assert.equal(leadsDb.find(l => l.id === 'PM-111000111-9007').agent, '');
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});

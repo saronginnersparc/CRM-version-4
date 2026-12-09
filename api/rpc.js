@@ -7189,16 +7189,16 @@ async function inboxCanReadLead(user, lead) {
   if (user.admin) return true;
   const owner = String(lead.agent || '').trim().toLowerCase();
   if (!owner || owner === 'unassigned') return true;
-  const agentName = await getAgentNameByEmail(user.email);
-  return !!agentName && owner === agentName;
+  const identity = await resolveCanonicalAgentIdentityForSession(user.email);
+  return !!(identity && identity.ok && isLeadOwnedByIdentity(lead.agent, identity));
 }
 
 async function inboxCanEditLead(user, lead) {
   if (user.admin) return true;
   const owner = String(lead.agent || '').trim().toLowerCase();
   if (!owner || owner === 'unassigned') return false;
-  const agentName = await getAgentNameByEmail(user.email);
-  return !!agentName && owner === agentName;
+  const identity = await resolveCanonicalAgentIdentityForSession(user.email);
+  return !!(identity && identity.ok && isLeadOwnedByIdentity(lead.agent, identity));
 }
 
 async function inboxAuthorizedRecord(token, page, conversationId, user) {
@@ -8430,17 +8430,11 @@ async function sendMessengerReply(token, id, conversation, text, requestId, atta
       throw new Error('No customer message within the last seven days was found in the latest 100 messages. Ask the customer to message the Page again.');
     }
 
-    if (!user.admin && (!record.lead.agent || String(record.lead.agent).trim().toLowerCase() === 'unassigned')) {
-      const displayName = await getAgentDisplayNameByEmail(user.email);
-      if (!displayName) throw new Error('Your agent account has no name.');
-      await sbFetch(`GMerged_Leads?id=eq.${encodeURIComponent(record.lead.id)}`, {
-        method: 'PATCH',
-        body: {
-          agent: displayName,
-          originalAgent: record.lead.originalAgent || displayName,
-          db_updated_at: new Date().toISOString()
-        }
-      });
+    const shouldAutoClaim = !user.admin && (!record.lead.agent || String(record.lead.agent).trim().toLowerCase() === 'unassigned');
+    let claimDisplayName = '';
+    if (shouldAutoClaim) {
+      claimDisplayName = await getAgentDisplayNameByEmail(user.email);
+      if (!claimDisplayName) throw new Error('Your agent account has no name.');
     }
 
     INBOX_SEND_ATTEMPTS.add(key);
@@ -8454,6 +8448,18 @@ async function sendMessengerReply(token, id, conversation, text, requestId, atta
     if (humanAgent) payload.tag = 'HUMAN_AGENT';
 
     await inboxGraph(page, `${page.id}/messages`, payload);
+
+    if (shouldAutoClaim && claimDisplayName) {
+      await sbFetch(`GMerged_Leads?id=eq.${encodeURIComponent(record.lead.id)}`, {
+        method: 'PATCH',
+        body: {
+          agent: claimDisplayName,
+          originalAgent: record.lead.originalAgent || claimDisplayName,
+          db_updated_at: new Date().toISOString()
+        }
+      });
+      record.lead.agent = claimDisplayName;
+    }
     return { ok: true };
   } catch (e) {
     return { ok: false, error: e.message };
