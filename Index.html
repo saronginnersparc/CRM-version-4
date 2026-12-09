@@ -1763,15 +1763,14 @@
         <div class="page-head">
           <div>
             <h1>Facebook Pages</h1>
-            <p class="subtitle">Manage Meta Page connections, tokens, webhooks, and Agent assignments.</p>
+            <p class="subtitle">Manage Facebook Page connections and Messenger contact capture.</p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-            <button type="button" class="btn btn-outline" id="gfb-verify-all-btn" onclick="loadGlobalFbPages_(true)">&#8635; Verify All Pages</button>
-            <button type="button" class="btn btn-outline" id="gfb-refresh-tokens-btn" onclick="openGfbRefreshTokensModal_()">Refresh All Page Tokens</button>
-            <button type="button" class="btn btn-outline" id="gfb-view-last-backfill-btn" hidden onclick="viewLastGfbBackfill_()">View last backfill</button>
-            <button type="button" class="btn btn-outline" id="gfb-backfill-btn" onclick="runItMessengerBackfill()">Run Messenger Backfill</button>
+            <button type="button" class="btn btn-outline" id="gfb-verify-all-btn" title="Checks if Facebook Pages are still connected and whether Messenger access is working." onclick="loadGlobalFbPages_(true)">&#8635; Check Page Connections</button>
+            <button type="button" class="btn btn-outline" id="gfb-refresh-tokens-btn" title="Refreshes Page access credentials when possible. Does not change Page ownership." onclick="openGfbRefreshTokensModal_()">Update Page Access</button>
+            <button type="button" class="btn btn-outline" id="gfb-backfill-btn" title="Reads previous Messenger conversations and captures lead names, phone numbers, and emails already provided in chat." onclick="runItMessengerBackfill()">Import Messenger Contact History</button>
             <div class="gfb-add-menu-wrap" id="gfb-add-menu-wrap">
-              <button type="button" class="btn btn-primary" id="gfb-add-menu-btn" aria-haspopup="menu" aria-expanded="false" onclick="toggleGfbAddMenu_(event)">+ Add Facebook Page &#9662;</button>
+              <button type="button" class="btn btn-primary" id="gfb-add-menu-btn" title="Connects another Facebook Page to the CRM." aria-haspopup="menu" aria-expanded="false" onclick="toggleGfbAddMenu_(event)">+ Add Facebook Page &#9662;</button>
               <div id="gfb-add-menu" class="gfb-add-menu" role="menu" hidden>
                 <button type="button" role="menuitem" class="gfb-add-menu-item" onclick="openGfbSingleModal_()">Add Single Page</button>
                 <button type="button" role="menuitem" class="gfb-add-menu-item" onclick="openGfbBulkModal_()">Bulk Add Pages</button>
@@ -1781,13 +1780,13 @@
         </div>
 
         <div id="gfb-stats-bar" style="display:flex;flex-wrap:wrap;gap:12px;margin-bottom:14px;padding:12px 16px;background:#f8fafc;border:1px solid var(--border);border-radius:10px;font-size:13px;font-weight:600;color:var(--text);">
-          <span>Loading Page readiness summary…</span>
+          <span>Loading Page connection summary…</span>
         </div>
 
         <div id="gfb-backfill-progress-card" class="card it-sync-progress-card" hidden>
           <div class="it-sync-progress-head">
             <div>
-              <div id="gfb-bf-title" class="it-sync-progress-title">Messenger Backfill</div>
+              <div id="gfb-bf-title" class="it-sync-progress-title">Importing Messenger Contact History</div>
               <div id="gfb-bf-sub" class="it-sync-progress-sub">Preparing…</div>
             </div>
             <div style="display:flex;align-items:center;gap:8px;">
@@ -1799,37 +1798,43 @@
           <div id="gfb-bf-metrics" class="it-sync-live-counts"></div>
         </div>
 
-        <div id="gfb-backfill-report" class="card" hidden style="margin-bottom:16px;background:#f8fafc;border:1px solid var(--border);">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
-            <strong id="gfb-backfill-summary" style="font-size:14px;">Messenger Backfill Results</strong>
-            <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('gfb-backfill-report').hidden=true">Hide</button>
+        <details id="gfb-prev-import-details" hidden style="margin-bottom:16px;background:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:10px 14px;">
+          <summary style="cursor:pointer;font-size:13px;font-weight:700;color:var(--navy-dark);">Previous Import Result (Technical Details)</summary>
+          <div id="gfb-backfill-report" style="margin-top:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+              <strong id="gfb-backfill-summary" style="font-size:13px;color:var(--text-soft);">Previous Import Results</strong>
+            </div>
+            <div class="table-wrap" style="max-height:260px;overflow:auto;">
+              <table>
+                <thead><tr><th>#</th><th>Page</th><th>Connection Status</th><th>Conversations Checked</th><th>Contacts Found</th><th>Result / Issue</th></tr></thead>
+                <tbody id="gfb-backfill-body"></tbody>
+              </table>
+            </div>
           </div>
-          <div class="table-wrap" style="max-height:260px;overflow:auto;">
-            <table>
-              <thead><tr><th>#</th><th>Page</th><th>Status</th><th>Checked</th><th>Captured</th><th>Reason</th></tr></thead>
-              <tbody id="gfb-backfill-body"></tbody>
-            </table>
-          </div>
-        </div>
+        </details>
 
         <div class="search-bar" style="margin-bottom:12px;align-items:center;">
           <input type="search" id="gfb-dir-search" placeholder="Search connected Pages by name or ID..." oninput="renderGlobalFbPagesDirectory_()">
           <span id="gfb-dir-summary" style="font-size:13px;color:var(--text-soft);white-space:nowrap;"></span>
         </div>
 
-        <!-- Modal: Centralized Refresh / Reconnect All Page Tokens (IT ONLY) -->
+        <!-- Modal: Centralized Update / Reconnect Facebook Page Access (IT ONLY) -->
         <div class="modal-overlay" id="modal-gfb-reconnect" role="dialog" aria-modal="true" onclick="if(event.target===this)closeModal('modal-gfb-reconnect')">
           <div class="modal gfb-modal-sm">
-            <h2 id="gfb-reconnect-title" style="margin-bottom:8px;">Refresh / Reconnect Facebook Page Tokens</h2>
-            <p style="margin:0 0 12px;font-size:13px;color:var(--text-soft);line-height:1.5;">Runs server-side <code>/me/accounts</code> pagination to match existing Pages by Page ID, validate candidate tokens, and update stored tokens securely without creating duplicates. Raw tokens are never returned to the browser.</p>
+            <h2 id="gfb-reconnect-title" style="margin-bottom:8px;">Update Facebook Page Access</h2>
+            <p style="margin:0 0 12px;font-size:13px;color:var(--text-soft);line-height:1.5;">Updates Facebook Page access credentials without changing Page ownership or Agent assignments. Some Pages may require reconnecting.</p>
             <div class="field" style="margin-bottom:10px;">
-              <label for="gfb-parent-token-input">Authorized Meta User / System User Token (Optional if configured on server)</label>
-              <input type="password" id="gfb-parent-token-input" autocomplete="off" placeholder="Leave blank to use server META_SYSTEM_USER_TOKEN" />
+              <label for="gfb-parent-token-input">Authorized Facebook Account Access (Optional if configured on server)</label>
+              <input type="password" id="gfb-parent-token-input" autocomplete="off" placeholder="Leave blank to use server-configured access" />
             </div>
+            <details style="margin-bottom:10px;font-size:12px;color:var(--text-soft);">
+              <summary style="cursor:pointer;font-weight:600;">Technical Details</summary>
+              <div style="margin-top:6px;">Queries Meta <code>/me/accounts</code> across all pages, validates candidate credentials per Page ID, and updates stored records without creating duplicates.</div>
+            </details>
             <div id="gfb-reconnect-status" style="font-size:12.5px;color:var(--text-soft);margin-bottom:10px;white-space:pre-line;"></div>
             <div class="modal-actions">
               <button type="button" class="btn btn-outline" onclick="closeModal('modal-gfb-reconnect')">Close</button>
-              <button type="button" class="btn btn-primary" id="gfb-reconnect-run-btn" onclick="submitGfbRefreshAllTokens_()">Refresh Page Tokens</button>
+              <button type="button" class="btn btn-primary" id="gfb-reconnect-run-btn" onclick="submitGfbRefreshAllTokens_()">Update Page Access</button>
             </div>
           </div>
         </div>
@@ -1842,10 +1847,10 @@
                   <th>#</th>
                   <th>Page Name</th>
                   <th>Page ID</th>
-                  <th>Token Status</th>
-                  <th>Messenger / Webhook</th>
+                  <th>Page Access</th>
+                  <th>Messenger Capture</th>
                   <th>Assigned Agents</th>
-                  <th>Status</th>
+                  <th>Connection Status</th>
                   <th>Actions</th>
                 </tr>
               </thead>

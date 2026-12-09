@@ -3021,19 +3021,30 @@ test('Recruitment Source Sync Status: Sheila 3 rows (3 new -> 0 new), Leniza iso
   assert.ok(stateErr.sources['recruitment-2'].lastSuccessAt);
 });
 
-test('Messenger Backfill Completed banner auto-hides after 15s and preserves View last backfill', () => {
+test('Facebook Pages Plain-Language UI & Auto-Hide Completed Import Banner', () => {
   const indexHtml = fs.readFileSync(path.join(__dirname, '../Index.html'), 'utf8');
   const stylesHtml = fs.readFileSync(path.join(__dirname, '../Styles.html'), 'utf8');
   const jsHtml = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
 
-  assert.match(indexHtml, /id="gfb-view-last-backfill-btn"[^>]*>View last backfill<\/button>/);
+  // 4 clean primary actions; View last backfill removed from main action bar
+  assert.doesNotMatch(indexHtml, /id="gfb-view-last-backfill-btn"/);
+  assert.match(indexHtml, /id="gfb-verify-all-btn"[^>]*>[^<]*Check Page Connections<\/button>/);
+  assert.match(indexHtml, /id="gfb-refresh-tokens-btn"[^>]*>Update Page Access<\/button>/);
+  assert.match(indexHtml, /id="gfb-backfill-btn"[^>]*>Import Messenger Contact History<\/button>/);
+  assert.match(indexHtml, /id="gfb-add-menu-btn"[^>]*>\+ Add Facebook Page/);
+  assert.match(indexHtml, /<details id="gfb-prev-import-details" hidden/);
+
+  // Auto-hide 15s & plain-language progress/summary labels
   assert.match(indexHtml, /id="gfb-bf-hide-btn"/);
   assert.match(stylesHtml, /\.it-sync-progress-card\.is-fading-out\b/);
   assert.match(jsHtml, /function scheduleGfbBackfillAutoHide_\(st, extra\)/);
   assert.match(jsHtml, /hideGfbBackfillCard_\(\);\s*\}, 15000\);/);
   assert.match(jsHtml, /function isGfbCompletedState_\(st, extra\)/);
   assert.match(jsHtml, /status === 'ERROR' \|\| status === 'PAUSED' \|\| status === 'CANCELLED' \|\| status === 'RUNNING'/);
-  assert.match(jsHtml, /function viewLastGfbBackfill_\(\)/);
+  assert.match(jsHtml, /Importing Messenger Contact History/);
+  assert.match(jsHtml, /Existing Leads Updated:/);
+  assert.match(jsHtml, /Duplicates Avoided:/);
+  assert.match(jsHtml, /Ready for Messenger Capture/);
 });
 
 test('Messenger Lead Capture: progressive enrichment, Page->Agent assignment, error classification, webhook, backfill, and GMerged_Leads mirror', async () => {
