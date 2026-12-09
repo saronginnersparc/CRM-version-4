@@ -3511,31 +3511,49 @@ test('Shared Agent Account U006 (annalyn&manny): resolves to Manny Violenta, dis
   process.env.BACKUP_MIRROR_DISABLED = '1';
 
   const masterAgents = [
-    { _sheet_row: 2, name: 'Manny Violenta', email: 'violentamanny@gmail.com', contact: '09170000001', status: 'Active', role: 'Agent', team: 'Team A' },
-    { _sheet_row: 3, name: 'Annalyn Salting Violenta', email: 'anniemazing2@gmail.com', contact: '09170000002', status: 'Active', role: 'Agent', team: 'Team A' },
+    { _sheet_row: 2, name: 'Manny Alberto Violenta', email: 'violentamanny@gmail.com', contact: '09170000001', status: 'Active', role: 'Agent', team: 'Fiery Achievers' },
+    { _sheet_row: 3, name: 'Annalyn Salting Violenta', email: 'anniemazing2@gmail.com', contact: '09170000002', status: 'Active', role: 'Agent', team: 'Fiery Achievers' },
     { _sheet_row: 4, name: 'Cynthia Martin', email: 'cynthia@test.com', contact: '09170000003', status: 'Active', role: 'Agent', team: 'Team A' }
   ];
+  const itAccounts = [{ id: 'IT-1', name: 'IT Admin', email: 'it@test.com', pin: '9999', role: 'IT', status: 'active' }];
   const agentAccounts = [
     { id: 'U006', name: 'Annalyn Salting Violenta, Manny Alberto Violenta', username: 'annalyn&manny', email: 'anniemazing2@gmail.com', pin: '1234', role: 'Agent', status: 'active' },
     { id: 'AG-2', name: 'Cynthia Martin', username: 'cynthia', email: 'cynthia@test.com', pin: '5678', role: 'Agent', status: 'active' }
   ];
   const leadsDb = [
-    { id: 'L-MANNY-1', name: 'Manny LP Lead', agent: 'Manny Violenta', originalAgent: 'Manny Violenta', source: 'SAVIA', stage: 'Inquiry Stage' },
+    { id: 'L-MANNY-1', name: 'Manny LP Lead', agent: 'Manny Alberto Violenta', originalAgent: 'Manny Alberto Violenta', source: 'SAVIA', stage: 'Inquiry Stage' },
+    { id: 'L-ANNALYN-1', name: 'Annalyn Lead', agent: 'Annalyn Salting Violenta', originalAgent: 'Annalyn Salting Violenta', source: 'SAVIA', stage: 'Inquiry Stage' },
     { id: 'L-CYNTHIA-1', name: 'Cynthia Lead', agent: 'Cynthia Martin', originalAgent: 'Cynthia Martin', source: 'SAVIA', stage: 'Inquiry Stage' },
     { id: 'L-UNASSIGNED-1', name: 'Global Unassigned', agent: '', originalAgent: '', source: 'SAVIA', stage: 'Inquiry Stage' }
   ];
   const aftersalesDb = [
-    { id: 'AS-MANNY-1', name: 'Manny Client', agent: 'Manny Violenta', status: 'Ongoing', clientReferenceCode: 'REF-M1' },
+    { id: 'AS-MANNY-1', name: 'Manny Client', agent: 'Manny Alberto Violenta', status: 'Ongoing', clientReferenceCode: 'REF-M1' },
+    { id: 'AS-ANNALYN-1', name: 'Annalyn Client', agent: 'Annalyn Salting Violenta', status: 'Ongoing', clientReferenceCode: 'REF-A1' },
     { id: 'AS-CYNTHIA-1', name: 'Cynthia Client', agent: 'Cynthia Martin', status: 'Ongoing', clientReferenceCode: 'REF-C1' }
   ];
   const recruitmentDb = [
-    { id: 'REC-MANNY-1', name: 'Manny Recruit', email: 'rec1@test.com', assignedAgent: 'Manny Violenta', status: 'New' },
+    { id: 'REC-MANNY-1', name: 'Manny Recruit', email: 'rec1@test.com', assignedAgent: 'Manny Alberto Violenta', status: 'New' },
+    { id: 'REC-ANNALYN-1', name: 'Annalyn Recruit', email: 'rec3@test.com', assignedAgent: 'Annalyn Salting Violenta', status: 'New' },
     { id: 'REC-CYNTHIA-1', name: 'Cynthia Recruit', email: 'rec2@test.com', assignedAgent: 'Cynthia Martin', status: 'New' }
   ];
+  const fbLog = [];
+
+  const filterByQuery = (rows, u, field) => {
+    const orMatch = u.match(/or=\(([^)]+)\)/);
+    if (orMatch) {
+      const decoded = decodeURIComponent(orMatch[1]);
+      const vals = Array.from(decoded.matchAll(/\.ilike\."([^"]+)"/g)).map(m => m[1].toLowerCase());
+      return rows.filter(r => vals.includes(String(r[field] || '').trim().toLowerCase()));
+    }
+    const m = u.match(new RegExp(field + '=ilike\\.([^&]+)'));
+    const ag = m ? decodeURIComponent(m[1]).toLowerCase() : '';
+    return ag ? rows.filter(r => String(r[field] || '').trim().toLowerCase() === ag) : rows;
+  };
 
   const prevFetch = global.fetch;
-  global.fetch = async (url) => {
+  global.fetch = async (url, opts = {}) => {
     const u = String(url);
+    const method = String(opts.method || 'GET').toUpperCase();
     if (u.includes('docs.google.com/spreadsheets') && u.includes('sheet=Buyers')) {
       return {
         ok: true,
@@ -3547,6 +3565,7 @@ test('Shared Agent Account U006 (annalyn&manny): resolves to Manny Violenta, dis
             cols: [{ label: 'ClientReferenceCode' }, { label: 'AccountStatus' }],
             rows: [
               { c: [{ v: 'REF-M1' }, { v: 'ACTIVE' }] },
+              { c: [{ v: 'REF-A1' }, { v: 'ACTIVE' }] },
               { c: [{ v: 'REF-C1' }, { v: 'ACTIVE' }] }
             ]
           }
@@ -3554,23 +3573,37 @@ test('Shared Agent Account U006 (annalyn&manny): resolves to Manny Violenta, dis
       };
     }
     const jsonRes = (data) => ({ ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(data), json: async () => data });
+    if (u.includes('/rest/v1/Admin_Accounts?')) return jsonRes(itAccounts);
     if (u.includes('/rest/v1/Agents?')) return jsonRes(masterAgents);
     if (u.includes('/rest/v1/Agent_Accounts?')) return jsonRes(agentAccounts);
-    if (u.includes('/rest/v1/GMerged_Leads?')) {
-      const m = u.match(/agent=ilike\.([^&]+)/);
-      const ag = m ? decodeURIComponent(m[1]).toLowerCase() : '';
-      return jsonRes(ag ? leadsDb.filter(r => r.agent.toLowerCase() === ag) : leadsDb);
+    if (u.includes('/rest/v1/Facebook_Post_Log')) {
+      if (method === 'POST') {
+        const rows = JSON.parse(opts.body);
+        (Array.isArray(rows) ? rows : [rows]).forEach(r => fbLog.push(r));
+        return jsonRes([]);
+      }
+      if (method === 'PATCH') {
+        const body = JSON.parse(opts.body);
+        const m = u.match(/_sheet_row=eq\.(\d+)/);
+        const target = fbLog.find(r => r._sheet_row === Number(m && m[1]));
+        if (target) Object.assign(target, body);
+        return jsonRes([]);
+      }
+      return jsonRes(fbLog.slice());
     }
-    if (u.includes('/rest/v1/Aftersales_Tracker?')) {
-      const m = u.match(/agent=ilike\.([^&]+)/);
-      const ag = m ? decodeURIComponent(m[1]).toLowerCase() : '';
-      return jsonRes(ag ? aftersalesDb.filter(r => r.agent.toLowerCase() === ag) : aftersalesDb);
+    if (u.includes('/rest/v1/GMerged_Leads')) {
+      if (method === 'PATCH') {
+        const body = JSON.parse(opts.body);
+        const m = u.match(/id=eq\.([^&]+)/);
+        const idVal = m ? decodeURIComponent(m[1]) : '';
+        const target = leadsDb.find(r => r.id === idVal);
+        if (target) Object.assign(target, body);
+        return jsonRes([]);
+      }
+      return jsonRes(filterByQuery(leadsDb, u, 'agent'));
     }
-    if (u.includes('/rest/v1/Recruitment_Leads?')) {
-      const m = u.match(/assignedAgent=ilike\.([^&]+)/);
-      const ag = m ? decodeURIComponent(m[1]).toLowerCase() : '';
-      return jsonRes(ag ? recruitmentDb.filter(r => r.assignedAgent.toLowerCase() === ag) : recruitmentDb);
-    }
+    if (u.includes('/rest/v1/Aftersales_Tracker?')) return jsonRes(filterByQuery(aftersalesDb, u, 'agent'));
+    if (u.includes('/rest/v1/Recruitment_Leads?')) return jsonRes(filterByQuery(recruitmentDb, u, 'assignedAgent'));
     return jsonRes([]);
   };
 
@@ -3581,28 +3614,62 @@ test('Shared Agent Account U006 (annalyn&manny): resolves to Manny Violenta, dis
       handler({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
     });
 
-    // 1. Shared account login via annalyn&manny
+    // 1. Shared account login via annalyn&manny -> both canonical Agents + Primary Agent Manny Alberto Violenta
     const loginShared = await callRpc('loginWithPin', ['annalyn&manny', '1234']);
     assert.equal(loginShared.ok, true);
     assert.equal(loginShared.name, 'Manny / Annalyn Violenta');
-    assert.equal(loginShared.canonicalAgent.name, 'Manny Violenta');
+    assert.equal(loginShared.canonicalAgent.name, 'Manny Alberto Violenta');
+    assert.equal(loginShared.canonicalAgent.primaryName, 'Manny Alberto Violenta');
+    assert.deepEqual(loginShared.canonicalAgent.memberNames, ['Manny Alberto Violenta', 'Annalyn Salting Violenta']);
     assert.equal(loginShared.canonicalAgent.displayName, 'Manny / Annalyn Violenta');
     assert.equal(loginShared.canonicalAgent.sharedAccount, true);
 
-    // 2. Leads scoped strictly to Manny Violenta (no other agent, no unassigned)
+    // 2. Leads scoped to both Manny and Annalyn (no Cynthia, no Unassigned)
     const leadsRes = await callRpc('getLeadsForSession', [loginShared.calendarToken]);
     assert.equal(leadsRes.ok, true);
-    assert.deepEqual(leadsRes.data.map(l => l.id), ['L-MANNY-1']);
+    assert.deepEqual(leadsRes.data.map(l => l.id), ['L-MANNY-1', 'L-ANNALYN-1']);
 
-    // 3. Aftersales scoped strictly to Manny Violenta
+    // 3. Aftersales scoped to both Manny and Annalyn
     const asRes = await callRpc('getMyAftersalesCases', ['anniemazing2@gmail.com', 'Agent', {}]);
     assert.equal(asRes.ok, true);
-    assert.deepEqual(asRes.data.map(a => a.id), ['AS-MANNY-1']);
+    assert.deepEqual(asRes.data.map(a => a.id), ['AS-MANNY-1', 'AS-ANNALYN-1']);
 
-    // 4. Recruitment scoped strictly to Manny Violenta
+    // 4. Recruitment scoped to both Manny and Annalyn
     const recRes = await callRpc('getRecruitmentRecordsForSession', [loginShared.calendarToken, { agent: 'Cynthia Martin' }]);
     assert.equal(recRes.ok, true);
-    assert.deepEqual(recRes.data.map(r => r.id), ['REC-MANNY-1']);
+    assert.deepEqual(recRes.data.map(r => r.id), ['REC-MANNY-1', 'REC-ANNALYN-1']);
+
+    // 5. Claiming an unassigned lead with U006 stores Primary Agent ('Manny Alberto Violenta'), NOT display name
+    const claimRes = await callRpc('claimLeadForSession', [loginShared.calendarToken, 'L-UNASSIGNED-1']);
+    assert.equal(claimRes.ok, true);
+    assert.equal(claimRes.agent, 'Manny Alberto Violenta');
+    assert.equal(leadsDb.find(l => l.id === 'L-UNASSIGNED-1').agent, 'Manny Alberto Violenta');
+
+    // 6. IT Shared CRM Accounts UI controller: save pairing, audit log, unpair without rewriting historical leads
+    const itTok = (await callRpc('loginWithPin', ['it@test.com', '9999'])).calendarToken;
+    const listBefore = await callRpc('getSharedCrmAccountPairings', [itTok]);
+    assert.equal(listBefore.ok, true);
+    assert.equal(listBefore.pairings.some(p => p.accountId === 'U006'), true);
+
+    const saveRes = await callRpc('saveSharedCrmAccountPairing', [itTok, {
+      accountId: 'U006',
+      memberEmails: ['violentamanny@gmail.com', 'anniemazing2@gmail.com'],
+      primaryEmail: 'anniemazing2@gmail.com',
+      displayName: 'Annalyn / Manny Violenta',
+      active: true
+    }]);
+    assert.equal(saveRes.ok, true);
+    assert.equal(saveRes.pairing.primaryName, 'Annalyn Salting Violenta');
+
+    const unpairRes = await callRpc('deleteSharedCrmAccountPairing', [itTok, 'U006', { action: 'unpair' }]);
+    assert.equal(unpairRes.ok, true);
+    // Historical lead ownership untouched after unpair
+    assert.equal(leadsDb.find(l => l.id === 'L-MANNY-1').agent, 'Manny Alberto Violenta');
+    assert.equal(leadsDb.find(l => l.id === 'L-ANNALYN-1').agent, 'Annalyn Salting Violenta');
+    // Audit log recorded without PINs
+    const afterList = await callRpc('getSharedCrmAccountPairings', [itTok]);
+    assert.equal(afterList.auditLogs.length >= 2, true);
+    assert.equal(JSON.stringify(afterList.auditLogs).includes('1234'), false);
 
     // 5. Other Agents continue normal 1-to-1 canonical resolution
     const loginCynthia = await callRpc('loginWithPin', ['cynthia@test.com', '5678']);

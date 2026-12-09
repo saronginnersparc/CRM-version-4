@@ -635,18 +635,80 @@ async function getCachedPersistedAgentLinks() {
   });
 }
 
+async function getCachedAgentPairings() {
+  return memoRead('master:agentPairings', 20000, async () => {
+    const rows = await sbSelectAll(
+      'Facebook_Post_Log',
+      `select=submission,_sheet_row&submission=like.*${encodeURIComponent('"__type":"agent-account-pairing"')}*&order=_sheet_row.desc`
+    ).catch(() => []);
+    const byAccountId = new Map();
+    for (const r of rows) {
+      try {
+        const p = JSON.parse(r.submission || '{}');
+        if (p && p.__type === 'agent-account-pairing' && p.accountId) {
+          const k = String(p.accountId).trim().toUpperCase();
+          if (!byAccountId.has(k)) {
+            byAccountId.set(k, Object.assign({}, p, { _sheet_row: r._sheet_row }));
+          }
+        }
+      } catch {}
+    }
+    return Array.from(byAccountId.values());
+  });
+}
+
+function buildIdentityFromCanonical(ca, matchMethod, primaryObj) {
+  const primaryName = String((ca && (ca.primaryName || ca.name)) || (primaryObj && primaryObj.name) || '').trim();
+  const primaryEmail = String((ca && (ca.primaryEmail || ca.email)) || (primaryObj && primaryObj.email) || '').trim().toLowerCase();
+  const memberNamesRaw = Array.isArray(ca && ca.memberNames) && ca.memberNames.length
+    ? ca.memberNames
+    : (primaryName ? [primaryName] : []);
+  const canonicalNames = Array.from(new Set(memberNamesRaw.map(n => String(n || '').trim().toLowerCase()).filter(Boolean)));
+  const memberEmailsRaw = Array.isArray(ca && ca.memberEmails) && ca.memberEmails.length
+    ? ca.memberEmails
+    : (primaryEmail ? [primaryEmail] : []);
+  const canonicalEmails = Array.from(new Set(memberEmailsRaw.map(e => String(e || '').trim().toLowerCase()).filter(Boolean)));
+  return {
+    ok: true,
+    canonicalName: primaryName.toLowerCase(),
+    canonicalNames,
+    primaryAgentName: primaryName,
+    canonicalDisplayName: String((ca && (ca.displayName || ca.name)) || primaryName).trim(),
+    canonicalEmail: primaryEmail,
+    canonicalEmails,
+    canonicalAgent: ca,
+    canonicalAgents: Array.isArray(ca && ca.canonicalAgents) ? ca.canonicalAgents : (ca ? [ca] : []),
+    matchMethod: matchMethod || 'session'
+  };
+}
+
+function buildAgentOwnershipFilterClause(identity, field = 'agent') {
+  const names = (identity && Array.isArray(identity.canonicalNames) && identity.canonicalNames.length)
+    ? identity.canonicalNames
+    : (identity && identity.canonicalName ? [identity.canonicalName] : []);
+  if (!names.length) return '';
+  if (names.length === 1) return `${field}=ilike.${encodeURIComponent(names[0])}`;
+  const terms = names.map(n => {
+    const escaped = String(n).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    return `${field}.ilike."${escaped}"`;
+  });
+  return `or=(${terms.map(t => encodeURIComponent(t)).join(',')})`;
+}
+
+function isLeadOwnedByIdentity(ownerVal, identity) {
+  const o = String(ownerVal || '').trim().toLowerCase();
+  if (!o || !identity) return false;
+  const names = Array.isArray(identity.canonicalNames) && identity.canonicalNames.length
+    ? identity.canonicalNames
+    : (identity.canonicalName ? [identity.canonicalName] : []);
+  return names.includes(o);
+}
+
 async function resolveCanonicalAgentIdentityForSession(sessionOrIdentifier) {
   if (sessionOrIdentifier && typeof sessionOrIdentifier === 'object') {
     const ca = sessionOrIdentifier.canonicalAgent;
     if (ca && String(ca.name || '').trim()) {
-      return {
-        ok: true,
-        canonicalName: String(ca.name || '').trim().toLowerCase(),
-        canonicalDisplayName: String(ca.displayName || ca.name || '').trim(),
-        canonicalEmail: String(ca.email || '').trim().toLowerCase(),
-        canonicalAgent: ca,
-        matchMethod: 'session'
-      };
+      return buildIdentityFromCanonical(ca, 'session');
     }
     sessionOrIdentifier = sessionOrIdentifier.email || '';
   }
@@ -654,19 +716,20 @@ async function resolveCanonicalAgentIdentityForSession(sessionOrIdentifier) {
   const idLower = String(sessionOrIdentifier || '').trim().toLowerCase();
   if (!idLower) return { ok: false, reason: 'Unable to resolve your Agent account. Please contact IT.' };
 
-  const [accounts, masterAgents, persistedLinks] = await Promise.all([
+  const [accounts, masterAgents, persistedLinks, pairings] = await Promise.all([
     getCachedAgentsAccounts(),
     getCachedMasterAgents(),
-    getCachedPersistedAgentLinks()
+    getCachedPersistedAgentLinks(),
+    getCachedAgentPairings()
   ]);
 
   const matchedAccount = (accounts || []).find(r => matchAccountIdentifier(r, idLower));
   if (matchedAccount) {
-    const res = agentIdentity.resolveAccountToCanonicalAgent(matchedAccount, masterAgents, persistedLinks);
+    const res = agentIdentity.resolveAccountToCanonicalAgent(matchedAccount, masterAgents, persistedLinks, pairings);
     if (!res.ok) return { ok: false, reason: res.reason || 'Unable to resolve your Agent account. Please contact IT.' };
 
     // Auto-persist resolved canonical link once so future sessions don't re-guess
-    if (res.matchMethod !== 'persisted_link' && res.matchMethod !== 'explicit_roster_id' && res.matchMethod !== 'shared_account_mapping') {
+    if (res.matchMethod !== 'persisted_link' && res.matchMethod !== 'explicit_roster_id' && res.matchMethod !== 'shared_account_mapping' && res.matchMethod !== 'shared_account_pairing') {
       const accId = String(matchedAccount.id || '').trim();
       const accEmail = String(matchedAccount.email || '').trim().toLowerCase();
       const alreadySaved = persistedLinks.some(l =>
@@ -694,14 +757,7 @@ async function resolveCanonicalAgentIdentityForSession(sessionOrIdentifier) {
       }
     }
 
-    return {
-      ok: true,
-      canonicalName: String(res.canonical.name || '').trim().toLowerCase(),
-      canonicalDisplayName: String(res.sharedDisplayName || res.canonical.name || '').trim(),
-      canonicalEmail: String(res.canonical.email || '').trim().toLowerCase(),
-      canonicalAgent: res.canonicalAgent,
-      matchMethod: res.matchMethod
-    };
+    return buildIdentityFromCanonical(res.canonicalAgent, res.matchMethod, res.canonical);
   }
 
   // Fallback for master Agents email directly (without Agent_Accounts row)
@@ -711,14 +767,7 @@ async function resolveCanonicalAgentIdentityForSession(sessionOrIdentifier) {
       const c = byEmail[0];
       const cname = String(c.name || '').trim().toLowerCase();
       if (cname) {
-        return {
-          ok: true,
-          canonicalName: cname,
-          canonicalDisplayName: String(c.name || '').trim(),
-          canonicalEmail: idLower,
-          canonicalAgent: agentIdentity.toCanonicalAgentObject(c),
-          matchMethod: 'master_email'
-        };
+        return buildIdentityFromCanonical(agentIdentity.toCanonicalAgentObject(c), 'master_email', c);
       }
     }
   }
@@ -1011,9 +1060,9 @@ async function getLeadsForRole(email, isAdmin) {
     .map(normalizeLeadFromDb)
     .filter(r => !isInactiveLead(r));
   if (isAdmin) return all;
-  const agentName = await getAgentNameByEmail(email);
-  if (!agentName) return [];
-  return all.filter(r => String(r.agent || '').trim().toLowerCase() === agentName);
+  const identity = await resolveCanonicalAgentIdentityForSession(email);
+  if (!identity.ok) return [];
+  return all.filter(r => isLeadOwnedByIdentity(r.agent, identity));
 }
 
 async function getUnassignedLeadsForRole(email, isAdmin) {
@@ -1212,8 +1261,9 @@ async function getFastDashboardForSession(token) {
         data: { total: 0, budget: 0, unassignedCount: 0, stages: [], temperatures: [], recent: [], timeline: [] }
       };
     }
-    const agentRows = await sbSelectAll('GMerged_Leads', `${selectCols}&agent=ilike.${encodeURIComponent(identity.canonicalName)}&order=db_created_at.asc,id.asc`);
-    leads = agentRows.filter(r => !isInactiveLead(r) && String(r.agent || '').trim().toLowerCase() === identity.canonicalName);
+    const agentClause = buildAgentOwnershipFilterClause(identity, 'agent');
+    const agentRows = await sbSelectAll('GMerged_Leads', `${selectCols}&${agentClause}&order=db_created_at.asc,id.asc`);
+    leads = agentRows.filter(r => !isInactiveLead(r) && isLeadOwnedByIdentity(r.agent, identity));
     unassignedCount = 0;
   }
 
@@ -1262,7 +1312,7 @@ async function getLeadsPageDataForSession(token) {
   }
   const leadQuery = isAdmin
     ? `${LEAD_LIST_SELECT_LEAN}&order=db_created_at.asc,id.asc`
-    : `${LEAD_LIST_SELECT_LEAN}&agent=ilike.${encodeURIComponent(identity.canonicalName)}&order=db_created_at.asc,id.asc`;
+    : `${LEAD_LIST_SELECT_LEAN}&${buildAgentOwnershipFilterClause(identity, 'agent')}&order=db_created_at.asc,id.asc`;
 
   const [allRaw, lookups] = await Promise.all([
     sbSelectAll('GMerged_Leads', leadQuery),
@@ -1271,7 +1321,7 @@ async function getLeadsPageDataForSession(token) {
   const all = allRaw.map(normalizeLeadFromDb).filter(r => !isInactiveLead(r));
   const leads = isAdmin
     ? all
-    : all.filter(r => String(r.agent || '').trim().toLowerCase() === identity.canonicalName);
+    : all.filter(r => isLeadOwnedByIdentity(r.agent, identity));
   const unassigned = isAdmin
     ? all.filter(r => {
         const a = String(r.agent || '').trim().toLowerCase();
@@ -1305,7 +1355,7 @@ async function getAgentLeadsPageForSession(token, opts = {}) {
 
   const parts = [
     LEAD_LIST_SELECT_LEAN,
-    `agent=ilike.${encodeURIComponent(identity.canonicalName)}`,
+    buildAgentOwnershipFilterClause(identity, 'agent'),
     'and=(or(lead_status.is.null,lead_status.not.in.(inactive,archived,deleted,Inactive,Archived,Deleted)))'
   ];
 
@@ -1359,7 +1409,7 @@ async function getAgentLeadsPageForSession(token, opts = {}) {
 
   const rows = (Array.isArray(resMeta && resMeta.data) ? resMeta.data : [])
     .map(normalizeLeadFromDb)
-    .filter(r => !isInactiveLead(r) && String(r.agent || '').trim().toLowerCase() === identity.canonicalName);
+    .filter(r => !isInactiveLead(r) && isLeadOwnedByIdentity(r.agent, identity));
 
   const cr = String((resMeta && resMeta.contentRange) || '');
   const m = cr.match(/\/(\d+)$/);
@@ -1395,8 +1445,7 @@ async function getLeadDetailsForSession(token, leadId) {
   const lead = normalizeLeadFromDb(raw);
   if (session.role !== 'admin') {
     const identity = await resolveCanonicalAgentIdentityForSession(session);
-    const owner = String(lead.agent || '').trim().toLowerCase();
-    if (!identity.ok || owner !== identity.canonicalName) {
+    if (!identity.ok || !isLeadOwnedByIdentity(lead.agent, identity)) {
       return { ok: false, error: 'Not authorized to view this lead.' };
     }
   }
@@ -1661,6 +1710,8 @@ async function ensureAftersalesForClosedLead(leadInput, userEmail, explicitClien
 }
 
 async function getAgentDisplayNameByEmail(email) {
+  const res = await resolveCanonicalAgentIdentityForSession(email).catch(() => null);
+  if (res && res.ok && res.primaryAgentName) return res.primaryAgentName;
   const rows = await getCachedAgentsAccounts();
   const found = rows.find(r => String(r.email || '').trim().toLowerCase() === String(email || '').trim().toLowerCase());
   return found ? String(found.name || '').trim() : '';
@@ -2803,13 +2854,13 @@ async function getMyAftersalesCases(userEmail, userRole, refreshOrOpts) {
     }
   }
 
-  const listKey = `aftersales:list:${role === 'admin' ? 'admin' : agentIdentityObj.canonicalName}`;
+  const listKey = `aftersales:list:${role === 'admin' ? 'admin' : (agentIdentityObj.canonicalNames || [agentIdentityObj.canonicalName]).join('|')}`;
   const allMerged = await memoRead(listKey, 15000, async () => {
     let buyersByRef = {};
     let milestonesByRef = {};
     let portalSyncOk = true;
 
-    const agentQuery = role === 'admin' ? '' : `&agent=ilike.${encodeURIComponent(agentIdentityObj.canonicalName)}`;
+    const agentQuery = role === 'admin' ? '' : `&${buildAgentOwnershipFilterClause(agentIdentityObj, 'agent')}`;
     const [allCases, bpData] = await Promise.all([
       sbSelectAll('Aftersales_Tracker', `${AFTERSALES_LIST_SELECT}${agentQuery}&order=_sheet_row.desc`),
       BUYER_PORTAL_SHEET_ID
@@ -2821,7 +2872,7 @@ async function getMyAftersalesCases(userEmail, userRole, refreshOrOpts) {
 
     let cases = allCases;
     if (role !== 'admin') {
-      cases = cases.filter(c => String(c.agent || '').trim().toLowerCase() === agentIdentityObj.canonicalName);
+      cases = cases.filter(c => isLeadOwnedByIdentity(c.agent, agentIdentityObj));
     }
     cases = cases.filter(c => c.buyerPortalDeleted !== true && String(c.buyerPortalDeleted || '').toLowerCase() !== 'true');
 
@@ -2932,7 +2983,7 @@ async function getEligibleLeadsForAftersales(token) {
   }
 
   const closedStageOr = 'or=(stage.ilike.closed%20sale,stage.ilike.closed%20sales,stage.ilike.closed%20won,stage.ilike.closed,stage.ilike.converted,stage.ilike.sold)';
-  const agentFilter = isAdmin ? '' : `&agent=ilike.${encodeURIComponent(identity.canonicalName)}`;
+  const agentFilter = isAdmin ? '' : `&${buildAgentOwnershipFilterClause(identity, 'agent')}`;
   const leadsQuery = `select=id,name,location,stage,agent,db_created_at&${closedStageOr}${agentFilter}&order=db_created_at.desc`;
 
   const [leads, cases] = await Promise.all([
@@ -2944,7 +2995,7 @@ async function getEligibleLeadsForAftersales(token) {
     .map(normalizeLeadFromDb)
     .filter(l => isClosedStage(l.stage))
     .filter(l => !existingLeadIds.has(String(l.id || '').trim().toUpperCase()))
-    .filter(l => isAdmin || String(l.agent || '').trim().toLowerCase() === identity.canonicalName);
+    .filter(l => isAdmin || isLeadOwnedByIdentity(l.agent, identity));
 
   return { ok: true, data: eligible };
 }
@@ -6045,7 +6096,7 @@ async function searchArchivedRecords(token, scope, query) {
     const matches = [];
     for (let i = rows.length - 1; i >= 0 && matches.length < 80; i--) {
       const r = scope === 'aftersales' ? rows[i] : normalizeLeadFromDb(rows[i]);
-      if (!isAdmin && String(r.agent || '').trim().toLowerCase() !== agentName) continue;
+      if (!isAdmin && !isLeadOwnedByIdentity(r.agent, identity)) continue;
       const hay = scope === 'aftersales'
         ? [r.id, r.buyerName, r.project, r.houseModel, r.agent, r.clientReferenceCode].join(' ').toLowerCase()
         : [r.id, r.name, r.contact, r.email, r.agent, r.location, r.property].join(' ').toLowerCase();
@@ -10095,7 +10146,7 @@ async function getRecruitmentRecordsForSession(token, opts = {}) {
   let rows = [];
   try {
     const agentFilter = !isPrivileged
-      ? `&assignedAgent=ilike.${encodeURIComponent(identity.canonicalName)}`
+      ? `&${buildAgentOwnershipFilterClause(identity, 'assignedAgent')}`
       : (opts && opts.agent ? `&assignedAgent=ilike.${encodeURIComponent(String(opts.agent).trim())}` : '');
     rows = await sbSelectAll('Recruitment_Leads', `select=*${agentFilter}&order=importedAt.desc,id.desc`);
   } catch (e) {
@@ -10109,7 +10160,7 @@ async function getRecruitmentRecordsForSession(token, opts = {}) {
   }
 
   if (!isPrivileged) {
-    rows = rows.filter(r => String(r.assignedAgent || '').trim().toLowerCase() === identity.canonicalName);
+    rows = rows.filter(r => isLeadOwnedByIdentity(r.assignedAgent, identity));
   } else if (opts && opts.agent) {
     const targetAg = String(opts.agent).trim().toLowerCase();
     rows = rows.filter(r => String(r.assignedAgent || '').trim().toLowerCase() === targetAg);
@@ -10424,8 +10475,219 @@ const HANDLERS = {
   getRecruitmentRecordsForSession,
   syncRecruitmentSourcesForSession,
   cancelBackupMirror,
-  refreshAllFacebookPageTokens
+  refreshAllFacebookPageTokens,
+  getSharedCrmAccountPairings,
+  saveSharedCrmAccountPairing,
+  deleteSharedCrmAccountPairing
 };
+
+async function getSharedCrmAccountPairings(token) {
+  try {
+    const user = verifyItRoleForFbPages_(token);
+    if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
+    const [accounts, masterAgents, pairings, auditRows] = await Promise.all([
+      getCachedAgentsAccounts(),
+      getCachedMasterAgents(),
+      getCachedAgentPairings(),
+      sbSelectAll(
+        'Facebook_Post_Log',
+        `select=submission,_sheet_row&submission=like.*${encodeURIComponent('"__type":"agent-account-pairing-audit"')}*&order=_sheet_row.desc&limit=40`
+      ).catch(() => [])
+    ]);
+
+    const pairingMap = new Map();
+    for (const p of pairings) {
+      if (p && p.accountId) pairingMap.set(String(p.accountId).trim().toUpperCase(), p);
+    }
+    // Seed default U006 view if not yet persisted
+    for (const def of agentIdentity.SHARED_ACCOUNT_MAPPINGS) {
+      const k = String(def.accountId || '').trim().toUpperCase();
+      if (k && !pairingMap.has(k)) {
+        pairingMap.set(k, {
+          accountId: def.accountId,
+          username: def.username,
+          accountEmail: def.accountEmail,
+          memberEmails: def.memberEmails || [def.canonicalEmail],
+          primaryEmail: def.primaryEmail || def.canonicalEmail,
+          displayName: def.sharedDisplayName,
+          active: true,
+          isDefault: true
+        });
+      }
+    }
+
+    const safeAccounts = (accounts || []).map(a => ({
+      id: String(a.id || '').trim(),
+      name: String(a.name || '').trim(),
+      username: String(a.username || '').trim(),
+      email: String(a.email || '').trim().toLowerCase(),
+      status: String(a.status || '').trim()
+    })).filter(a => a.id || a.email);
+
+    const safeAgents = (masterAgents || []).map(a => ({
+      name: String(a.name || '').trim(),
+      email: String(a.email || '').trim().toLowerCase(),
+      team: String(a.team || '').trim(),
+      status: String(a.status || '').trim()
+    })).filter(a => a.name && a.email).sort((a, b) => a.name.localeCompare(b.name));
+
+    const auditLogs = auditRows.map(r => {
+      try { return JSON.parse(r.submission || '{}'); } catch { return null; }
+    }).filter(Boolean);
+
+    return {
+      ok: true,
+      pairings: Array.from(pairingMap.values()),
+      accounts: safeAccounts,
+      agents: safeAgents,
+      auditLogs
+    };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+async function writePairingAuditLog_(entry) {
+  const payload = Object.assign({
+    __type: 'agent-account-pairing-audit',
+    archivedAt: '__config__',
+    timestamp: new Date().toISOString()
+  }, entry);
+  await sbFetch('Facebook_Post_Log', {
+    method: 'POST',
+    body: [{ _sheet_row: Date.now(), submission: JSON.stringify(payload) }]
+  });
+}
+
+async function saveSharedCrmAccountPairing(token, data) {
+  try {
+    const user = verifyItRoleForFbPages_(token);
+    if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
+    const input = data && typeof data === 'object' ? data : {};
+    const accountId = String(input.accountId || '').trim();
+    if (!accountId) return { ok: false, error: 'Select a CRM Account.' };
+
+    const [accounts, masterAgents, pairings] = await Promise.all([
+      getCachedAgentsAccounts(),
+      getCachedMasterAgents(),
+      getCachedAgentPairings()
+    ]);
+    const acc = (accounts || []).find(a => String(a.id || '').trim().toUpperCase() === accountId.toUpperCase());
+    if (!acc) return { ok: false, error: 'Selected CRM Account not found.' };
+
+    const memberEmails = Array.from(new Set((Array.isArray(input.memberEmails) ? input.memberEmails : [])
+      .map(e => String(e || '').trim().toLowerCase()).filter(Boolean)));
+    if (!memberEmails.length) return { ok: false, error: 'Select at least one canonical Agent member.' };
+
+    const resolvedMembers = [];
+    for (const em of memberEmails) {
+      const found = (masterAgents || []).find(a => String(a.email || '').trim().toLowerCase() === em);
+      if (!found) return { ok: false, error: `Canonical Agent not found for email: ${em}` };
+      resolvedMembers.push(found);
+    }
+
+    const primaryEmailRaw = String(input.primaryEmail || '').trim().toLowerCase();
+    const primaryMember = resolvedMembers.find(m => String(m.email || '').trim().toLowerCase() === primaryEmailRaw) || resolvedMembers[0];
+    const displayName = String(input.displayName || '').trim() || resolvedMembers.map(m => m.name).join(' / ');
+    const active = input.active !== false;
+    const nowIso = new Date().toISOString();
+
+    const existing = pairings.find(p => String(p.accountId || '').trim().toUpperCase() === accountId.toUpperCase());
+    const newPairing = {
+      __type: 'agent-account-pairing',
+      archivedAt: '__config__',
+      accountId: String(acc.id || '').trim(),
+      username: String(acc.username || '').trim(),
+      accountEmail: String(acc.email || '').trim().toLowerCase(),
+      memberEmails: resolvedMembers.map(m => String(m.email || '').trim().toLowerCase()),
+      memberNames: resolvedMembers.map(m => String(m.name || '').trim()),
+      primaryEmail: String(primaryMember.email || '').trim().toLowerCase(),
+      primaryName: String(primaryMember.name || '').trim(),
+      displayName,
+      active,
+      addedBy: user.email,
+      createdAt: (existing && existing.createdAt) || nowIso,
+      updatedAt: nowIso
+    };
+
+    if (existing && existing._sheet_row) {
+      await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(existing._sheet_row))}`, {
+        method: 'PATCH',
+        body: { submission: JSON.stringify(newPairing), db_updated_at: nowIso }
+      });
+    } else {
+      await sbFetch('Facebook_Post_Log', {
+        method: 'POST',
+        body: [{ _sheet_row: Date.now(), submission: JSON.stringify(newPairing) }]
+      });
+    }
+
+    await writePairingAuditLog_({
+      action: existing ? 'update_pairing' : 'create_pairing',
+      accountId: newPairing.accountId,
+      agentMembers: newPairing.memberEmails,
+      previousConfig: existing ? { memberEmails: existing.memberEmails, primaryEmail: existing.primaryEmail, displayName: existing.displayName, active: existing.active } : null,
+      newConfig: { memberEmails: newPairing.memberEmails, primaryEmail: newPairing.primaryEmail, displayName: newPairing.displayName, active: newPairing.active },
+      changedBy: user.email
+    });
+
+    invalidateMemo('master:agentPairings');
+    return { ok: true, pairing: newPairing };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+async function deleteSharedCrmAccountPairing(token, accountId, opts = {}) {
+  try {
+    const user = verifyItRoleForFbPages_(token);
+    if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
+    const id = String(accountId || '').trim();
+    if (!id) return { ok: false, error: 'accountId is required.' };
+    const pairings = await getCachedAgentPairings();
+    const existing = pairings.find(p => String(p.accountId || '').trim().toUpperCase() === id.toUpperCase());
+    const nowIso = new Date().toISOString();
+    const disabledPayload = {
+      __type: 'agent-account-pairing',
+      archivedAt: '__config__',
+      accountId: (existing && existing.accountId) || id,
+      username: (existing && existing.username) || '',
+      accountEmail: (existing && existing.accountEmail) || '',
+      memberEmails: (existing && existing.memberEmails) || [],
+      memberNames: (existing && existing.memberNames) || [],
+      primaryEmail: (existing && existing.primaryEmail) || '',
+      primaryName: (existing && existing.primaryName) || '',
+      displayName: (existing && existing.displayName) || '',
+      active: false,
+      addedBy: (existing && existing.addedBy) || user.email,
+      createdAt: (existing && existing.createdAt) || nowIso,
+      updatedAt: nowIso
+    };
+    if (existing && existing._sheet_row) {
+      await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(existing._sheet_row))}`, {
+        method: 'PATCH',
+        body: { submission: JSON.stringify(disabledPayload), db_updated_at: nowIso }
+      });
+    } else {
+      await sbFetch('Facebook_Post_Log', {
+        method: 'POST',
+        body: [{ _sheet_row: Date.now(), submission: JSON.stringify(disabledPayload) }]
+      });
+    }
+    await writePairingAuditLog_({
+      action: (opts && opts.action) || 'disable_pairing',
+      accountId: id,
+      agentMembers: disabledPayload.memberEmails,
+      previousConfig: existing ? { memberEmails: existing.memberEmails, primaryEmail: existing.primaryEmail, displayName: existing.displayName, active: existing.active } : null,
+      newConfig: { memberEmails: disabledPayload.memberEmails, primaryEmail: disabledPayload.primaryEmail, displayName: disabledPayload.displayName, active: false },
+      changedBy: user.email
+    });
+    invalidateMemo('master:agentPairings');
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
 
 module.exports = async function handler(req, res) {
   if (req.method !== 'POST') {

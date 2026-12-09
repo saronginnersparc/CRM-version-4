@@ -1248,6 +1248,7 @@
   }
   function loadItMonitorAndRaffle(forceRefresh, activityPageOverride) {
     if (!CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    if (isItRole() && typeof loadSharedCrmAccountPairings_ === 'function') loadSharedCrmAccountPairings_();
     if (forceRefresh === true) IT_ACTIVITY_PAGE_ = 1;
     else if (typeof activityPageOverride === 'number' && activityPageOverride >= 1) IT_ACTIVITY_PAGE_ = activityPageOverride;
     var periodEl = document.getElementById('it-raffle-period');
@@ -1270,6 +1271,174 @@
         activityPage: IT_ACTIVITY_PAGE_,
         activityPageSize: 10
       });
+  }
+
+  var IT_PAIRING_STATE_ = { accounts: [], agents: [], pairings: [], auditLogs: [], selectedEmails: [] };
+
+  function loadSharedCrmAccountPairings_() {
+    if (!isItRole() || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    google.script.run.withSuccessHandler(function (res) {
+      if (!res || !res.ok) return;
+      IT_PAIRING_STATE_.accounts = res.accounts || [];
+      IT_PAIRING_STATE_.agents = res.agents || [];
+      IT_PAIRING_STATE_.pairings = res.pairings || [];
+      IT_PAIRING_STATE_.auditLogs = res.auditLogs || [];
+      renderSharedPairingControls_();
+    }).getSharedCrmAccountPairings(CURRENT_USER.calendarToken);
+  }
+
+  function renderSharedPairingControls_() {
+    var accSel = document.getElementById('it-pair-account');
+    if (accSel) {
+      var prevVal = accSel.value;
+      accSel.innerHTML = '<option value="">Select CRM Account…</option>' + IT_PAIRING_STATE_.accounts.map(function (a) {
+        return '<option value="' + escapeHtml(a.id) + '">' + escapeHtml((a.username || a.email || a.id) + ' (' + a.id + ')') + '</option>';
+      }).join('');
+      if (prevVal) accSel.value = prevVal;
+    }
+    renderSharedPairingAgentCheckboxes_();
+    renderSharedPairingTable_();
+    renderSharedPairingAudit_();
+  }
+
+  function onSharedPairingAccountChange_() {
+    var accSel = document.getElementById('it-pair-account');
+    var dispEl = document.getElementById('it-pair-display');
+    var accId = accSel ? String(accSel.value || '').trim().toUpperCase() : '';
+    var existing = IT_PAIRING_STATE_.pairings.find(function (p) { return String(p.accountId || '').trim().toUpperCase() === accId; });
+    IT_PAIRING_STATE_.selectedEmails = existing && Array.isArray(existing.memberEmails) ? existing.memberEmails.slice() : [];
+    if (dispEl) dispEl.value = existing && existing.displayName ? existing.displayName : '';
+    renderSharedPairingAgentCheckboxes_();
+    var priSel = document.getElementById('it-pair-primary');
+    if (priSel && existing && existing.primaryEmail) priSel.value = existing.primaryEmail;
+  }
+
+  function renderSharedPairingAgentCheckboxes_() {
+    var box = document.getElementById('it-pair-agents-list');
+    var qEl = document.getElementById('it-pair-agent-search');
+    if (!box) return;
+    var q = (qEl ? qEl.value : '').toLowerCase().trim();
+    var selectedSet = {};
+    IT_PAIRING_STATE_.selectedEmails.forEach(function (e) { selectedSet[String(e).toLowerCase()] = true; });
+    var filtered = IT_PAIRING_STATE_.agents.filter(function (a) {
+      return !q || (a.name + ' ' + a.email).toLowerCase().indexOf(q) >= 0;
+    });
+    box.innerHTML = filtered.map(function (a) {
+      var em = String(a.email || '').toLowerCase();
+      var checked = selectedSet[em] ? ' checked' : '';
+      return '<label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">' +
+        '<input type="checkbox" value="' + escapeHtml(em) + '"' + checked + ' onchange="toggleSharedPairingAgent_(\'' + escapeHtml(em).replace(/'/g, '&#39;') + '\', this.checked)">' +
+        '<span><strong>' + escapeHtml(a.name) + '</strong> <small style="color:#64748b;">(' + escapeHtml(em) + ')</small></span>' +
+      '</label>';
+    }).join('') || '<span style="font-size:12px;color:#64748b;">No matching canonical Agents.</span>';
+    syncSharedPairingPrimaryDropdown_();
+  }
+
+  function toggleSharedPairingAgent_(email, isChecked) {
+    var em = String(email || '').trim().toLowerCase();
+    var idx = IT_PAIRING_STATE_.selectedEmails.indexOf(em);
+    if (isChecked && idx < 0) IT_PAIRING_STATE_.selectedEmails.push(em);
+    if (!isChecked && idx >= 0) IT_PAIRING_STATE_.selectedEmails.splice(idx, 1);
+    syncSharedPairingPrimaryDropdown_();
+  }
+
+  function syncSharedPairingPrimaryDropdown_() {
+    var priSel = document.getElementById('it-pair-primary');
+    if (!priSel) return;
+    var prev = priSel.value;
+    var members = IT_PAIRING_STATE_.agents.filter(function (a) {
+      return IT_PAIRING_STATE_.selectedEmails.indexOf(String(a.email || '').toLowerCase()) >= 0;
+    });
+    priSel.innerHTML = '<option value="">Select Primary Agent…</option>' + members.map(function (m) {
+      return '<option value="' + escapeHtml(m.email) + '">' + escapeHtml(m.name) + '</option>';
+    }).join('');
+    if (prev && members.some(function (m) { return m.email === prev; })) priSel.value = prev;
+    else if (members.length) priSel.value = members[0].email;
+  }
+
+  function submitSharedCrmAccountPairing_() {
+    if (!isItRole() || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    var accSel = document.getElementById('it-pair-account');
+    var priSel = document.getElementById('it-pair-primary');
+    var dispEl = document.getElementById('it-pair-display');
+    var stEl = document.getElementById('it-pair-status');
+    var btn = document.getElementById('it-pair-save-btn');
+    var payload = {
+      accountId: accSel ? accSel.value : '',
+      memberEmails: IT_PAIRING_STATE_.selectedEmails.slice(),
+      primaryEmail: priSel ? priSel.value : '',
+      displayName: dispEl ? dispEl.value : '',
+      active: true
+    };
+    if (btn) btn.disabled = true;
+    if (stEl) stEl.textContent = 'Saving pairing…';
+    google.script.run.withSuccessHandler(function (res) {
+      if (btn) btn.disabled = false;
+      if (!res || !res.ok) {
+        if (stEl) stEl.textContent = (res && res.error) || 'Failed to save pairing.';
+        return;
+      }
+      if (stEl) stEl.textContent = 'Pairing saved.';
+      showToast('Shared CRM account pairing saved.');
+      loadSharedCrmAccountPairings_();
+    }).withFailureHandler(function (err) {
+      if (btn) btn.disabled = false;
+      if (stEl) stEl.textContent = (err && err.message) || 'Failed to save pairing.';
+    }).saveSharedCrmAccountPairing(CURRENT_USER.calendarToken, payload);
+  }
+
+  function toggleOrUnpairSharedAccount_(accountId, action) {
+    if (!isItRole() || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    google.script.run.withSuccessHandler(function (res) {
+      if (!res || !res.ok) { showToast((res && res.error) || 'Action failed.', true); return; }
+      showToast('Shared account pairing updated. Historical leads were not rewritten.');
+      loadSharedCrmAccountPairings_();
+    }).deleteSharedCrmAccountPairing(CURRENT_USER.calendarToken, accountId, { action: action });
+  }
+
+  function renderSharedPairingTable_() {
+    var body = document.getElementById('it-pairings-body');
+    if (!body) return;
+    if (!IT_PAIRING_STATE_.pairings.length) {
+      body.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--text-soft);padding:14px;">No shared CRM accounts configured.</td></tr>';
+      return;
+    }
+    var nameByEmail = {};
+    IT_PAIRING_STATE_.agents.forEach(function (a) { nameByEmail[String(a.email || '').toLowerCase()] = a.name; });
+    body.innerHTML = IT_PAIRING_STATE_.pairings.map(function (p) {
+      var memLabels = (p.memberEmails || []).map(function (em) { return escapeHtml(nameByEmail[String(em).toLowerCase()] || em); }).join('<br>');
+      var priLabel = nameByEmail[String(p.primaryEmail || '').toLowerCase()] || p.primaryName || p.primaryEmail || '—';
+      var isAct = p.active !== false;
+      var safeId = escapeHtml(p.accountId || '').replace(/'/g, '&#39;');
+      return '<tr>' +
+        '<td><strong>' + escapeHtml(p.username || p.accountId) + '</strong><br><small><code>' + escapeHtml(p.accountId) + '</code></small></td>' +
+        '<td>' + (memLabels || '—') + '</td>' +
+        '<td>' + escapeHtml(priLabel) + '</td>' +
+        '<td>' + escapeHtml(p.displayName || '—') + '</td>' +
+        '<td>' + (isAct ? '<span class="lp-badge lp-badge-active">Active</span>' : '<span class="lp-badge lp-badge-disabled">Disabled</span>') + '</td>' +
+        '<td style="white-space:nowrap;">' +
+          '<button type="button" class="btn btn-outline btn-sm" onclick="editSharedPairingRow_(\'' + safeId + '\')">Edit</button> ' +
+          (isAct ? '<button type="button" class="btn btn-outline btn-sm" style="color:#b91c1c;" onclick="toggleOrUnpairSharedAccount_(\'' + safeId + '\',\'unpair\')">Unpair</button>' : '') +
+        '</td>' +
+      '</tr>';
+    }).join('');
+  }
+
+  function editSharedPairingRow_(accountId) {
+    var accSel = document.getElementById('it-pair-account');
+    if (accSel) { accSel.value = accountId; onSharedPairingAccountChange_(); }
+  }
+
+  function renderSharedPairingAudit_() {
+    var el = document.getElementById('it-pair-audit-list');
+    if (!el) return;
+    if (!IT_PAIRING_STATE_.auditLogs.length) { el.textContent = 'No pairing changes logged yet.'; return; }
+    el.innerHTML = IT_PAIRING_STATE_.auditLogs.slice(0, 10).map(function (l) {
+      return '<div><strong>' + escapeHtml(l.action || '') + '</strong> · ' + escapeHtml(l.accountId || '') +
+        ' · Members: ' + escapeHtml((l.agentMembers || []).join(', ')) +
+        ' · By: ' + escapeHtml(l.changedBy || '') +
+        ' · ' + escapeHtml(l.timestamp ? formatItDateTime_(l.timestamp) : '') + '</div>';
+    }).join('');
   }
   function itBadgeHtml_(label, tone) {
     var tones = {
