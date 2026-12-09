@@ -9955,10 +9955,12 @@ async function runLandingPageSync(token, opts = {}) {
 async function getLandingPageSyncStatus(token) {
   const user = verifyItRoleForFbPages_(token);
   if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
-  const [rows, rawAgents, rawAgentAccounts] = await Promise.all([
+  const [rows, rawAgents, rawAgentAccounts, persistedLinks, pairings] = await Promise.all([
     sbSelectAll('Facebook_Post_Log', 'select=submission,_sheet_row&order=_sheet_row.desc').catch(() => []),
     sbSelectAll('Agents', 'select=name,email,team,role,status&order=name.asc').catch(() => []),
-    sbSelectAll('Agent_Accounts', 'select=id,email').catch(() => [])
+    sbSelectAll('Agent_Accounts', 'select=id,name,username,email,phone,role,team,status&order=name.asc').catch(() => []),
+    getCachedPersistedAgentLinks().catch(() => []),
+    getCachedAgentPairings().catch(() => [])
   ]);
   const accountIdByEmail = new Map();
   (Array.isArray(rawAgentAccounts) ? rawAgentAccounts : []).forEach(a => {
@@ -9978,6 +9980,42 @@ async function getLandingPageSyncStatus(token) {
         active: landingPages.isActiveMasterAgentStatus(a.status),
         eligibleRole: landingPages.isEligibleLeadOwnerRole(a.role),
         agentAccountId: accountIdByEmail.get(em) || ''
+      };
+    });
+  const agentAccounts = (Array.isArray(rawAgentAccounts) ? rawAgentAccounts : [])
+    .filter(a => a && (String(a.id || '').trim() || String(a.email || '').trim() || String(a.name || '').trim()))
+    .map(a => {
+      const accId = String(a.id || '').trim();
+      const accEmail = String(a.email || '').trim().toLowerCase();
+      const accUsername = String(a.username || '').trim();
+      const accRole = String(a.role || 'Agent').trim();
+      const accStatus = String(a.status || 'Active').trim();
+      const resolved = agentIdentity.resolveAccountToCanonicalAgent(a, rawAgents, persistedLinks, pairings);
+      const ca = (resolved && resolved.ok) ? (resolved.canonicalAgent || resolved.canonical) : null;
+      const isShared = !!(ca && (ca.sharedAccount || ca.isShared || (Array.isArray(ca.memberNames) && ca.memberNames.length > 1)));
+      const displayName = isShared
+        ? String((resolved && resolved.sharedDisplayName) || (ca && ca.displayName) || a.name || accEmail).trim()
+        : String(a.name || (ca && (ca.displayName || ca.name)) || accEmail || accUsername).trim();
+      const canonicalAgentEmail = ca
+        ? String(ca.primaryEmail || ca.email || accEmail).trim().toLowerCase()
+        : accEmail;
+      const canonicalAgentName = ca
+        ? String(ca.primaryName || ca.name || displayName).trim()
+        : displayName;
+      return {
+        id: accId,
+        agentAccountId: accId,
+        name: displayName,
+        email: accEmail,
+        username: accUsername,
+        team: String(a.team || (ca && ca.team) || '').trim(),
+        role: accRole,
+        status: accStatus,
+        active: landingPages.isActiveMasterAgentStatus(accStatus),
+        eligibleRole: landingPages.isEligibleLeadOwnerRole(accRole),
+        isShared,
+        canonicalAgentEmail,
+        canonicalAgentName
       };
     });
   let state = { updatedAt: '', sources: {} };
@@ -10040,7 +10078,7 @@ async function getLandingPageSyncStatus(token) {
     blockedOrNeedsMapping: registry.filter(s => !s.enabled && !s.excluded).length,
     errors: totalErrors
   };
-  return { ok: true, summary, lastSync: state.updatedAt || '', sources: srcStates, registry, masterAgents };
+  return { ok: true, summary, lastSync: state.updatedAt || '', sources: srcStates, registry, masterAgents, agentAccounts };
 }
 
 async function inspectLandingPageSource(token, data = {}) {
@@ -10085,17 +10123,36 @@ async function saveLandingPageSource(token, data = {}) {
   const nameHeader = String(hm.name || '').trim();
   const emailHeader = String(hm.email || '').trim();
 
-  const [rawAgents, rawAgentAccounts] = await Promise.all([
+  const [rawAgents, rawAgentAccounts, persistedLinks, pairings] = await Promise.all([
     sbSelectAll('Agents', 'select=name,email,team,role,status').catch(() => []),
-    sbSelectAll('Agent_Accounts', 'select=id,email').catch(() => [])
+    sbSelectAll('Agent_Accounts', 'select=id,name,username,email,phone,role,status').catch(() => []),
+    getCachedPersistedAgentLinks().catch(() => []),
+    getCachedAgentPairings().catch(() => [])
   ]);
+  let selectionPayload = Object.assign({}, data || {}, { ownershipType });
+  if (ownershipType === 'AGENT' && selectionPayload.agentAccountId) {
+    const accMatch = (Array.isArray(rawAgentAccounts) ? rawAgentAccounts : []).find(
+      a => a && String(a.id || '').trim() === String(selectionPayload.agentAccountId || '').trim()
+    );
+    if (accMatch) {
+      const resolvedAcc = agentIdentity.resolveAccountToCanonicalAgent(accMatch, rawAgents, persistedLinks, pairings);
+      if (resolvedAcc && resolvedAcc.ok) {
+        const ca = resolvedAcc.canonicalAgent || resolvedAcc.canonical;
+        const resolvedEmail = ca ? String(ca.primaryEmail || ca.email || '').trim().toLowerCase() : '';
+        if (resolvedEmail) selectionPayload.canonicalAgentEmail = resolvedEmail;
+      }
+    }
+  }
   const canonicalAgent = landingPages.resolveCanonicalAgentSelection(
-    Object.assign({}, data || {}, { ownershipType }),
+    selectionPayload,
     rawAgents,
     rawAgentAccounts
   );
   if (!canonicalAgent.ok) {
     return { ok: false, error: canonicalAgent.error || 'Please select a valid CRM Agent.' };
+  }
+  if (ownershipType === 'AGENT' && !canonicalAgent.id && selectionPayload.agentAccountId) {
+    canonicalAgent.id = String(selectionPayload.agentAccountId).trim();
   }
   const agentLabel = canonicalAgent.unassigned ? '' : canonicalAgent.name;
   if (!label) return { ok: false, error: 'Landing Page Name is required.' };

@@ -2329,22 +2329,34 @@
   var IT_LP_AGENT_HIGHLIGHT_ = -1;
   var IT_LP_AGENT_FILTERED_ = [];
 
-  function getItLpMasterAgents_() {
-    var list = (IT_LP_STATUS_CACHE_ && Array.isArray(IT_LP_STATUS_CACHE_.masterAgents)) ? IT_LP_STATUS_CACHE_.masterAgents : [];
-    return list;
+  function getItLpAgentAccounts_() {
+    if (IT_LP_STATUS_CACHE_ && Array.isArray(IT_LP_STATUS_CACHE_.agentAccounts)) {
+      return IT_LP_STATUS_CACHE_.agentAccounts;
+    }
+    return (IT_LP_STATUS_CACHE_ && Array.isArray(IT_LP_STATUS_CACHE_.masterAgents)) ? IT_LP_STATUS_CACHE_.masterAgents : [];
   }
 
   function findItLpCanonicalAgent_(row) {
     if (!row) return null;
-    var agents = getItLpMasterAgents_();
+    var accounts = getItLpAgentAccounts_();
+    var tid = String(row.agentAccountId || '').trim();
     var tem = String(row.canonicalAgentEmail || '').trim().toLowerCase();
     var tname = String(row.agentLabel || '').trim().toLowerCase();
+    if (tid) {
+      var byId = accounts.find(function (a) { return String(a.agentAccountId || a.id || '').trim() === tid; });
+      if (byId) return byId;
+    }
     if (tem) {
-      var byEm = agents.find(function (a) { return String(a.email || '').trim().toLowerCase() === tem; });
+      var byCanonEm = accounts.find(function (a) { return String(a.canonicalAgentEmail || '').trim().toLowerCase() === tem; });
+      if (byCanonEm) return byCanonEm;
+      var byEm = accounts.find(function (a) { return String(a.email || '').trim().toLowerCase() === tem; });
       if (byEm) return byEm;
     }
     if (tname && tname.indexOf(',') === -1 && tname.indexOf('/') === -1) {
-      var matches = agents.filter(function (a) { return String(a.name || '').trim().toLowerCase() === tname; });
+      var matches = accounts.filter(function (a) {
+        return String(a.canonicalAgentName || '').trim().toLowerCase() === tname ||
+          String(a.name || '').trim().toLowerCase() === tname;
+      });
       if (matches.length === 1) return matches[0];
     }
     return null;
@@ -2377,12 +2389,12 @@
       var isActive = acc.active !== undefined ? !!acc.active : /^(active|active - old|active - new)$/i.test(String(acc.status || 'active').trim());
       var isEligible = acc.eligibleRole !== undefined ? !!acc.eligibleRole : true;
       if (searchEl) searchEl.value = acc.name || acc.email || '';
-      if (nameEl) nameEl.value = acc.name || acc.email || '';
-      if (emailEl) emailEl.value = acc.email || '';
+      if (nameEl) nameEl.value = acc.canonicalAgentName || acc.name || acc.email || '';
+      if (emailEl) emailEl.value = acc.canonicalAgentEmail || acc.email || '';
       if (idEl) idEl.value = acc.agentAccountId || acc.id || '';
       if (clearBtn) clearBtn.hidden = false;
-      if (!isActive) setItLpAgentWarning_('Inactive Agent: this source currently references an inactive Agent in the Agents roster.');
-      else if (!isEligible) setItLpAgentWarning_('Non-Sales Role (' + (acc.role || 'Staff') + '): please select an eligible sales Agent before enabling.');
+      if (!isActive) setItLpAgentWarning_('Inactive Agent: this source currently references an inactive Agent account.');
+      else if (!isEligible) setItLpAgentWarning_('Non-Sales Role (' + (acc.role || 'Staff') + '): please select an active Agent account before enabling.');
       else setItLpAgentWarning_('');
     }
     if (dd) dd.hidden = true;
@@ -2461,7 +2473,7 @@
       return (famMap[p.family] || p.family) + ' · ' + p.label + ' · ' + (ownMap[p.ownershipType] || p.ownershipType);
     }
     if (step === 4) {
-      return p.agentLabel ? ('Agent: ' + p.agentLabel) : 'Choose the canonical Agent from the Agents roster.';
+      return p.agentLabel ? ('Agent: ' + p.agentLabel) : 'Select the Agent account for this Landing Page.';
     }
     if (step === 5) {
       var hm = p.headerMap || {};
@@ -2569,7 +2581,7 @@
   function advanceFromItLpAgentStep_() {
     var errEl = document.getElementById('it-lp-add-error');
     if (!isItLpStepValid_(4)) {
-      if (errEl) { errEl.hidden = false; errEl.textContent = 'Please select a canonical Agent from the Agents roster.'; }
+      if (errEl) { errEl.hidden = false; errEl.textContent = 'Select the Agent account for this Landing Page.'; }
       return;
     }
     goItLpStep_(5);
@@ -2597,32 +2609,37 @@
     var dd = document.getElementById('it-lp-agent-dropdown');
     var searchEl = document.getElementById('it-lp-add-agent-search');
     var curEmail = String((document.getElementById('it-lp-add-agent-email') || {}).value || '').toLowerCase();
+    var curId = String((document.getElementById('it-lp-add-agent-id') || {}).value || '').trim();
     if (!dd) return;
 
     var q = String(query || '').trim().toLowerCase();
-    var all = getItLpMasterAgents_();
+    var all = getItLpAgentAccounts_();
     var visible = all.filter(function (a) {
       var isActive = a.active !== undefined ? !!a.active : /^(active|active - old|active - new)$/i.test(String(a.status || 'active').trim());
       var isEligible = a.eligibleRole !== undefined ? !!a.eligibleRole : true;
-      var isSelectedLegacy = (!isActive || !isEligible) && curEmail && String(a.email || '').toLowerCase() === curEmail;
+      var matchesCur = (curId && String(a.agentAccountId || a.id || '').trim() === curId) ||
+        (curEmail && (String(a.canonicalAgentEmail || '').toLowerCase() === curEmail || String(a.email || '').toLowerCase() === curEmail));
+      var isSelectedLegacy = (!isActive || !isEligible) && matchesCur;
       if ((!isActive || !isEligible) && !isSelectedLegacy) return false;
       if (!q) return true;
       return String(a.name || '').toLowerCase().indexOf(q) !== -1 ||
         String(a.email || '').toLowerCase().indexOf(q) !== -1 ||
+        String(a.username || '').toLowerCase().indexOf(q) !== -1 ||
+        String(a.canonicalAgentName || '').toLowerCase().indexOf(q) !== -1 ||
         String(a.team || '').toLowerCase().indexOf(q) !== -1;
     });
 
     IT_LP_AGENT_FILTERED_ = visible;
     if (!visible.length) {
-      dd.innerHTML = '<div class="lp-agent-empty">No matching active Agents found in Agents roster.</div>';
+      dd.innerHTML = '<div class="lp-agent-empty">No matching active Agent accounts found.</div>';
     } else {
       dd.innerHTML = visible.map(function (a, idx) {
         var isActive = a.active !== undefined ? !!a.active : /^(active|active - old|active - new)$/i.test(String(a.status || 'active').trim());
         var cls = 'lp-agent-option' + (idx === IT_LP_AGENT_HIGHLIGHT_ ? ' is-active' : '');
         var badge = isActive ? '' : ' <span class="lp-badge lp-badge-disabled" style="font-size:10px;padding:1px 6px;">Inactive Agent</span>';
-        var metaLine = [a.email || '', a.team || ''].filter(Boolean).join(' • ');
+        var metaLine = [a.email || '', a.username ? ('@' + a.username) : ''].filter(Boolean).join(' • ');
         return '<button type="button" class="' + cls + '" role="option" data-lp-agent-idx="' + idx + '">' +
-          '<span class="lp-agent-option-name">' + escapeHtml(a.name || a.email) + badge + '</span>' +
+          '<span class="lp-agent-option-name">' + escapeHtml(a.name || a.email || a.username) + badge + '</span>' +
           '<span class="lp-agent-option-email">' + escapeHtml(metaLine) + '</span>' +
         '</button>';
       }).join('');

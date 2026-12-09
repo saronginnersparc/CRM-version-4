@@ -4132,3 +4132,123 @@ test('Savia 3-Page isolation: editing 696491667437385 preserves 117931431221545 
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
   }
 });
+
+
+test('Landing Page Step 4 Agent selector loads active Agent_Accounts, keeps U006 as one option, and preserves canonical ownership', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'Index.html'), 'utf8');
+  const jsHtml = fs.readFileSync(path.join(__dirname, '..', 'Javascript.html'), 'utf8');
+  assert.match(indexHtml, /Step 4 — Select Agent/);
+  assert.match(indexHtml, /Select the Agent account for this Landing Page\./);
+  assert.doesNotMatch(indexHtml, /Choose the canonical Agent from the Agents roster\./);
+  assert.match(jsHtml, /getItLpAgentAccounts_/);
+  assert.match(jsHtml, /Select the Agent account for this Landing Page\./);
+
+  const env = {
+    SUPABASE_URL: 'https://source.invalid',
+    SUPABASE_SERVICE_ROLE_KEY: 'fixture-key',
+    SESSION_SECRET: 'lp-agent-accounts-secret'
+  };
+  const oldEnv = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
+  const rpcPath = require.resolve('../api/rpc');
+  const prevRpc = require.cache[rpcPath];
+  const prevFetch = global.fetch;
+
+  const itRow = [{ rowId: 1, name: 'IT User', email: 'it@test.com', pin: '3333', role: 'IT', status: 'Active' }];
+  const agentsRows = [
+    { name: 'Manny Alberto Violenta', email: 'violentamanny@gmail.com', team: 'Team A', role: 'Agent', status: 'Active' },
+    { name: 'Annalyn Salting Violenta', email: 'anniemazing2@gmail.com', team: 'Team A', role: 'Agent', status: 'Active' },
+    { name: 'Cynthia Martin', email: 'cynthia@test.com', team: 'Team B', role: 'Agent', status: 'Active' },
+    { name: 'Inactive Person', email: 'inactive@test.com', team: 'Team B', role: 'Agent', status: 'Inactive' }
+  ];
+  const agentAccountsRows = [
+    { id: 'U006', name: 'Annalyn Salting Violenta, Manny Alberto Violenta', username: 'annalyn&manny', email: 'anniemazing2@gmail.com', phone: '9170000006', role: 'Agent', team: 'Team A', status: 'Active' },
+    { id: 'U010', name: 'Cynthia Mabilin Martin', username: 'cynthia', email: 'cynthia@test.com', phone: '9649080029', role: 'Agent', team: 'Team B', status: 'Active' },
+    { id: 'U099', name: 'Inactive Login', username: 'inactive', email: 'inactive@test.com', phone: '9170000099', role: 'Agent', team: 'Team B', status: 'Inactive' }
+  ];
+  const fbLog = [
+    {
+      _sheet_row: 5001,
+      submission: JSON.stringify({
+        __type: 'agent-account-pairing',
+        archivedAt: '__config__',
+        accountId: 'U006',
+        username: 'annalyn&manny',
+        accountEmail: 'anniemazing2@gmail.com',
+        primaryName: 'Manny Alberto Violenta',
+        primaryEmail: 'violentamanny@gmail.com',
+        displayName: 'Manny / Annalyn Violenta',
+        active: true,
+        memberNames: ['Manny Alberto Violenta', 'Annalyn Salting Violenta'],
+        memberEmails: ['violentamanny@gmail.com', 'anniemazing2@gmail.com']
+      })
+    }
+  ];
+
+  try {
+    Object.assign(process.env, env);
+    delete require.cache[rpcPath];
+
+    global.fetch = async (url, opts = {}) => {
+      const u = String(url);
+      const method = (opts.method || 'GET').toUpperCase();
+      const jsonRes = (data, status = 200) => ({ ok: status < 400, status, headers: { get: () => null }, text: async () => JSON.stringify(data), json: async () => data });
+      if (u.includes('/rest/v1/Admin_Accounts')) return jsonRes(itRow);
+      if (u.includes('/rest/v1/Agents')) return jsonRes(agentsRows);
+      if (u.includes('/rest/v1/Agent_Accounts')) return jsonRes(agentAccountsRows);
+      if (u.includes('/rest/v1/System_Logs')) return jsonRes([]);
+      if (u.includes('/rest/v1/Facebook_Post_Log')) {
+        if (method === 'POST') {
+          const rows = JSON.parse(opts.body);
+          (Array.isArray(rows) ? rows : [rows]).forEach(r => fbLog.push(r));
+          return jsonRes(rows);
+        }
+        return jsonRes(fbLog);
+      }
+      return jsonRes([]);
+    };
+
+    const handler = require('../api/rpc');
+    const callRpc = (method, args = []) => new Promise(resolve => {
+      handler({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+    const itTok = (await callRpc('loginWithPin', ['it@test.com', '3333'])).calendarToken;
+
+    const statusRes = await callRpc('getLandingPageSyncStatus', [itTok]);
+    assert.equal(statusRes.ok, true);
+    assert.ok(Array.isArray(statusRes.agentAccounts));
+
+    const activeAccounts = statusRes.agentAccounts.filter(a => a.active && a.eligibleRole);
+    assert.equal(activeAccounts.length, 2); // U006 + U010 only; U099 is Inactive
+    const u006 = activeAccounts.find(a => a.id === 'U006');
+    assert.ok(u006);
+    assert.equal(u006.name, 'Manny / Annalyn Violenta');
+    assert.equal(u006.isShared, true);
+    assert.equal(u006.canonicalAgentEmail, 'violentamanny@gmail.com');
+    assert.equal(activeAccounts.some(a => a.name === 'Manny Alberto Violenta'), false);
+    assert.equal(activeAccounts.some(a => a.name === 'Annalyn Salting Violenta'), false);
+
+    // Selecting U006 saves canonical Manny ownership without splitting U006
+    const saveRes = await callRpc('saveLandingPageSource', [itTok, {
+      mode: 'save',
+      family: 'LEADS_LANDING_PAGE',
+      label: 'Annie & Manny Shared Page',
+      ownershipType: 'AGENT',
+      agentAccountId: 'U006',
+      canonicalAgentEmail: 'violentamanny@gmail.com',
+      spreadsheetUrlOrId: '1abcDEFghiJKLmnoPQRstuVWXyz1234567890',
+      gid: '0',
+      tabName: 'Sheet1',
+      headerMap: { name: 'Name', email: 'Email', contact: 'Phone' }
+    }]);
+    assert.equal(saveRes.ok, true);
+    assert.equal(saveRes.source.agentLabel, 'Manny Alberto Violenta');
+    assert.equal(saveRes.source.canonicalAgentEmail, 'violentamanny@gmail.com');
+    assert.equal(saveRes.source.agentAccountId, 'U006');
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});
