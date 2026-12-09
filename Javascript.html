@@ -4090,9 +4090,37 @@
     if (btn) btn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
   }
 
+  function closeGfbMoreMenu_() {
+    var menu = document.getElementById('gfb-more-menu');
+    var btn = document.getElementById('gfb-more-menu-btn');
+    if (menu) menu.hidden = true;
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  }
+
+  function toggleGfbMoreMenu_(event) {
+    if (event && event.stopPropagation) event.stopPropagation();
+    closeGfbAddMenu_();
+    var menu = document.getElementById('gfb-more-menu');
+    var btn = document.getElementById('gfb-more-menu-btn');
+    if (!menu) return;
+    var nextOpen = !!menu.hidden;
+    menu.hidden = !nextOpen;
+    if (btn) btn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+  }
+
+  function openGfbPrevImportDetails_() {
+    var det = document.getElementById('gfb-prev-import-details');
+    if (!det) return;
+    det.hidden = false;
+    det.open = true;
+    if (det.scrollIntoView) det.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
   document.addEventListener('click', function (ev) {
     var wrap = document.getElementById('gfb-add-menu-wrap');
     if (wrap && !wrap.contains(ev.target)) closeGfbAddMenu_();
+    var moreWrap = document.getElementById('gfb-more-menu-wrap');
+    if (moreWrap && !moreWrap.contains(ev.target)) closeGfbMoreMenu_();
   });
 
   function openGfbSingleModal_(pageObj) {
@@ -4199,12 +4227,20 @@
       });
       listEl.innerHTML =
         '<span>' + GLOBAL_FB_PAGES_.length + ' Pages</span>' +
-        '<span style="color:#166534;">Ready for Messenger Capture: ' + readyCnt + '</span>' +
+        '<span style="color:#166534;">Live Capture Active: ' + readyCnt + '</span>' +
         '<span style="color:#166534;">Connected: ' + validCnt + '</span>' +
-        '<span style="color:#991b1b;">Access Expired: ' + expiredCnt + '</span>' +
+        '<span style="color:#991b1b;">Access Problems: ' + expiredCnt + '</span>' +
         '<span style="color:#b45309;">Permission Issues: ' + permCnt + '</span>' +
-        '<span style="color:#991b1b;">Reconnect Needed: ' + reconnectCnt + '</span>' +
-        '<span style="color:#854d0e;">Messenger Setup Needed: ' + notSubCnt + '</span>';
+        '<span style="color:#991b1b;">Reconnect Needed: ' + reconnectCnt + '</span>';
+    }
+    var accessIssueCnt = expiredCnt + permCnt + reconnectCnt;
+    var fixBtn = document.getElementById('gfb-fix-access-btn');
+    var warnBanner = document.getElementById('gfb-access-warning-banner');
+    var warnTxt = document.getElementById('gfb-access-warning-text');
+    if (fixBtn) fixBtn.hidden = (accessIssueCnt === 0);
+    if (warnBanner) warnBanner.hidden = (accessIssueCnt === 0);
+    if (warnTxt && accessIssueCnt > 0) {
+      warnTxt.textContent = accessIssueCnt + (accessIssueCnt === 1 ? ' Page Needs Access Update' : ' Pages Need Access Update');
     }
     if (sum) sum.textContent = list.length + ' of ' + GLOBAL_FB_PAGES_.length + ' Page(s)';
     if (!list.length) {
@@ -4225,20 +4261,23 @@
     body.innerHTML = list.map(function (p, idx) {
       var cls = String(p.classification || '').toUpperCase();
       var tokHealth = p.tokenHealth || p.tokenStatus || 'Unchecked';
-      var tokLabel = (cls === 'PERMISSION MISSING' || p.readiness === 'Permissions Missing') ? 'Permission Issue'
-        : ((tokHealth === 'Valid' || p.tokenStatus === 'Connected') ? 'Connected'
-        : (tokHealth === 'Expiring Soon' ? 'Expiring Soon'
-        : (tokHealth === 'Expired' ? 'Access Expired'
-        : (tokHealth === 'Reconnect Required' ? 'Reconnect Needed' : 'Reconnect Needed'))));
+      var tokLabel = (tokHealth === 'Valid' || p.tokenStatus === 'Connected') ? 'Connected'
+        : ((tokHealth === 'Reconnect Required' || cls === 'PAGE ACCESS REMOVED' || cls === 'USER SESSION INVALID' || cls === 'MANUAL RECONNECT REQUIRED' || p.tokenStatus === 'Missing Token')
+          ? 'Reconnect Needed'
+          : 'Access Problem');
       var tokTone = tokLabel === 'Connected' ? 'green'
-        : (tokLabel === 'Expiring Soon' ? 'yellow' : 'red');
+        : (tokHealth === 'Expiring Soon' ? 'yellow' : 'red');
 
       var whLabel = p.webhookStatus === 'Subscribed'
-        ? ((p.permissionsOk === false || cls === 'PERMISSION MISSING') ? 'Error' : 'Ready')
-        : ((p.webhookStatus === 'Unchecked' || p.webhookStatus === 'Not Checked') ? 'Not Checked'
-        : ((p.errorCode && p.tokenStatus === 'Valid') ? 'Error' : 'Setup Needed'));
-      var whTone = whLabel === 'Ready' ? 'green'
-        : (whLabel === 'Not Checked' ? 'gray' : (whLabel === 'Error' ? 'red' : 'yellow'));
+        ? ((p.permissionsOk === false || cls === 'PERMISSION MISSING' || tokLabel !== 'Connected') ? 'Needs Attention' : 'Active')
+        : ((p.webhookStatus === 'Unchecked' || p.webhookStatus === 'Not Checked' || p.webhookStatus === 'Not Subscribed' || p.webhookStatus === 'Webhook Not Subscribed')
+          ? ((tokLabel !== 'Connected' || p.permissionsOk === false || cls === 'PERMISSION MISSING') ? 'Needs Attention' : 'Not Setup')
+          : 'Needs Attention');
+      var whTone = whLabel === 'Active' ? 'green'
+        : (whLabel === 'Not Setup' ? 'gray' : 'red');
+      var whTitle = whLabel === 'Active'
+        ? 'New Messenger conversations from this Page can be captured automatically by CRM.'
+        : (whLabel === 'Not Setup' ? 'Live Messenger capture is not set up for this Page yet.' : 'Live Messenger capture needs attention (access or permission issue).');
 
       var safeId = escapeHtml(p.id).replace(/'/g, '&#39;');
       var safeName = escapeHtml(p.name).replace(/'/g, '&#39;');
@@ -4281,7 +4320,7 @@
         '</td>' +
         '<td><code>' + escapeHtml(p.id) + '</code></td>' +
         '<td>' + gfbBadge_(tokLabel, tokTone) + '</td>' +
-        '<td>' + gfbBadge_(whLabel, whTone) + '</td>' +
+        '<td title="' + escapeHtml(whTitle) + '">' + gfbBadge_(whLabel, whTone) + '</td>' +
         '<td>' + Number(p.assignedAgentsCount || 0) + ' agent(s)</td>' +
         '<td style="white-space:nowrap;display:flex;gap:4px;">' +
           '<button type="button" class="btn btn-outline btn-sm" onclick="verifyGlobalFbPage(\'' + safeId + '\')">Check Connection</button>' +
@@ -4555,7 +4594,9 @@
 
     var ageTxt = gfbFormatAgeSeconds_(st.lastProgressAt);
     var subText = '';
-    if (extra && extra.recoveringMessage) {
+    if (extra && extra.preChecking) {
+      subText = 'Checking all Page connections before scanning…';
+    } else if (extra && extra.recoveringMessage) {
       subText = extra.recoveringMessage + (ageTxt ? ' · Last progress: ' + ageTxt : '');
     } else if (st.done) {
       subText = 'Pages checked: ' + proc + ' · Pages skipped: ' + Number(st.skippedPages || 0);
@@ -4565,7 +4606,7 @@
         (ageTxt ? ' · Last progress: ' + ageTxt : '');
     }
 
-    setText('gfb-bf-title', st.done ? '✓ Messenger Contact Import Completed' : 'Importing Messenger Contact History');
+    setText('gfb-bf-title', st.done ? '✓ Old Messenger Contacts Import Completed' : 'Importing Old Messenger Contacts');
     setText('gfb-bf-sub', subText);
     setText('gfb-bf-pct', pct + '%');
     var fill = document.getElementById('gfb-bf-fill');
@@ -4576,9 +4617,8 @@
       ' | Messages Checked: ' + Number(st.messagesScanned || 0).toLocaleString() +
       ' | New CRM Leads: ' + Number(st.leadsCreated || 0).toLocaleString() +
       ' | Existing Leads Updated: ' + Number(st.leadsUpdated || 0).toLocaleString() +
-      ' | Names Found: ' + Number(st.namesCaptured || 0).toLocaleString() +
+      ' | Phone Numbers Found: ' + Number(st.phonesCaptured || 0).toLocaleString() +
       ' | Emails Found: ' + Number(st.emailsCaptured || 0).toLocaleString() +
-      ' | Phones Found: ' + Number(st.phonesCaptured || 0).toLocaleString() +
       ' | Duplicates Avoided: ' + Number(st.duplicatesPrevented || 0).toLocaleString() +
       ' | Errors: ' + Number(st.errors || 0).toLocaleString()
     );
@@ -4625,18 +4665,21 @@
     GFB_BACKFILL_RETRIES_ = 0;
     startGfbHeartbeatTimer_();
     var btn = document.getElementById('gfb-backfill-btn');
-    if (btn) { btn.disabled = true; btn.textContent = 'Importing History…'; }
+    if (btn) { btn.disabled = true; btn.textContent = 'Checking & Importing…'; }
+    if (restart) {
+      renderGfbBackfillProgress_({ done: false, eligiblePages: 1, pagesProcessed: 0 }, { preChecking: true });
+    }
 
     function finishRun(btnLabel) {
       GFB_BACKFILL_ACTIVE_ = false;
       stopGfbHeartbeatTimer_();
-      if (btn) { btn.disabled = false; btn.textContent = btnLabel || 'Import Messenger Contact History'; }
+      if (btn) { btn.disabled = false; btn.textContent = btnLabel || 'Import Old Messenger Contacts'; }
     }
 
     function recoverFromCheckpoint(err) {
       if (!isGfbRecoverableErr_(err) || GFB_BACKFILL_RETRIES_ >= 5) {
         clearGfbBackfillAutoHide_();
-        finishRun('Import Messenger Contact History');
+        finishRun('Import Old Messenger Contacts');
         var card = document.getElementById('gfb-backfill-progress-card');
         if (card) card.classList.add('is-error');
         onError(err);
@@ -4656,7 +4699,7 @@
               : 'Messenger scan was interrupted. Resuming from the last saved checkpoint…'
           });
           if (statusRes.state.done) {
-            finishRun('Import Messenger Contact History');
+            finishRun('Import Old Messenger Contacts');
             loadGlobalFbPages_(false);
             return;
           }
@@ -4670,7 +4713,7 @@
     function nextStep(isFirst) {
       google.script.run.withSuccessHandler(function (res) {
         if (!res || !res.ok || !res.state) {
-          finishRun('Import Messenger Contact History');
+          finishRun('Import Old Messenger Contacts');
           showToast((res && res.error) || 'Messenger contact import failed.', true);
           return;
         }
@@ -4680,7 +4723,7 @@
           nextStep(false);
           return;
         }
-        finishRun('Import Messenger Contact History');
+        finishRun('Import Old Messenger Contacts');
         loadGlobalFbPages_(false);
         showToast('Import complete: ' + Number(res.state.leadsCreated || 0) + ' new CRM leads, ' + Number(res.state.leadsUpdated || 0) + ' existing leads updated.');
       }).withFailureHandler(function (err) {

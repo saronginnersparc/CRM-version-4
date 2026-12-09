@@ -1766,17 +1766,29 @@
             <p class="subtitle">Manage Facebook Page connections and Messenger contact capture.</p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-            <button type="button" class="btn btn-outline" id="gfb-verify-all-btn" title="Checks if Facebook Pages are still connected and whether Messenger access is working." onclick="loadGlobalFbPages_(true)">&#8635; Check Page Connections</button>
-            <button type="button" class="btn btn-outline" id="gfb-refresh-tokens-btn" title="Refreshes Page access credentials when possible. Does not change Page ownership." onclick="openGfbRefreshTokensModal_()">Update Page Access</button>
-            <button type="button" class="btn btn-outline" id="gfb-backfill-btn" title="Reads previous Messenger conversations and captures lead names, phone numbers, and emails already provided in chat." onclick="runItMessengerBackfill()">Import Messenger Contact History</button>
+            <button type="button" class="btn btn-outline" id="gfb-fix-access-btn" hidden style="color:#b91c1c;border-color:#fca5a5;" title="Updates Facebook Page access credentials without changing Page ownership or Agent assignments." onclick="openGfbRefreshTokensModal_()">Fix Page Access</button>
+            <button type="button" class="btn btn-primary" id="gfb-backfill-btn" title="Scans previous Messenger conversations and imports contact information that leads already provided in chat." onclick="runItMessengerBackfill()">Import Old Messenger Contacts</button>
             <div class="gfb-add-menu-wrap" id="gfb-add-menu-wrap">
-              <button type="button" class="btn btn-primary" id="gfb-add-menu-btn" title="Connects another Facebook Page to the CRM." aria-haspopup="menu" aria-expanded="false" onclick="toggleGfbAddMenu_(event)">+ Add Facebook Page &#9662;</button>
+              <button type="button" class="btn btn-outline" id="gfb-add-menu-btn" title="Connects another Facebook Page to the CRM." aria-haspopup="menu" aria-expanded="false" onclick="toggleGfbAddMenu_(event)">+ Add Facebook Page &#9662;</button>
               <div id="gfb-add-menu" class="gfb-add-menu" role="menu" hidden>
                 <button type="button" role="menuitem" class="gfb-add-menu-item" onclick="openGfbSingleModal_()">Add Single Page</button>
                 <button type="button" role="menuitem" class="gfb-add-menu-item" onclick="openGfbBulkModal_()">Bulk Add Pages</button>
               </div>
             </div>
+            <div class="gfb-add-menu-wrap" id="gfb-more-menu-wrap">
+              <button type="button" class="btn btn-outline" id="gfb-more-menu-btn" aria-haspopup="menu" aria-expanded="false" onclick="toggleGfbMoreMenu_(event)">More &#9662;</button>
+              <div id="gfb-more-menu" class="gfb-add-menu" role="menu" hidden>
+                <button type="button" role="menuitem" class="gfb-add-menu-item" onclick="closeGfbMoreMenu_();loadGlobalFbPages_(true)">Check All Page Connections</button>
+                <button type="button" role="menuitem" class="gfb-add-menu-item" onclick="closeGfbMoreMenu_();openGfbRefreshTokensModal_()">Update Page Access</button>
+                <button type="button" role="menuitem" class="gfb-add-menu-item" onclick="closeGfbMoreMenu_();openGfbPrevImportDetails_()">Technical Details</button>
+              </div>
+            </div>
           </div>
+        </div>
+
+        <div id="gfb-access-warning-banner" hidden style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px;padding:10px 14px;background:#fef2f2;border:1px solid #fecaca;border-radius:10px;color:#991b1b;font-size:13px;font-weight:700;">
+          <span id="gfb-access-warning-text">0 Pages Need Access Update</span>
+          <button type="button" class="btn btn-outline btn-sm" style="color:#991b1b;border-color:#fca5a5;" onclick="openGfbRefreshTokensModal_()">Fix Page Access</button>
         </div>
 
         <div id="gfb-stats-bar" style="display:flex;flex-wrap:wrap;gap:12px;margin-bottom:14px;padding:12px 16px;background:#f8fafc;border:1px solid var(--border);border-radius:10px;font-size:13px;font-weight:600;color:var(--text);">
@@ -1786,7 +1798,7 @@
         <div id="gfb-backfill-progress-card" class="card it-sync-progress-card" hidden>
           <div class="it-sync-progress-head">
             <div>
-              <div id="gfb-bf-title" class="it-sync-progress-title">Importing Messenger Contact History</div>
+              <div id="gfb-bf-title" class="it-sync-progress-title">Importing Old Messenger Contacts</div>
               <div id="gfb-bf-sub" class="it-sync-progress-sub">Preparing…</div>
             </div>
             <div style="display:flex;align-items:center;gap:8px;">
@@ -1848,7 +1860,7 @@
                   <th>Page Name</th>
                   <th>Page ID</th>
                   <th>Page Access</th>
-                  <th>Messenger Capture</th>
+                  <th title="New Messenger conversations from this Page can be captured automatically by CRM.">Live Messenger Capture</th>
                   <th>Assigned Agents</th>
                   <th>Actions</th>
                 </tr>

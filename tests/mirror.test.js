@@ -3026,12 +3026,16 @@ test('Facebook Pages Plain-Language UI & Auto-Hide Completed Import Banner', () 
   const stylesHtml = fs.readFileSync(path.join(__dirname, '../Styles.html'), 'utf8');
   const jsHtml = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
 
-  // 4 clean primary actions; View last backfill removed from main action bar
+  // Verify All Pages & View last backfill removed from primary toolbar; Fix Page Access hidden by default; More menu added
   assert.doesNotMatch(indexHtml, /id="gfb-view-last-backfill-btn"/);
-  assert.match(indexHtml, /id="gfb-verify-all-btn"[^>]*>[^<]*Check Page Connections<\/button>/);
-  assert.match(indexHtml, /id="gfb-refresh-tokens-btn"[^>]*>Update Page Access<\/button>/);
-  assert.match(indexHtml, /id="gfb-backfill-btn"[^>]*>Import Messenger Contact History<\/button>/);
+  assert.doesNotMatch(indexHtml, /id="gfb-verify-all-btn"/);
+  assert.match(indexHtml, /id="gfb-fix-access-btn"[^>]*hidden/);
+  assert.match(indexHtml, /id="gfb-backfill-btn"[^>]*>Import Old Messenger Contacts<\/button>/);
   assert.match(indexHtml, /id="gfb-add-menu-btn"[^>]*>\+ Add Facebook Page/);
+  assert.match(indexHtml, /id="gfb-more-menu-btn"/);
+  assert.match(indexHtml, /Check All Page Connections/);
+  assert.match(indexHtml, /Update Page Access/);
+  assert.match(indexHtml, /Technical Details/);
   assert.match(indexHtml, /<details id="gfb-prev-import-details" hidden/);
 
   // Auto-hide 15s & plain-language progress/summary labels
@@ -3041,13 +3045,17 @@ test('Facebook Pages Plain-Language UI & Auto-Hide Completed Import Banner', () 
   assert.match(jsHtml, /hideGfbBackfillCard_\(\);\s*\}, 15000\);/);
   assert.match(jsHtml, /function isGfbCompletedState_\(st, extra\)/);
   assert.match(jsHtml, /status === 'ERROR' \|\| status === 'PAUSED' \|\| status === 'CANCELLED' \|\| status === 'RUNNING'/);
-  assert.match(jsHtml, /Importing Messenger Contact History/);
+  assert.match(jsHtml, /Importing Old Messenger Contacts/);
+  assert.match(jsHtml, /Checking all Page connections before scanning/);
   assert.match(jsHtml, /Existing Leads Updated:/);
   assert.match(jsHtml, /Duplicates Avoided:/);
-  assert.match(jsHtml, /Ready for Messenger Capture/);
+  assert.match(jsHtml, /Live Capture Active:/);
 
-  // Single row expander, 7 columns (Connection Status removed), Check Connection button
-  assert.match(indexHtml, /<th>Page Access<\/th>\s*<th>Messenger Capture<\/th>\s*<th>Assigned Agents<\/th>\s*<th>Actions<\/th>/);
+  // Single row expander, 7 columns (Connection Status removed), Live Messenger Capture, Check Connection button
+  assert.match(indexHtml, /<th>Page Access<\/th>\s*<th[^>]*>Live Messenger Capture<\/th>\s*<th>Assigned Agents<\/th>\s*<th>Actions<\/th>/);
+  assert.match(jsHtml, /'Active'/);
+  assert.match(jsHtml, /'Not Setup'/);
+  assert.match(jsHtml, /'Needs Attention'/);
   assert.match(jsHtml, /class="gfb-row-toggle"/);
   assert.match(jsHtml, /function toggleGfbRowDetail_\(btn, detailId\)/);
   assert.match(jsHtml, /Check Connection<\/button>/);
@@ -3326,7 +3334,7 @@ test('Landing Page Monitor Dashboard UI & Temporary GA Navigation Hide for Agent
 test('Facebook Page Token Health, Error 190 Subcodes, /me/accounts Pagination, Safe Replacement, and UI', async () => {
   const indexHtml = fs.readFileSync(path.join(__dirname, '../Index.html'), 'utf8');
   const jsHtml = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
-  assert.match(indexHtml, /id="gfb-refresh-tokens-btn"/);
+  assert.match(indexHtml, /id="gfb-fix-access-btn"/);
   assert.match(indexHtml, /id="modal-gfb-reconnect"/);
   assert.match(jsHtml, /function submitGfbRefreshAllTokens_\(\)/);
   assert.match(jsHtml, /Reconnect Needed/);
