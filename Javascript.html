@@ -4176,11 +4176,32 @@
 
   /* ===================== IT FACEBOOK PAGES CONTROLLER ===================== */
   var GLOBAL_FB_PAGES_ = [];
+  var GFB_FIX_ALL_ACTIVE_ = false;
+  var GFB_AUTO_REFRESH_TIMER_ = null;
+
+  function isGfbModuleVisible_() {
+    var pg = document.getElementById('page-it-fb-pages');
+    return !!(pg && pg.classList.contains('active') && document.visibilityState !== 'hidden');
+  }
+
+  function startGfbAutoRefreshPolling_() {
+    if (GFB_AUTO_REFRESH_TIMER_) return;
+    GFB_AUTO_REFRESH_TIMER_ = setInterval(function () {
+      if (!isItRole() || !isGfbModuleVisible_()) return;
+      if (GFB_BACKFILL_ACTIVE_ || GFB_FIX_ALL_ACTIVE_) return;
+      loadGlobalFbPages_(true);
+    }, 90000);
+  }
 
   function openItFbPagesPage() {
     if (!isItRole()) return;
     if (typeof toggleGlobalFbSingleForm_ === 'function') toggleGlobalFbSingleForm_(false);
-    loadGlobalFbPages_(false);
+    loadGlobalFbPages_(false, function (res) {
+      if (res && res.ok && !GFB_BACKFILL_ACTIVE_ && !GFB_FIX_ALL_ACTIVE_) {
+        loadGlobalFbPages_(true);
+      }
+    });
+    startGfbAutoRefreshPolling_();
     loadItFbPageAccessRequests_();
     google.script.run.withSuccessHandler(function (res) {
       if (res && res.ok && res.state) {
@@ -4377,11 +4398,11 @@
       var fixAction = 'Reconnect';
       if (statusLabel === 'Needs Fix') {
         if (cls === 'EXPIRED' || /expired/i.test(r)) { reason = 'Facebook access expired'; fixAction = 'Reconnect'; }
-        else if (cls === 'REVOKED' || /revoked|invalidated|190/i.test(r)) { reason = 'Reconnect Page'; fixAction = 'Reconnect'; }
-        else if (cls === 'PERMISSION MISSING' || /permission/i.test(r) || p.permissionsOk === false) { reason = 'Messenger permission missing'; fixAction = 'Fix'; }
-        else if (cls === 'PAGE ACCESS REMOVED' || /removed|inaccessible/i.test(r)) { reason = 'Page no longer accessible'; fixAction = 'Reconnect'; }
-        else if (whLabel === 'Not Setup' || whLabel === 'Needs Attention' || /not subscribed/i.test(r)) { reason = 'Setup incomplete'; fixAction = 'Fix'; }
-        else { reason = 'Reconnect Page'; fixAction = 'Reconnect'; }
+        else if (cls === 'REVOKED' || /revoked|invalidated|190/i.test(r)) { reason = 'Reconnect required'; fixAction = 'Reconnect'; }
+        else if (cls === 'PERMISSION MISSING' || /permission/i.test(r) || p.permissionsOk === false) { reason = 'Permission missing'; fixAction = 'Fix'; }
+        else if (cls === 'PAGE ACCESS REMOVED' || /removed|inaccessible/i.test(r)) { reason = 'Page access removed'; fixAction = 'Reconnect'; }
+        else if (whLabel === 'Not Setup' || whLabel === 'Needs Attention' || /not subscribed/i.test(r)) { reason = 'Messenger setup unavailable'; fixAction = 'Fix'; }
+        else { reason = 'Reconnect required'; fixAction = 'Reconnect'; }
       }
       return {
         statusLabel: statusLabel,
@@ -4393,18 +4414,24 @@
       };
     };
 
+    var readyCnt = 0, needsFixCnt = 0;
+    GLOBAL_FB_PAGES_.forEach(function (p) {
+      var info = classifyPage(p);
+      if (info.statusLabel === 'Ready') readyCnt++;
+      else if (info.statusLabel === 'Needs Fix') needsFixCnt++;
+    });
     var listEl = document.getElementById('gfb-stats-bar');
     if (listEl) {
-      var readyCnt = 0, needsFixCnt = 0;
-      GLOBAL_FB_PAGES_.forEach(function (p) {
-        var info = classifyPage(p);
-        if (info.statusLabel === 'Ready') readyCnt++;
-        else if (info.statusLabel === 'Needs Fix') needsFixCnt++;
-      });
       listEl.innerHTML =
         '<span>' + GLOBAL_FB_PAGES_.length + ' Pages</span>' +
         '<span style="color:#166534;">Ready: ' + readyCnt + '</span>' +
         '<span style="color:' + (needsFixCnt > 0 ? '#991b1b' : '#475569') + ';">Needs Fix: ' + needsFixCnt + '</span>';
+    }
+    var fixAllBtn = document.getElementById('gfb-fix-all-btn');
+    if (fixAllBtn) {
+      fixAllBtn.hidden = (needsFixCnt === 0 && !GFB_FIX_ALL_ACTIVE_);
+      fixAllBtn.disabled = !!GFB_FIX_ALL_ACTIVE_;
+      fixAllBtn.textContent = GFB_FIX_ALL_ACTIVE_ ? 'Fixing…' : 'Fix All';
     }
     if (sum) sum.textContent = list.length + ' of ' + GLOBAL_FB_PAGES_.length + ' Page(s)';
     if (!list.length) {
@@ -4549,10 +4576,8 @@
     return true;
   }
 
-  function fixGlobalFbPage(pageId, btnEl) {
-    if (!isItRole()) return;
-    var p = GLOBAL_FB_PAGES_.find(function (x) { return String(x.id) === String(pageId); });
-    if (!p) { showToast('Facebook Page not found.', true); return; }
+  function isGfbPageConnectedOnly_(p) {
+    if (!p) return false;
     var cls = String(p.classification || '').toUpperCase();
     var tokHealth = p.tokenHealth || p.tokenStatus || 'Unchecked';
     var tokConnected = (p.tokenStatus === 'Valid' || p.tokenStatus === 'Connected' || tokHealth === 'Valid' || tokHealth === 'Expiring Soon');
@@ -4560,28 +4585,56 @@
       cls === 'EXPIRED' || cls === 'REVOKED' || cls === 'PAGE ACCESS REMOVED' ||
       cls === 'USER SESSION INVALID' || cls === 'MANUAL RECONNECT REQUIRED' ||
       p.tokenStatus === 'Missing Token';
+    return !needsReconnect;
+  }
 
-    if (needsReconnect) {
+  function isGfbVerifyResultReady_(res) {
+    return !!(res && res.ok && res.readyForAutoCapture &&
+      (res.tokenStatus === 'Valid' || res.tokenStatus === 'Connected') &&
+      res.webhookStatus === 'Subscribed' &&
+      res.permissionsOk !== false);
+  }
+
+  function repairSingleFbPage_(pageObj, callback) {
+    var pageId = pageObj && pageObj.id;
+    if (!isGfbPageConnectedOnly_(pageObj)) {
+      if (typeof callback === 'function') callback({ ok: false, needsReconnect: true, isReady: false });
+      return;
+    }
+    google.script.run.withSuccessHandler(function (res) {
+      if (!res || !res.ok) {
+        if (typeof callback === 'function') callback({ ok: false, needsReconnect: false, isReady: false, error: (res && res.error) || 'Messenger setup failed.' });
+        return;
+      }
+      if (applySinglePageVerifyToCache_(pageId, res)) {
+        renderGlobalFbPagesDirectory_();
+      }
+      var isReady = isGfbVerifyResultReady_(res);
+      if (typeof callback === 'function') callback({ ok: true, needsReconnect: false, isReady: isReady, res: res });
+    }).withFailureHandler(function (err) {
+      if (typeof callback === 'function') callback({ ok: false, needsReconnect: false, isReady: false, error: (err && err.message) || 'Messenger setup failed.' });
+    }).verifySingleFacebookPage(CURRENT_USER && CURRENT_USER.calendarToken, pageId);
+  }
+
+  function fixGlobalFbPage(pageId, btnEl) {
+    if (!isItRole()) return;
+    var p = GLOBAL_FB_PAGES_.find(function (x) { return String(x.id) === String(pageId); });
+    if (!p) { showToast('Facebook Page not found.', true); return; }
+    if (!isGfbPageConnectedOnly_(p)) {
       openGfbRefreshTokensModal_(pageId);
       return;
     }
 
     var prevText = btnEl ? btnEl.textContent : 'Fix';
     if (btnEl) { btnEl.disabled = true; btnEl.textContent = 'Fixing…'; }
-    google.script.run.withSuccessHandler(function (res) {
+    repairSingleFbPage_(p, function (out) {
       if (btnEl) { btnEl.disabled = false; btnEl.textContent = prevText; }
-      if (!res || !res.ok) {
-        showToast((res && res.error) || 'Messenger setup failed. Reconnect this Page.', true);
+      if (!out.ok) {
+        showToast(out.error || 'Messenger setup failed. Reconnect this Page.', true);
         return;
       }
-      if (applySinglePageVerifyToCache_(pageId, res)) {
-        renderGlobalFbPagesDirectory_();
-      }
-      var isActuallyReady = !!(res.readyForAutoCapture &&
-        (res.tokenStatus === 'Valid' || res.tokenStatus === 'Connected') &&
-        res.webhookStatus === 'Subscribed' &&
-        res.permissionsOk !== false);
-      if (isActuallyReady) {
+      var res = out.res;
+      if (out.isReady) {
         showToast('Messenger setup completed successfully.');
       } else if (res.classification === 'PERMISSION MISSING' || res.permissionsOk === false) {
         showToast('Cannot complete Messenger setup: pages_messaging permission is missing.', true);
@@ -4592,10 +4645,77 @@
       } else {
         showToast(res.failureReason || 'Messenger setup could not be completed. Reconnect this Page.', true);
       }
-    }).withFailureHandler(function (err) {
-      if (btnEl) { btnEl.disabled = false; btnEl.textContent = prevText; }
-      showToast((err && err.message) || 'Messenger setup failed. Reconnect this Page.', true);
-    }).verifySingleFacebookPage(CURRENT_USER && CURRENT_USER.calendarToken, pageId);
+    });
+  }
+
+  function runItFixAllFbPages() {
+    if (!isItRole() || GFB_FIX_ALL_ACTIVE_) return;
+    var targets = GLOBAL_FB_PAGES_.filter(function (p) {
+      var cls = String(p.classification || '').toUpperCase();
+      var tokHealth = p.tokenHealth || p.tokenStatus || 'Unchecked';
+      var tokOk = (p.tokenStatus === 'Valid' || p.tokenStatus === 'Connected' || tokHealth === 'Valid' || tokHealth === 'Expiring Soon');
+      var isDisabled = String(p.status || '').toLowerCase() === 'inactive';
+      var confirmedReady = !!(p.readyForAutoCapture && tokOk && p.webhookStatus === 'Subscribed' && p.permissionsOk !== false);
+      return !isDisabled && !confirmedReady;
+    });
+    if (!targets.length) {
+      showToast('All Facebook Pages are already Ready.');
+      return;
+    }
+
+    GFB_FIX_ALL_ACTIVE_ = true;
+    renderGlobalFbPagesDirectory_();
+
+    var card = document.getElementById('gfb-fix-all-progress-card');
+    var fill = document.getElementById('gfb-fixall-fill');
+    var hideBtn = document.getElementById('gfb-fixall-hide-btn');
+    if (card) {
+      card.classList.remove('is-complete', 'is-error', 'is-fading-out');
+      card.hidden = false;
+    }
+    if (hideBtn) hideBtn.hidden = true;
+
+    var checked = 0;
+    var fixed = 0;
+    var stillNeedsFix = 0;
+    var total = targets.length;
+
+    var updateProgress = function (currentName, done) {
+      var pct = done ? 100 : Math.round((checked / total) * 100);
+      if (fill && fill.style) fill.style.width = pct + '%';
+      setText('gfb-fixall-pct', pct + '%');
+      if (done) {
+        if (card) card.classList.add('is-complete');
+        if (hideBtn) hideBtn.hidden = false;
+        setText('gfb-fixall-title', '✓ Facebook Page setup completed');
+        setText('gfb-fixall-sub', total + ' Pages checked · ' + fixed + ' Fixed · ' + stillNeedsFix + ' still need attention');
+      } else {
+        setText('gfb-fixall-title', 'Fixing Facebook Pages');
+        setText('gfb-fixall-sub', 'Page ' + Math.min(total, checked + 1) + ' of ' + total + (currentName ? ' — ' + currentName : ''));
+      }
+      setText('gfb-fixall-metrics',
+        'Checked: ' + checked + ' | Fixed: ' + fixed + ' | Still Needs Fix: ' + stillNeedsFix
+      );
+    };
+
+    var stepNext = function (idx) {
+      if (idx >= total) {
+        GFB_FIX_ALL_ACTIVE_ = false;
+        updateProgress('', true);
+        renderGlobalFbPagesDirectory_();
+        showToast('Facebook Page setup completed: ' + fixed + ' Fixed, ' + stillNeedsFix + ' still need attention.');
+        return;
+      }
+      var p = targets[idx];
+      updateProgress(p.name || p.id, false);
+      repairSingleFbPage_(p, function (out) {
+        checked++;
+        if (out && out.isReady) fixed++; else stillNeedsFix++;
+        stepNext(idx + 1);
+      });
+    };
+
+    stepNext(0);
   }
 
   function verifyGlobalFbPage(pageId) {
@@ -4851,7 +4971,10 @@
     } else if (st.done) {
       subText = 'Pages checked: ' + proc + ' · Pages skipped: ' + Number(st.skippedPages || 0);
     } else {
-      subText = 'Scanning Facebook Page ' + Math.min(totalElig, proc + 1) + ' of ' + totalElig +
+      var skippedNote = (Number(st.totalPages || 0) > totalElig && Number(st.skippedPages || 0) > 0)
+        ? (' eligible (' + Number(st.skippedPages || 0) + ' skipped)')
+        : '';
+      subText = 'Scanning Facebook Page ' + Math.min(totalElig, proc + 1) + ' of ' + totalElig + skippedNote +
         (st.currentPageName ? ' — ' + st.currentPageName : '') +
         (ageTxt ? ' · Last progress: ' + ageTxt : '');
     }
@@ -4922,7 +5045,7 @@
           });
           if (statusRes.state.done) {
             finishRun('Sync Messenger Contacts');
-            loadGlobalFbPages_(false);
+            loadGlobalFbPages_(true);
             return;
           }
         }
@@ -4946,7 +5069,7 @@
           return;
         }
         finishRun('Sync Messenger Contacts');
-        loadGlobalFbPages_(false);
+        loadGlobalFbPages_(true);
         showToast('Sync complete: ' + Number(res.state.leadsCreated || 0) + ' new CRM leads, ' + Number(res.state.leadsUpdated || 0) + ' existing leads updated.');
       }).withFailureHandler(function (err) {
         recoverFromCheckpoint(err);

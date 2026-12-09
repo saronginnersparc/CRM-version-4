@@ -3071,7 +3071,16 @@ test('Facebook Pages Plain-Language UI & Auto-Hide Completed Import Banner', () 
   assert.match(jsHtml, /Technical Details/);
   assert.match(jsHtml, /class="gfb-row-toggle"/);
   assert.match(jsHtml, /function toggleGfbRowDetail_\(btn, detailId\)/);
-  assert.match(jsHtml, /var isActuallyReady = !!\(res\.readyForAutoCapture/);
+  assert.match(jsHtml, /function isGfbVerifyResultReady_\(res\)/);
+  assert.match(indexHtml, /id="gfb-fix-all-btn"[^>]*hidden/);
+  assert.match(indexHtml, /id="gfb-fix-all-progress-card"/);
+  assert.match(jsHtml, /function runItFixAllFbPages\(\)/);
+  assert.match(jsHtml, /function repairSingleFbPage_\(pageObj, callback\)/);
+  assert.match(jsHtml, /Fixing Facebook Pages/);
+  assert.match(jsHtml, /Facebook Page setup completed/);
+  assert.match(jsHtml, /startGfbAutoRefreshPolling_\(\)/);
+  assert.match(jsHtml, /loadGlobalFbPages_\(true\)/);
+  assert.match(jsHtml, /eligible \(/);
 });
 
 test('Messenger Lead Capture: progressive enrichment, Page->Agent assignment, error classification, webhook, backfill, and GMerged_Leads mirror', async () => {
@@ -3720,7 +3729,7 @@ test('Contextual Fix Button: Setup incomplete runs verifySingleFacebookPage & su
   const jsHtml = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
   assert.match(jsHtml, /onclick="fixGlobalFbPage\(/);
   assert.match(jsHtml, /function fixGlobalFbPage\(pageId, btnEl\)/);
-  assert.match(jsHtml, /if \(needsReconnect\) \{\s*openGfbRefreshTokensModal_\(pageId\);\s*return;\s*\}/);
+  assert.match(jsHtml, /if \(!isGfbPageConnectedOnly_\(p\)\) \{\s*openGfbRefreshTokensModal_\(pageId\);\s*return;\s*\}/);
   assert.match(jsHtml, /Messenger setup completed successfully\./);
   assert.match(jsHtml, /Cannot complete Messenger setup: pages_messaging permission is missing\./);
   assert.match(jsHtml, /Webhook subscription failed\. Reconnect this Page\./);
