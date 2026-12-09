@@ -20,10 +20,6 @@
                   {
                       "path":  "/api/cron-sync",
                       "schedule":  "0 0 * * *"
-                  },
-                  {
-                      "path":  "/api/cron-landing-pages",
-                      "schedule":  "0 0 * * *"
                   }
               ],
     "rewrites":  [

@@ -6321,20 +6321,20 @@ async function canManageDatabaseStorage(sessionOrEmail) {
 async function logDatabaseStorageAudit_(action, actor, result) {
   try {
     const nowIso = new Date().toISOString();
-    await sbFetch('System_Logs', {
+    const payload = {
+      __type: 'db-storage-audit',
+      archivedAt: '__config__',
+      action: String(action || ''),
+      actor: String((actor && actor.email) || ''),
+      role: String((actor && actor.role) || ''),
+      timestamp: nowIso,
+      result: String(result || 'ok').slice(0, 200)
+    };
+    await sbFetch('Facebook_Post_Log', {
       method: 'POST',
       body: [{
         _sheet_row: Date.now(),
-        Timestamp: nowIso,
-        Level: 'INFO',
-        Source: 'DatabaseStorage',
-        Message: JSON.stringify({
-          action: String(action || ''),
-          user: String((actor && actor.email) || ''),
-          role: String((actor && actor.role) || ''),
-          timestamp: nowIso,
-          result: String(result || 'ok').slice(0, 200)
-        })
+        submission: JSON.stringify(payload)
       }]
     });
   } catch {}
@@ -6358,7 +6358,7 @@ function classifyEgressThreshold_(pct, spendCapEnabled) {
 async function fetchSupabaseUsageAndEgress_(projectRef) {
   const pat = String(process.env.SUPABASE_ACCESS_TOKEN || process.env.SUPABASE_MANAGEMENT_TOKEN || '').trim();
   if (!pat) {
-    return { available: false, reason: 'Supabase Management access is not configured.' };
+    return { available: false, reason: 'Supabase usage monitoring is not configured.' };
   }
   if (!projectRef) {
     return { available: false, reason: 'Supabase project reference could not be determined.' };
@@ -10767,6 +10767,7 @@ async function getLandingPageSyncStatus(token) {
   const nextExpectedRun = new Date((Number.isFinite(baseAutoMs) ? baseAutoMs : nowMs) + LP_SYNC_SCHEDULE_INTERVAL_MS).toISOString();
   const autoSync = {
     enabled: true,
+    scheduler: 'Supabase Cron',
     schedule: '*/5 * * * *',
     scheduleLabel: 'Every 5 minutes',
     endpoint: '/api/cron-landing-pages',

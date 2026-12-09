@@ -4443,9 +4443,9 @@ test('Landing Page auto-sync cron (/api/cron-landing-pages), overlap lock, AUTO_
   const vercelCfg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'vercel.json'), 'utf8'));
   const lpCron = (vercelCfg.crons || []).find(c => c.path === '/api/cron-landing-pages');
   const mirrorCron = (vercelCfg.crons || []).find(c => c.path === '/api/cron-sync');
-  assert.ok(lpCron, 'vercel.json must configure /api/cron-landing-pages');
-  assert.equal(lpCron.schedule, '0 0 * * *');
-  assert.ok(mirrorCron, 'vercel.json must keep /api/cron-sync separate');
+  assert.equal(lpCron, undefined, 'vercel.json must not contain /api/cron-landing-pages cron');
+  assert.ok(vercelCfg.functions && vercelCfg.functions['api/cron-landing-pages.js'], 'api/cron-landing-pages.js function must remain configured');
+  assert.ok(mirrorCron, 'vercel.json must keep /api/cron-sync daily cron');
 
   const env = {
     SUPABASE_URL: 'https://source.invalid',
@@ -4502,12 +4502,17 @@ test('Landing Page auto-sync cron (/api/cron-landing-pages), overlap lock, AUTO_
       rpcHandler({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
     });
 
-    // Reject unauthorized call without CRON_SECRET
+    // Reject unauthorized call without CRON_SECRET and reject query-string secret
     const unauthRes = await new Promise(resolve => {
       let code = 200;
       cronHandler({ method: 'GET', headers: {}, query: {} }, { status(c) { code = c; return this; }, json: b => resolve({ code, b }) });
     });
     assert.equal(unauthRes.code, 401);
+    const querySecRes = await new Promise(resolve => {
+      let code = 200;
+      cronHandler({ method: 'GET', headers: {}, query: { secret: 'cron-secret-123' } }, { status(c) { code = c; return this; }, json: b => resolve({ code, b }) });
+    });
+    assert.equal(querySecRes.code, 401);
 
     // Authorized Vercel cron runs AUTO_CRON
     const autoRes = await new Promise(resolve => {
@@ -4522,6 +4527,7 @@ test('Landing Page auto-sync cron (/api/cron-landing-pages), overlap lock, AUTO_
     const itTok = (await callRpc('loginWithPin', ['it@test.com', '3333'])).calendarToken;
     const statusRes = await callRpc('getLandingPageSyncStatus', [itTok]);
     assert.equal(statusRes.autoSync.enabled, true);
+    assert.equal(statusRes.autoSync.scheduler, 'Supabase Cron');
     assert.equal(statusRes.autoSync.schedule, '*/5 * * * *');
     assert.equal(statusRes.autoSync.lastAutoRun.triggerType, 'AUTO_CRON');
 
@@ -4704,8 +4710,9 @@ test('Database & Storage IT auth (Pause/Resume/Sync), Egress tracker, and Safe G
     assert.equal(fbLeads.data[0].id, 'L-BK-1');
     assert.equal(fbLeads.data[0].agent, 'Cynthia Martin');
 
-    // 5. Audit log recorded IT actions
-    assert.ok(auditLogs.some(l => String(l.Message || '').includes('pause_auto_archive')));
+    // 5. Audit log recorded IT actions in Facebook_Post_Log (__type: db-storage-audit), not System_Logs
+    assert.equal(auditLogs.length, 0);
+    assert.ok(fbLog.some(r => String(r.submission || '').includes('"__type":"db-storage-audit"') && String(r.submission || '').includes('pause_auto_archive')));
   } finally {
     global.fetch = prevFetch;
     for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }

@@ -20,8 +20,7 @@ module.exports = async function handler(req, res) {
 
   if (expectedSecret && !isVercelCron) {
     const authHeader = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
-    const querySecret = String((req.query && req.query.secret) || '').trim();
-    if (authHeader !== expectedSecret && querySecret !== expectedSecret) {
+    if (authHeader !== expectedSecret) {
       res.status(401).json({ ok: false, error: 'Unauthorized cron-landing-pages request.' });
       return;
     }

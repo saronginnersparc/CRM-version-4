@@ -2133,11 +2133,12 @@
     if (metaEl) {
       metaEl.hidden = false;
       metaEl.innerHTML =
-        '<span><strong>Auto Sync:</strong> <span class="lp-badge lp-badge-active" style="font-size:11px;padding:1px 7px;">' + (autoSync.enabled !== false ? 'ON' : 'OFF') + '</span></span>' +
+        '<span><strong>Automatic Sync:</strong> <span class="lp-badge lp-badge-active" style="font-size:11px;padding:1px 7px;">' + (autoSync.enabled !== false ? 'ON' : 'OFF') + '</span></span>' +
         '<span><strong>Schedule:</strong> ' + escapeHtml(autoSync.scheduleLabel || 'Every 5 minutes') + '</span>' +
-        '<span><strong>Last automatic sync:</strong> ' + escapeHtml(lastAutoTxt) + '</span>' +
-        '<span><strong>Next expected sync:</strong> ' + escapeHtml(nextAutoTxt) + '</span>' +
-        '<span><strong>Last manual sync:</strong> ' + escapeHtml(lastManualTxt) + '</span>' +
+        '<span><strong>Scheduler:</strong> ' + escapeHtml(autoSync.scheduler || 'Supabase Cron') + '</span>' +
+        '<span><strong>Last Automatic Sync:</strong> ' + escapeHtml(lastAutoTxt) + '</span>' +
+        '<span><strong>Next Expected Sync:</strong> ' + escapeHtml(nextAutoTxt) + '</span>' +
+        '<span><strong>Last Manual Sync:</strong> ' + escapeHtml(lastManualTxt) + '</span>' +
         '<span><strong>Current scope:</strong> ' + escapeHtml(activeLabel) + '</span>';
     }
     var failedList = (runRes && Array.isArray(runRes.failedSources) && runRes.failedSources.length)
