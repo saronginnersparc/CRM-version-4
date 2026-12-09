@@ -6358,7 +6358,7 @@ function classifyEgressThreshold_(pct, spendCapEnabled) {
 async function fetchSupabaseUsageAndEgress_(projectRef) {
   const pat = String(process.env.SUPABASE_ACCESS_TOKEN || process.env.SUPABASE_MANAGEMENT_TOKEN || '').trim();
   if (!pat) {
-    return { available: false, reason: 'SUPABASE_ACCESS_TOKEN is not configured on the server.' };
+    return { available: false, reason: 'Supabase Management access is not configured.' };
   }
   if (!projectRef) {
     return { available: false, reason: 'Supabase project reference could not be determined.' };
@@ -9360,6 +9360,7 @@ async function verifyMirrorTables(token) {
         let missingInSheetCount = 0;
         let extraInSheetCount = 0;
         let mismatchCount = 0;
+        const mismatchDetails = [];
         if (sourceCount <= 1000) {
           const cols = Array.isArray(spec.columns) ? Array.from(new Set([pk, ...spec.columns])) : [pk];
           const sbRows = await sbSelectAll(name, `select=${encodeURIComponent(cols.join(','))}`);
@@ -9372,7 +9373,7 @@ async function verifyMirrorTables(token) {
             if (!hr) { missingInSheetCount++; continue; }
             if (Array.isArray(spec.columns)) {
               const compareCols = spec.columns.filter(c => c !== pk && c !== 'createdAt');
-              let rowDiff = false;
+              const diffFields = [];
               for (const col of compareCols) {
                 const sv = String(sr[col] ?? '').trim();
                 const hv = String(hr[col] ?? '').trim();
@@ -9392,9 +9393,14 @@ async function verifyMirrorTables(token) {
                     }
                   }
                 }
-                rowDiff = true; break;
+                diffFields.push(col);
               }
-              if (rowDiff) mismatchCount++;
+              if (diffFields.length) {
+                mismatchCount++;
+                if (mismatchDetails.length < 5) {
+                  mismatchDetails.push({ pk: k, fields: diffFields });
+                }
+              }
             }
           }
           for (const k of sheetMap.keys()) {
@@ -9420,6 +9426,7 @@ async function verifyMirrorTables(token) {
           missingInSheetCount,
           extraInSheetCount,
           mismatchCount,
+          mismatchDetails,
           lastSyncedAt: (cp && (cp.timestamp || cp.upper)) || '',
           counts: rep.counts || (cp && cp.counts) || null,
           status,

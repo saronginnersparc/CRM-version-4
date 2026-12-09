@@ -1525,8 +1525,9 @@
       var tone = r.status === 'Synced' ? 'green'
         : (r.status === 'Mismatch' || r.status === 'Error' || r.status === 'Attention Required') ? 'red'
         : (r.status === 'Blocked' || r.status === 'Cancelled') ? 'yellow' : 'gray';
-      var sbText = r.sourceCount == null ? 'Click Verify' : Number(r.sourceCount).toLocaleString();
-      var shText = r.sheetCount == null ? 'Click Verify' : Number(r.sheetCount).toLocaleString();
+      var sbText = r.sourceCount == null ? 'Click Verify' : (Number(r.sourceCount).toLocaleString() + (r.enabled && r.extraInSheetCount > 0 ? ' active' : ''));
+      var extraCount = Number(r.extraInSheetCount || (r.sourceCount != null && r.sheetCount != null && r.sheetCount > r.sourceCount ? (r.sheetCount - r.sourceCount) : 0));
+      var shText = r.sheetCount == null ? 'Click Verify' : (Number(r.sheetCount).toLocaleString() + (r.enabled && extraCount > 0 ? (' backup (' + extraCount.toLocaleString() + ' historical)') : ''));
       var syncText = r.lastSyncedAt ? formatItDateTime_(r.lastSyncedAt) : '—';
       var c = r.counts || {};
       var detailsParts = [];
@@ -1535,9 +1536,17 @@
         detailsParts.push('Ins: ' + (c.inserted || 0) + ' · Upd: ' + (c.updated || 0) + ' · Unch: ' + (c.unchanged || 0) + ' · Rej: ' + (c.rejected || 0));
       }
       if (r.uniqueSheetKeys != null) {
-        detailsParts.push('Unique IDs: ' + r.uniqueSheetKeys + ' · Dup IDs: ' + (r.duplicateSheetKeys || 0) + ' · Missing: ' + (r.missingInSheetCount || 0) + ' · Mismatch: ' + (r.mismatchCount || 0));
+        detailsParts.push('Unique IDs: ' + r.uniqueSheetKeys + ' · Dup IDs: ' + (r.duplicateSheetKeys || 0) + ' · Missing: ' + (r.missingInSheetCount || 0) + ' · Field Mismatch: ' + (r.mismatchCount || 0));
       }
-      if (r.error) detailsParts.push('Note: ' + r.error);
+      if (extraCount > 0 && r.status === 'Synced') {
+        detailsParts.push(extraCount.toLocaleString() + ' historical archive row' + (extraCount === 1 ? '' : 's') + ' retained in Backup Sheet');
+      }
+      if (Array.isArray(r.mismatchDetails) && r.mismatchDetails.length) {
+        detailsParts.push('Differing records: ' + r.mismatchDetails.map(function (md) {
+          return md.pk + ' (' + (Array.isArray(md.fields) ? md.fields.join(', ') : '') + ')';
+        }).join('; '));
+      }
+      if (r.error) detailsParts.push((r.status === 'Blocked' ? 'Informational: ' : 'Note: ') + r.error);
       var detailsHtml = detailsParts.length
         ? '<details style="margin-top:4px;font-size:11.5px;color:#475569;"><summary style="cursor:pointer;">Details</summary><div style="margin-top:4px;">' + escIt_(detailsParts.join(' | ')) + '</div></details>'
         : '';
@@ -1574,22 +1583,24 @@
       : res.lastSyncedAt ? 'HEALTHY'
       : 'NEVER_VERIFIED';
 
+    var blockedCount = (res.mirrorConfig && Array.isArray(res.mirrorConfig.blocked)) ? res.mirrorConfig.blocked.length : 0;
     var bannerTitle = healthState === 'HEALTHY' ? 'Supabase → Google Sheets: Healthy'
       : healthState === 'SYNCING' ? 'Supabase → Google Sheets: Syncing'
-      : healthState === 'ATTENTION_REQUIRED' ? 'Supabase → Google Sheets: Attention Required'
+      : healthState === 'ATTENTION_REQUIRED' ? 'Supabase → Google Sheets: Needs Attention'
       : 'Supabase → Google Sheets: Never Verified';
+    var blockedSuffix = blockedCount > 0 ? (' Additional Tables Blocked: ' + blockedCount + ' (informational only).') : '';
     var bannerDesc = report.unavailable
       ? 'Unable to reach the backup sync service right now. Click Refresh Status to try again.'
       : healthState === 'SYNCING'
         ? 'Incremental synchronization is currently running across enabled tables.'
         : healthState === 'ATTENTION_REQUIRED'
-          ? 'One or more required tables reported a mismatch, failure, or missing verification. Click Verify All Tables or Sync Now.'
+          ? ('One or more enabled tables has a mismatch, failure, or missing verification. Click Verify All Tables or Sync Now.' + blockedSuffix)
           : res.lastSyncedAt
-            ? 'All enabled tables synchronized cleanly. Last verified sync: ' + formatItDateTime_(res.lastSyncedAt)
+            ? ('All enabled tables synchronized.' + blockedSuffix + ' Last verified sync: ' + formatItDateTime_(res.lastSyncedAt))
             : 'Click Sync Now or Verify All Tables to initialize production mirror status.';
     var bannerBadge = healthState === 'HEALTHY' ? itBadgeHtml_('Healthy', 'green')
       : healthState === 'SYNCING' ? itBadgeHtml_('Syncing', 'blue')
-      : healthState === 'ATTENTION_REQUIRED' ? itBadgeHtml_('Attention Required', 'red')
+      : healthState === 'ATTENTION_REQUIRED' ? itBadgeHtml_('Needs Attention', 'red')
       : itBadgeHtml_('Never Verified', 'gray');
 
     var link = document.getElementById('it-mirror-link');

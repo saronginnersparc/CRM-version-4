@@ -474,7 +474,7 @@ test('monitor UI shows empty, unavailable, and multi-table production status wit
   ctx.renderItMonitorAndRaffle_({mirrorReport:{}});
   assert.equal(values['it-last-synced-text'],'Supabase → Google Sheets: Never Verified');
   ctx.renderItMonitorAndRaffle_({mirrorReport:{unavailable:true}});
-  assert.match(htmls['it-job-sync-status'],/Attention Required/);
+  assert.match(htmls['it-job-sync-status'],/Needs Attention/);
   const run = {timestamp:stamp,status:'PARTIAL',destination:dest,counts:{inserted:2,updated:3,unchanged:4,rejected:1},failedTables:[second]};
   ctx.renderItMonitorAndRaffle_({
     lastSyncedAt:stamp,
@@ -482,7 +482,7 @@ test('monitor UI shows empty, unavailable, and multi-table production status wit
     mirrorTablesConfig:{enabled:[{name:'GMerged_Leads',pk:'id'},{name:'Admin_Accounts',pk:'id'}],blocked:[{name:'Aftersales_Tracker',reason:'duplicate IDs'}]},
     mirrorReport:{automatic:run,tableReports:{GMerged_Leads:{status:'SUCCESS',counts:{inserted:0,updated:1,unchanged:10,rejected:0}}}}
   });
-  assert.equal(values['it-last-synced-text'],'Supabase → Google Sheets: Attention Required');
+  assert.equal(values['it-last-synced-text'],'Supabase → Google Sheets: Needs Attention');
   assert.match(htmls['it-mirror-tables-body'],/GMerged_Leads/);
   assert.match(htmls['it-mirror-tables-body'],/Admin_Accounts/);
   assert.match(htmls['it-mirror-tables-body'],/Aftersales_Tracker/);
@@ -4444,7 +4444,7 @@ test('Landing Page auto-sync cron (/api/cron-landing-pages), overlap lock, AUTO_
   const lpCron = (vercelCfg.crons || []).find(c => c.path === '/api/cron-landing-pages');
   const mirrorCron = (vercelCfg.crons || []).find(c => c.path === '/api/cron-sync');
   assert.ok(lpCron, 'vercel.json must configure /api/cron-landing-pages');
-  assert.equal(lpCron.schedule, '*/5 * * * *');
+  assert.equal(lpCron.schedule, '0 0 * * *');
   assert.ok(mirrorCron, 'vercel.json must keep /api/cron-sync separate');
 
   const env = {
@@ -4711,4 +4711,21 @@ test('Database & Storage IT auth (Pause/Resume/Sync), Egress tracker, and Safe G
     for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
   }
+});
+
+
+test('Database Monitor clarity & DatabaseStorage 5-card UI structure', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const pageHtml = fs.readFileSync(path.join(__dirname, '..', 'modules', 'analytics-storage', 'DatabaseStoragePage.html'), 'utf8');
+  const jsHtml = fs.readFileSync(path.join(__dirname, '..', 'Javascript.html'), 'utf8');
+  assert.match(pageHtml, /Supabase Storage/);
+  assert.match(pageHtml, /Egress \/ Bandwidth/);
+  assert.match(pageHtml, /Automatic Backup Sync/);
+  assert.match(pageHtml, /Backup Google Spreadsheet/);
+  assert.match(pageHtml, /Fallback Readiness/);
+  assert.match(pageHtml, /Transfer Old Records to Spreadsheet Database/);
+  assert.match(jsHtml, /Additional Tables Blocked:/);
+  assert.match(jsHtml, /historical archive row/);
+  assert.match(jsHtml, /Differing records:/);
 });

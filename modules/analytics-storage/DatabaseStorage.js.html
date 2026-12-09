@@ -52,9 +52,9 @@
     var remEl = document.getElementById('db-sb-remaining-label');
     var barEl = document.getElementById('db-sb-progress-bar');
 
-    if (usedEl) usedEl.textContent = usedMb.toFixed(2) + ' MB / ' + quotaMb + ' MB used';
-    if (pctEl) pctEl.textContent = pct.toFixed(1) + '%';
-    if (remEl) remEl.textContent = 'Remaining: ' + remMb.toFixed(2) + ' MB';
+    if (usedEl) usedEl.textContent = usedMb.toFixed(2) + ' MB / ' + quotaMb + ' MB';
+    if (pctEl) pctEl.textContent = pct.toFixed(1) + '% used';
+    if (remEl) remEl.textContent = remMb.toFixed(2) + ' MB remaining';
     if (barEl) {
       barEl.style.width = Math.min(100, Math.max(2, pct)) + '%';
       barEl.style.background = pct > 85 ? '#d93025' : (pct >= 70 ? '#e37400' : '#2b9d77');
@@ -65,8 +65,8 @@
     var aaLabel = document.getElementById('db-auto-archive-label');
     var aaBtn = document.getElementById('db-auto-archive-btn');
     if (aaLabel) {
-      var lastTxt = aa.lastRunAt ? (' · Last run: ' + aa.lastRunAt.slice(0, 10) + ' (' + (aa.rowsMoved || 0) + ' rows)') : ' · No auto-run yet';
-      aaLabel.textContent = 'Auto-Archive (≥85% / 425 MB): ' + (aaEnabled ? 'Enabled' : 'Paused') + lastTxt;
+      var lastTxt = aa.lastRunAt ? (' · Last run: ' + aa.lastRunAt.slice(0, 10) + ' (' + (aa.rowsMoved || 0) + ' rows)') : '';
+      aaLabel.textContent = 'Auto Archive: ' + (aaEnabled ? 'Enabled at 85%' : 'Paused') + lastTxt;
     }
     if (aaBtn) {
       aaBtn.dataset.enabled = aaEnabled ? '1' : '0';
@@ -80,26 +80,38 @@
       if (linkEl && res.backupSheet.url) linkEl.href = res.backupSheet.url;
     }
 
-    // Card 1: Supabase Usage & Egress
+    // Card 2: Egress / Bandwidth (Always visible)
     var eg = res.egress || {};
     var egBadge = document.getElementById('db-egress-badge');
     var egBody = document.getElementById('db-egress-body');
+    var egPlanLine = document.getElementById('db-egress-plan-line');
+    var egUsedEl = document.getElementById('db-egress-used-label');
+    var egPctEl = document.getElementById('db-egress-pct-label');
+    var egBarEl = document.getElementById('db-egress-progress-bar');
+    var egResetLine = document.getElementById('db-egress-reset-line');
+    var egDaysLine = document.getElementById('db-egress-days-line');
     if (eg.available) {
       var thr = String(eg.thresholdStatus || 'Healthy');
+      var egPct = Number(eg.percentUsed || 0);
       if (egBadge) {
         egBadge.textContent = thr;
         egBadge.style.background = thr === 'Healthy' ? '#e8f7ef' : (thr === 'Watch' ? '#fef3c7' : '#fee2e2');
         egBadge.style.color = thr === 'Healthy' ? '#1b7a46' : (thr === 'Watch' ? '#92400e' : '#991b1b');
       }
-      var cyStart = eg.billingCycleStart ? new Date(eg.billingCycleStart).toLocaleDateString() : '—';
-      var cyReset = eg.resetDate ? new Date(eg.resetDate).toLocaleDateString() : '—';
+      if (egPlanLine) egPlanLine.textContent = 'Plan: ' + (eg.plan || 'Unknown') + (eg.restrictionBehavior ? (' · ' + eg.restrictionBehavior) : '');
+      if (egUsedEl) egUsedEl.textContent = Number(eg.usedGb || 0).toFixed(2) + ' GB / ' + Number(eg.quotaGb || 0).toFixed(2) + ' GB';
+      if (egPctEl) egPctEl.textContent = egPct.toFixed(1) + '% used';
+      if (egBarEl) {
+        egBarEl.style.width = Math.min(100, Math.max(2, egPct)) + '%';
+        egBarEl.style.background = egPct >= 85 ? '#d93025' : (egPct >= 70 ? '#e37400' : '#2b9d77');
+      }
+      var cyReset = eg.resetDate ? new Date(eg.resetDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '—';
       var daysTxt = eg.daysUntilReset != null ? (eg.daysUntilReset + ' days') : '—';
+      if (egResetLine) egResetLine.textContent = 'Resets: ' + cyReset;
+      if (egDaysLine) egDaysLine.textContent = 'Days remaining: ' + daysTxt;
       if (egBody) {
         egBody.innerHTML =
-          '<div>Used: <strong>' + Number(eg.usedGb || 0).toFixed(2) + ' GB</strong> · Included quota: <strong>' + Number(eg.quotaGb || 0).toFixed(2) + ' GB</strong></div>' +
-          '<div>Remaining: <strong>' + (eg.remainingGb != null ? Number(eg.remainingGb).toFixed(2) + ' GB' : '—') + '</strong> · Usage: <strong>' + Number(eg.percentUsed || 0).toFixed(1) + '%</strong></div>' +
-          '<div>Billing cycle start: <strong>' + dbEsc_(cyStart) + '</strong> · Usage resets: <strong>' + dbEsc_(cyReset) + '</strong> (' + dbEsc_(daysTxt) + ')</div>' +
-          '<div>Plan: <strong>' + dbEsc_(eg.plan || 'Unknown') + '</strong> · ' + dbEsc_(eg.restrictionBehavior || '') + '</div>' +
+          '<div>Remaining: <strong>' + (eg.remainingGb != null ? Number(eg.remainingGb).toFixed(2) + ' GB' : '—') + '</strong></div>' +
           (eg.thresholdWarning ? '<div style="margin-top:4px;color:#991b1b;font-weight:600;">' + dbEsc_(eg.thresholdWarning) + '</div>' : '');
       }
     } else {
@@ -108,14 +120,20 @@
         egBadge.style.background = '#f1f5f9';
         egBadge.style.color = '#475569';
       }
+      if (egPlanLine) egPlanLine.textContent = 'Official Supabase Usage';
+      if (egUsedEl) egUsedEl.textContent = 'Usage data unavailable';
+      if (egPctEl) egPctEl.textContent = '—';
+      if (egBarEl) { egBarEl.style.width = '0%'; egBarEl.style.background = '#cbd5e1'; }
+      if (egResetLine) egResetLine.textContent = 'Resets: —';
+      if (egDaysLine) egDaysLine.textContent = 'Days remaining: —';
       if (egBody) {
-        egBody.innerHTML = '<div><strong>Usage data unavailable</strong></div>' +
-          '<div style="font-size:11.5px;">' + dbEsc_(eg.reason || 'Official Supabase Management API credentials not configured.') + '</div>';
+        egBody.innerHTML = '<div><strong>Reason:</strong> ' + dbEsc_(eg.reason || 'Supabase Management access is not configured.') + '</div>';
       }
     }
 
-    // Card 2: Automatic Backup Sync
+    // Card 3: Automatic Backup Sync
     var abs = res.automaticBackupSync || {};
+    var fr = res.fallbackReadiness || {};
     var absBadge = document.getElementById('db-auto-sync-badge');
     var absDetails = document.getElementById('db-auto-sync-details');
     if (absBadge) {
@@ -127,34 +145,36 @@
     if (absDetails) {
       var lr = abs.lastResult || {};
       absDetails.innerHTML =
-        '<div>Status: <strong>' + dbEsc_(abs.enabled !== false ? 'ON' : 'OFF') + ' (' + dbEsc_(abs.status || 'Healthy') + ')</strong></div>' +
-        '<div>Schedule: <strong>' + dbEsc_(abs.scheduleLabel || abs.schedule || 'Daily at 00:00 UTC') + '</strong></div>' +
-        '<div>Last automatic run: <strong>' + dbEsc_(abs.lastAutoRun ? new Date(abs.lastAutoRun).toLocaleString() : 'Not yet run') + '</strong></div>' +
-        '<div>Next expected run: <strong>' + dbEsc_(abs.nextExpectedRun ? new Date(abs.nextExpectedRun).toLocaleString() : '—') + '</strong></div>' +
-        '<div>Last result: <strong>Inserted ' + Number(lr.inserted || 0) + ' · Updated ' + Number(lr.updated || 0) + ' · Unchanged ' + Number(lr.unchanged || 0) + ' · Rejected ' + Number(lr.rejected || 0) + '</strong></div>' +
-        '<div>Last manual run: <strong>' + dbEsc_(abs.lastManualRun ? new Date(abs.lastManualRun).toLocaleString() : 'Not yet run') + '</strong></div>';
+        '<div>Status: <strong>' + dbEsc_(abs.status || 'Healthy') + '</strong> · Schedule: <strong>' + dbEsc_(abs.scheduleLabel || abs.schedule || 'Daily at 00:00 UTC') + '</strong></div>' +
+        '<div>Last automatic sync: <strong>' + dbEsc_(abs.lastAutoRun ? new Date(abs.lastAutoRun).toLocaleString() : 'Not yet run') + '</strong></div>' +
+        '<div>Next sync: <strong>' + dbEsc_(abs.nextExpectedRun ? new Date(abs.nextExpectedRun).toLocaleString() : '—') + '</strong></div>' +
+        '<div>Backup freshness: <strong>' + dbEsc_(fr.freshnessLabel || 'Not yet synced') + '</strong></div>' +
+        '<div>Last result: <strong>Inserted: ' + Number(lr.inserted || 0) + ' · Updated: ' + Number(lr.updated || 0) + ' · Rejected: ' + Number(lr.rejected || 0) + '</strong></div>';
     }
 
-    // Card 3 & 4: Backup Last Mirrored & Fallback Readiness
-    var fr = res.fallbackReadiness || {};
+    // Card 4: Backup Google Spreadsheet
     var lastMirEl = document.getElementById('db-sheet-last-mirrored');
     if (lastMirEl) {
-      lastMirEl.textContent = 'Last successfully mirrored: ' + (fr.lastMirroredAt ? new Date(fr.lastMirroredAt).toLocaleString() : 'Not yet synced');
+      lastMirEl.textContent = 'Latest successful mirror: ' + (fr.lastMirroredAt ? new Date(fr.lastMirroredAt).toLocaleString() : 'Not yet synced');
     }
+
+    // Card 5: Fallback Readiness
     var fbBadge = document.getElementById('db-fallback-badge');
     var fbDetails = document.getElementById('db-fallback-details');
     var fbBtn = document.getElementById('db-fallback-toggle-btn');
     if (fbBadge) {
-      var fbStatus = fr.emergencyMode ? 'Emergency Active' : (fr.status || 'Stale');
+      var fbStatus = fr.emergencyMode ? 'Emergency ON' : (fr.status || 'Stale');
       fbBadge.textContent = fbStatus;
       fbBadge.style.background = fr.emergencyMode ? '#fef3c7' : (fr.ready ? '#e8f7ef' : '#fee2e2');
       fbBadge.style.color = fr.emergencyMode ? '#92400e' : (fr.ready ? '#1b7a46' : '#991b1b');
     }
     if (fbDetails) {
       fbDetails.innerHTML =
-        '<div>Backup fallback: <strong>' + dbEsc_(fr.status || 'Stale') + '</strong></div>' +
-        '<div>Backup freshness: <strong>' + dbEsc_(fr.freshnessLabel || 'Not yet synced') + '</strong></div>' +
-        '<div>Emergency read-only mode: <strong>' + (fr.emergencyMode ? 'ON (Reading Google Sheets)' : 'OFF (Normal Supabase)') + '</strong></div>';
+        '<span>Primary: <strong>Supabase</strong></span>' +
+        '<span>Backup: <strong>Google Sheets</strong></span>' +
+        '<span>Fallback Read Mode: <strong>' + dbEsc_(fr.status || 'Stale') + '</strong></span>' +
+        '<span>Backup freshness: <strong>' + dbEsc_(fr.freshnessLabel || 'Not yet synced') + '</strong></span>' +
+        '<span>Emergency Mode: <strong>' + (fr.emergencyMode ? 'ON' : 'OFF') + '</strong></span>';
     }
     if (fbBtn) {
       fbBtn.dataset.enabled = fr.emergencyMode ? '1' : '0';

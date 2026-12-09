@@ -23,7 +23,7 @@
                   },
                   {
                       "path":  "/api/cron-landing-pages",
-                      "schedule":  "*/5 * * * *"
+                      "schedule":  "0 0 * * *"
                   }
               ],
     "rewrites":  [
