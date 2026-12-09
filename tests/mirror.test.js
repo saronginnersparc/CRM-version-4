@@ -3685,6 +3685,9 @@ test('Shared Agent Account U006 (annalyn&manny): resolves to Manny Violenta, dis
     const path = require('node:path');
     const idxHtml = fs.readFileSync(path.join(__dirname, '..', 'Index.html'), 'utf8');
     assert.equal(idxHtml.includes('id="it-shared-accounts-card"'), false, 'Shared CRM Accounts must be removed from IT Database Monitor');
+    assert.ok(idxHtml.includes('id="agents-subtabs"'), 'Agents page must expose top-level tabs');
+    assert.ok(idxHtml.includes('id="agents-tab-all"') && idxHtml.includes('id="agents-tab-shared"'), 'All Agents and Shared Agent Accounts tabs must exist');
+    assert.ok(idxHtml.includes('id="agents-all-panel"'), 'All Agents table must be wrapped in its own tab panel');
     assert.ok(idxHtml.includes('id="admin-shared-accounts-card"'), 'Shared Agent Accounts must live under Admin Agents page');
     assert.ok(idxHtml.includes('Shared Agent Accounts'));
     assert.ok(idxHtml.includes('Account Pairing History'));

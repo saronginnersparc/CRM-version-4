@@ -1274,9 +1274,33 @@
 
   var IT_PAIRING_STATE_ = { accounts: [], agents: [], pairings: [], auditLogs: [], selectedEmails: [] };
 
+  var AGENTS_ACTIVE_TAB_ = 'all';
+
+  function switchAgentsTab_(tab) {
+    var nextTab = (tab === 'shared' && isAdmin()) ? 'shared' : 'all';
+    AGENTS_ACTIVE_TAB_ = nextTab;
+    var allBtn = document.getElementById('agents-tab-all');
+    var sharedBtn = document.getElementById('agents-tab-shared');
+    var allPanel = document.getElementById('agents-all-panel');
+    var sharedCard = document.getElementById('admin-shared-accounts-card');
+    var headerActions = document.getElementById('agents-all-header-actions');
+    if (allBtn) {
+      allBtn.className = nextTab === 'all' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm';
+    }
+    if (sharedBtn) {
+      sharedBtn.className = nextTab === 'shared' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm';
+    }
+    if (allPanel) allPanel.hidden = (nextTab !== 'all');
+    if (headerActions) headerActions.style.display = nextTab === 'all' ? 'flex' : 'none';
+    if (sharedCard) sharedCard.hidden = !(isAdmin() && nextTab === 'shared');
+    if (nextTab === 'shared' && isAdmin()) {
+      loadSharedCrmAccountPairings_();
+    }
+  }
+
   function loadSharedCrmAccountPairings_() {
     var card = document.getElementById('admin-shared-accounts-card');
-    if (card) card.hidden = !isAdmin();
+    if (card) card.hidden = !(isAdmin() && AGENTS_ACTIVE_TAB_ === 'shared');
     if (!isAdmin() || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
     google.script.run.withSuccessHandler(function (res) {
       if (!res || !res.ok) return;
@@ -4018,12 +4042,16 @@
       populateAgentStatusFilter_(res.statuses);
       renderAgents();
       renderServerPagination_('agents-pagination', res.pagination, goToAgentsPage_);
+      var subtabs = document.getElementById('agents-subtabs');
+      if (subtabs) {
+        subtabs.hidden = !isAdmin();
+        subtabs.style.display = isAdmin() ? 'flex' : 'none';
+      }
       if (isAdmin()) {
         loadFbPageAccessCounts_();
-        loadSharedCrmAccountPairings_();
+        switchAgentsTab_(AGENTS_ACTIVE_TAB_ || 'all');
       } else {
-        var sharedCard = document.getElementById('admin-shared-accounts-card');
-        if (sharedCard) sharedCard.hidden = true;
+        switchAgentsTab_('all');
       }
     }).withFailureHandler(function (err) {
       if (isStale(ticket)) return;

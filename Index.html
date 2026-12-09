@@ -1177,12 +1177,17 @@
       <div class="page" id="page-agents">
         <div class="page-header">
           <div><h1>All Agents</h1><p>Sales team directory (Class A–C &amp; New)</p></div>
-          <div class="page-header-actions" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <div class="page-header-actions" id="agents-all-header-actions" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
             <a class="btn btn-outline" href="https://docs.google.com/spreadsheets/d/1iW7QBTdePbT05Id-Dk7scd5vDKe0pO29x7702E7Vtjk/edit?gid=0#gid=0" target="_blank" rel="noopener noreferrer">Open Spreadsheet &#8599;</a>
             <button type="button" class="btn btn-outline" onclick="loadAgentsPage(true)">&#8635; Refresh</button>
             <button type="button" class="btn btn-primary" id="btn-add-agent" onclick="openAddAgentModal()">+ Add Agent</button>
           </div>
         </div>
+        <div id="agents-subtabs" hidden style="gap:8px;margin-bottom:14px;border-bottom:1px solid var(--border,#e2e8f0);padding-bottom:10px;">
+          <button type="button" id="agents-tab-all" class="btn btn-primary btn-sm" onclick="switchAgentsTab_('all')">All Agents</button>
+          <button type="button" id="agents-tab-shared" class="btn btn-outline btn-sm" onclick="switchAgentsTab_('shared')">Shared Agent Accounts</button>
+        </div>
+        <div id="agents-all-panel">
         <div class="search-bar">
           <input type="text" id="agents-search" placeholder="Search by name, team, or email..." oninput="onAgentsSearchInput_()">
           <select id="agents-filter-status" onchange="onAgentsFilterChange_()">
@@ -1206,9 +1211,10 @@
           </table>
         </div>
         <div id="agents-pagination" class="leads-pagination" hidden></div>
+        </div>
 
         <!-- ADMIN: SHARED AGENT ACCOUNTS -->
-        <div class="card" id="admin-shared-accounts-card" hidden style="margin-top:18px;padding:20px;border-radius:12px;">
+        <div class="card" id="admin-shared-accounts-card" hidden style="margin-top:4px;padding:20px;border-radius:12px;">
           <div class="card-head" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
             <div>
               <h3 style="margin:0;">Shared Agent Accounts</h3>
@@ -1245,7 +1251,7 @@
               <thead>
                 <tr>
                   <th>CRM Account</th>
-                  <th>Agents</th>
+                  <th>Paired Agents</th>
                   <th>Primary Agent</th>
                   <th>Display Name</th>
                   <th>Status</th>
