@@ -218,6 +218,29 @@ test('readback mismatch fails an attempted write', () => {
   assert.equal(r.rejected,1); assert.equal(r.inserted,0); assert.match(r.errors[0], /readback/);
 });
 
+test('runWindow isolates a single readback-mismatched row without blocking clean rows or subsequent tables', async () => {
+  const f = fixture();
+  const tables = withSecondTable(f, 'required');
+  const s1 = f.sheets.get(first);
+  const rows1 = Array.from({ length: 25 }, (_, i) => row(i));
+  rows1[5].name = 'bad-readback';
+  const rows2 = [{ ...row(100), buyerName: 'second-ok' }];
+  s1.beforeRead = (r, c, h, w) => {
+    if (w === 5 && s1.writes.length) {
+      const idx = s1.matrix.findIndex(m => m && m[1] === 'bad-readback');
+      if (idx >= 0) s1.matrix[idx][1] = 'corrupted-readback';
+    }
+  };
+  const read = source({ [first]: rows1, [second]: rows2 });
+  const r = await mirror.runWindow({ ...args(f), read, tables, maxPages: 10 });
+  assert.equal(r.ok, true);
+  assert.equal(r.done, true);
+  assert.equal(r.counts.rejected, 1);
+  assert.equal(r.counts.inserted + r.counts.unchanged, 25); // 24 clean rows in first + 1 row in second
+  assert.equal(f.sheets.get(first).matrix.length, 26);
+  assert.equal(f.sheets.get(second).matrix[1][1], 'second-ok');
+});
+
 // Emulates the PostgREST query contract, including exact key counts and upper/lower bounds.
 function source(data, calls = []) {
   return async (url, options) => {
