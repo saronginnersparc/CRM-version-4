@@ -3641,3 +3641,93 @@ test('IT Navigation Rename, IT MONITORING Removal & Facebook/Messenger Module Gu
   assert.match(indexHtml, /Interns CAN:/);
   assert.match(indexHtml, /Technical Details/);
 });
+
+test('Contextual Fix Button: Setup incomplete runs verifySingleFacebookPage & subscribes webhook without token refresh', async () => {
+  const jsHtml = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
+  assert.match(jsHtml, /onclick="fixGlobalFbPage\(/);
+  assert.match(jsHtml, /function fixGlobalFbPage\(pageId, btnEl\)/);
+  assert.match(jsHtml, /if \(needsReconnect\) \{\s*openGfbRefreshTokensModal_\(pageId\);\s*return;\s*\}/);
+  assert.match(jsHtml, /Messenger setup completed successfully\./);
+  assert.match(jsHtml, /Cannot complete Messenger setup: pages_messaging permission is missing\./);
+  assert.match(jsHtml, /Webhook subscription failed\. Reconnect this Page\./);
+  assert.match(jsHtml, /\.verifySingleFacebookPage\(CURRENT_USER && CURRENT_USER\.calendarToken, pageId\)/);
+
+  const rpcPath = require.resolve('../api/rpc.js');
+  const prevRpc = require.cache[rpcPath];
+  const oldEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    META_APP_ID: process.env.META_APP_ID,
+    META_APP_SECRET: process.env.META_APP_SECRET
+  };
+  process.env.SUPABASE_URL = 'https://test.supabase.co';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb_secret_test';
+  process.env.META_APP_ID = 'app_crm_123';
+  process.env.META_APP_SECRET = 'sec_crm_123';
+
+  const itAccounts = [{ id: 'IT1', name: 'IT User', email: 'it@test.com', role: 'IT', pin: '3333', status: 'Active' }];
+  const fbLog = [
+    { _sheet_row: 2, submission: JSON.stringify({ __type: 'facebook-page-config', id: '7001', name: 'Setup Incomplete Page', version: 'v26.0', status: 'active', accessToken: 'RAW_TOK_7001' }) },
+    { _sheet_row: 3, submission: JSON.stringify({ __type: 'facebook-page-config', id: '7002', name: 'No Perm Page', version: 'v26.0', status: 'active', accessToken: 'RAW_TOK_7002' }) }
+  ];
+
+  let subPostAttempted = false;
+  let convChecked = false;
+  let tokenRefreshCalled = false;
+  const prevFetch = global.fetch;
+  global.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    const method = String(opts.method || 'GET').toUpperCase();
+    const jsonRes = (data, status = 200) => ({ ok: status < 400, status, headers: { get: () => null }, text: async () => JSON.stringify(data), json: async () => data });
+    if (u.includes('/me/accounts')) { tokenRefreshCalled = true; return jsonRes({ data: [] }); }
+    if (u.startsWith('https://graph.facebook.com/')) {
+      if (u.includes('/debug_token')) {
+        return jsonRes({ data: { is_valid: true, app_id: 'app_crm_123', expires_at: 0, scopes: ['pages_messaging', 'pages_manage_metadata'] } });
+      }
+      if (u.includes('/7001/subscribed_apps')) {
+        if (method === 'POST') { subPostAttempted = true; return jsonRes({ success: true }); }
+        return jsonRes({ data: [] });
+      }
+      if (u.includes('/7001/conversations')) { convChecked = true; return jsonRes({ data: [{ id: 't_1' }] }); }
+      if (u.includes('/7002/subscribed_apps')) {
+        return jsonRes({ error: { code: 200, message: 'Missing pages_messaging' } }, 400);
+      }
+      const m = u.match(/\/v\d+\.\d+\/(\d+)\?fields=/);
+      if (m) return jsonRes({ id: m[1], name: m[1] === '7001' ? 'Setup Incomplete Page' : 'No Perm Page' });
+      return jsonRes({ data: [] });
+    }
+    if (u.includes('/rest/v1/Admin_Accounts')) return jsonRes(itAccounts);
+    if (u.includes('/rest/v1/Facebook_Post_Log')) return jsonRes(fbLog.slice());
+    return jsonRes([]);
+  };
+
+  try {
+    delete require.cache[rpcPath];
+    const handler = require('../api/rpc.js');
+    const callRpc = (method, args) => new Promise(resolve => {
+      handler({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+    const itTok = (await callRpc('loginWithPin', ['it@test.com', '3333'])).calendarToken;
+
+    const fixRes = await callRpc('verifySingleFacebookPage', [itTok, '7001']);
+    assert.equal(fixRes.ok, true);
+    assert.equal(subPostAttempted, true);
+    assert.equal(convChecked, true);
+    assert.equal(tokenRefreshCalled, false);
+    assert.equal(fixRes.tokenStatus, 'Valid');
+    assert.equal(fixRes.permissionsOk, true);
+    assert.equal(fixRes.webhookStatus, 'Subscribed');
+    assert.equal(fixRes.readyForAutoCapture, true);
+    assert.equal(fixRes.readiness, 'Ready for Auto-Capture');
+
+    const failRes = await callRpc('verifySingleFacebookPage', [itTok, '7002']);
+    assert.equal(failRes.ok, true);
+    assert.equal(failRes.permissionsOk, false);
+    assert.equal(failRes.classification, 'PERMISSION MISSING');
+    assert.equal(failRes.readyForAutoCapture, false);
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});
