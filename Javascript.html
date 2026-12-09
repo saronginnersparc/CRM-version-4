@@ -381,8 +381,6 @@
     if (navTechReports) navTechReports.style.display = itRole ? 'flex' : 'none';
     if (itRole) setTimeout(function () { if (typeof refreshTechReportsBadge_ === 'function') refreshTechReportsBadge_(); }, 2000);
 
-    var itOnlyLabel = document.getElementById('it-only-label');
-    if (itOnlyLabel) itOnlyLabel.style.display = itRole ? 'block' : 'none';
     var navItMonitor = document.getElementById('nav-it-monitor');
     if (navItMonitor) navItMonitor.style.display = itRole ? 'flex' : 'none';
     var navItLpMonitor = document.getElementById('nav-it-lp-monitor');

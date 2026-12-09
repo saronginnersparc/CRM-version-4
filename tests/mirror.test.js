@@ -3603,3 +3603,37 @@ test('Shared Agent Account U006 (annalyn&manny): resolves to Manny Violenta, dis
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
   }
 });
+
+test('IT Navigation Rename, IT MONITORING Removal & Facebook/Messenger Module Guide Modal', () => {
+  const indexHtml = fs.readFileSync(path.join(__dirname, '../Index.html'), 'utf8');
+  const jsHtml = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
+
+  // Part 1: Renamed sidebar item, page title, and subtitle
+  assert.match(indexHtml, /id="nav-it-fb-pages"[\s\S]*?Facebook &amp; Messenger Integration\s*<\/div>/);
+  assert.match(indexHtml, /id="page-it-fb-pages"[\s\S]*?<h1>Facebook &amp; Messenger Integration<\/h1>/);
+  assert.match(indexHtml, /Manage Facebook Page connections, Messenger contact imports, live capture, and Agent assignments\./);
+
+  // Part 2: Redundant IT MONITORING label removed while keeping IT nav items
+  assert.doesNotMatch(indexHtml, /id="it-only-label"/);
+  assert.doesNotMatch(indexHtml, /IT MONITORING/);
+  assert.doesNotMatch(jsHtml, /it-only-label/);
+  assert.match(indexHtml, /id="nav-it-monitor"[\s\S]*?Database Monitor/);
+  assert.match(indexHtml, /id="nav-it-lp-monitor"[\s\S]*?Landing Page Monitor/);
+
+  // Part 3-11: ? Module Guide button and intern training modal sections
+  assert.match(indexHtml, /id="gfb-guide-btn"[^>]*onclick="openModal\('modal-gfb-guide'\)"[^>]*>\? Module Guide<\/button>/);
+  assert.match(indexHtml, /id="modal-gfb-guide"[\s\S]*?Facebook &amp; Messenger Integration Guide/);
+  assert.match(indexHtml, /What this module is for/);
+  assert.match(indexHtml, /Historical Import vs\. Live Capture/);
+  assert.match(indexHtml, /Import Old Messenger Contacts/);
+  assert.match(indexHtml, /Live Messenger Capture/);
+  assert.match(indexHtml, /Fix Page Access/);
+  assert.match(indexHtml, /\+ Add Facebook Page/);
+  assert.match(indexHtml, /Check Connection/);
+  assert.match(indexHtml, /Table Columns/);
+  assert.match(indexHtml, /Recommended Workflow/);
+  assert.match(indexHtml, /Troubleshooting Guide/);
+  assert.match(indexHtml, /Interns should NOT:/);
+  assert.match(indexHtml, /Interns CAN:/);
+  assert.match(indexHtml, /Technical Details/);
+});
