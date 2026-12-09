@@ -3738,3 +3738,108 @@ test('Contextual Fix Button: Setup incomplete runs verifySingleFacebookPage & su
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
   }
 });
+
+test('Bulk Add Facebook Pages: auto-verifies imported/updated Pages via verifySingleFacebookPage and prevents duplicates', async () => {
+  const jsHtml = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
+  assert.match(jsHtml, /function submitGlobalFbBulkImport\(\)/);
+  assert.match(jsHtml, /Setting up Facebook Pages/);
+  assert.match(jsHtml, /Checking Page /);
+  assert.match(jsHtml, /Facebook Pages updated successfully/);
+  assert.match(jsHtml, /loadGlobalFbPages_\(false,\s*function\s*\(\)/);
+  assert.match(jsHtml, /applySinglePageVerifyToCache_\(t\.id,\s*vRes\)/);
+  assert.match(jsHtml, /verifySingleFacebookPage\(token,\s*t\.id\)/);
+
+  const rpcPath = require.resolve('../api/rpc.js');
+  const prevRpc = require.cache[rpcPath];
+  const oldEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    META_APP_ID: process.env.META_APP_ID,
+    META_APP_SECRET: process.env.META_APP_SECRET
+  };
+  process.env.SUPABASE_URL = 'https://test.supabase.co';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb_secret_test';
+  process.env.META_APP_ID = 'app_crm_123';
+  process.env.META_APP_SECRET = 'sec_crm_123';
+
+  const itAccounts = [{ id: 'IT1', name: 'IT User', email: 'it@test.com', role: 'IT', pin: '3333', status: 'Active' }];
+  const fbLog = [
+    { _sheet_row: 10, submission: JSON.stringify({ __type: 'facebook-page-config', id: '8001', name: 'Existing Page', version: 'v26.0', status: 'active', accessToken: 'OLD_TOK' }) }
+  ];
+  const subPosts = new Set();
+  const prevFetch = global.fetch;
+  global.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    const method = String(opts.method || 'GET').toUpperCase();
+    const jsonRes = (data, status = 200) => ({ ok: status < 400, status, headers: { get: () => null }, text: async () => JSON.stringify(data), json: async () => data });
+    if (u.startsWith('https://graph.facebook.com/')) {
+      if (u.includes('/debug_token')) return jsonRes({ data: { is_valid: true, app_id: 'app_crm_123', expires_at: 0, scopes: ['pages_messaging', 'pages_manage_metadata'] } });
+      if (u.includes('/8001/subscribed_apps') || u.includes('/8002/subscribed_apps')) {
+        if (method === 'POST') { subPosts.add(u.includes('/8001/') ? '8001' : '8002'); return jsonRes({ success: true }); }
+        const pid = u.includes('/8001/') ? '8001' : '8002';
+        return jsonRes({ data: subPosts.has(pid) ? [{ id: 'app_crm_123', subscribed_fields: ['messages'] }] : [] });
+      }
+      if (u.includes('/8003/subscribed_apps')) return jsonRes({ error: { code: 200, message: 'Missing pages_messaging' } }, 400);
+      if (u.includes('/conversations')) return jsonRes({ data: [{ id: 'c_1' }] });
+      const m = u.match(/\/v\d+\.\d+\/(\d+)\?fields=/);
+      if (m) return jsonRes({ id: m[1], name: `Page ${m[1]}` });
+      return jsonRes({ data: [] });
+    }
+    if (u.includes('/rest/v1/Admin_Accounts')) return jsonRes(itAccounts);
+    if (u.includes('/rest/v1/Facebook_Post_Log')) {
+      if (method === 'PATCH') {
+        const body = JSON.parse(opts.body);
+        const m = u.match(/_sheet_row=eq\.(\d+)/);
+        const target = fbLog.find(r => r._sheet_row === Number(m && m[1]));
+        if (target) Object.assign(target, body);
+        return jsonRes([]);
+      }
+      if (method === 'POST') {
+        const rows = JSON.parse(opts.body);
+        (Array.isArray(rows) ? rows : [rows]).forEach(r => fbLog.push(r));
+        return jsonRes([]);
+      }
+      return jsonRes(fbLog.slice());
+    }
+    return jsonRes([]);
+  };
+
+  try {
+    delete require.cache[rpcPath];
+    const handler = require('../api/rpc.js');
+    const callRpc = (method, args) => new Promise(resolve => {
+      handler({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+    const itTok = (await callRpc('loginWithPin', ['it@test.com', '3333'])).calendarToken;
+
+    const bulkRes = await callRpc('bulkImportFacebookPages', [itTok, JSON.stringify({
+      data: [
+        { id: '8001', name: 'Existing Page', access_token: 'NEW_TOK_8001' },
+        { id: '8002', name: 'New Ready Page', access_token: 'NEW_TOK_8002' },
+        { id: '8003', name: 'Perm Issue Page', access_token: 'NEW_TOK_8003' }
+      ]
+    }), 'v26.0']);
+
+    assert.equal(bulkRes.ok, true);
+    assert.equal(bulkRes.updated, 1);
+    assert.equal(bulkRes.imported, 2);
+    assert.equal(fbLog.length, 3); // no duplicates created
+    assert.equal(subPosts.has('8001'), true);
+    assert.equal(subPosts.has('8002'), true);
+
+    // Simulate frontend post-import verifySingleFacebookPage loop
+    const v1 = await callRpc('verifySingleFacebookPage', [itTok, '8001']);
+    const v2 = await callRpc('verifySingleFacebookPage', [itTok, '8002']);
+    const v3 = await callRpc('verifySingleFacebookPage', [itTok, '8003']);
+    assert.equal(v1.readyForAutoCapture, true);
+    assert.equal(v1.webhookStatus, 'Subscribed');
+    assert.equal(v2.readyForAutoCapture, true);
+    assert.equal(v2.webhookStatus, 'Subscribed');
+    assert.equal(v3.readyForAutoCapture, false);
+    assert.equal(v3.classification, 'PERMISSION MISSING');
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});
