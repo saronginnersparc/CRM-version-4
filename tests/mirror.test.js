@@ -4116,7 +4116,7 @@ test('Savia 3-Page isolation: editing 696491667437385 preserves 117931431221545 
     const byId = new Map(dir.pages.map(p => [p.id, p]));
     assert.equal(byId.get('117931431221545').readyForAutoCapture, true);
     assert.equal(byId.get('117931431221545').webhookStatus, 'Subscribed');
-    assert.equal(byId.get('117931431221545').expiresAt, 'Never');
+    assert.equal(byId.get('117931431221545').expiryStatus, 'NO_SCHEDULED_EXPIRY');
     assert.equal(byId.get('538348702701580').readyForAutoCapture, true);
     assert.equal(byId.get('538348702701580').expiresAt, '2027-02-01T00:00:00.000Z');
     assert.equal(byId.get('696491667437385').readyForAutoCapture, true);
@@ -4249,6 +4249,189 @@ test('Landing Page Step 4 Agent selector loads active Agent_Accounts, keeps U006
   } finally {
     global.fetch = prevFetch;
     for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});
+
+
+test('FB token lifetime metadata: /debug_token self-fallback, expiryStatus cases, tokenFingerprint invalidation, and UI labels', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const jsHtml = fs.readFileSync(path.join(__dirname, '..', 'Javascript.html'), 'utf8');
+  assert.match(jsHtml, /No scheduled expiry reported by Meta/);
+  assert.match(jsHtml, /Expiry not provided by Meta/);
+  assert.match(jsHtml, /Unable to verify/);
+  assert.doesNotMatch(jsHtml, /Not available/);
+
+  const env = {
+    SUPABASE_URL: 'https://source.invalid',
+    SUPABASE_SERVICE_ROLE_KEY: 'fixture-key',
+    SESSION_SECRET: 'fb-expiry-secret'
+    // Intentionally omit META_APP_ID & META_APP_SECRET to test self-token /debug_token fallback
+  };
+  const oldEnv = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
+  const oldAppId = process.env.META_APP_ID;
+  const oldAppSecret = process.env.META_APP_SECRET;
+  delete process.env.META_APP_ID;
+  delete process.env.META_APP_SECRET;
+  const rpcPath = require.resolve('../api/rpc');
+  const prevRpc = require.cache[rpcPath];
+  const prevFetch = global.fetch;
+
+  const fbLog = [
+    {
+      _sheet_row: 1796430590062,
+      submission: JSON.stringify({
+        __type: 'facebook-page-config',
+        archivedAt: '__config__',
+        id: '509365995824609',
+        name: 'AMAIA Homes',
+        accessToken: 'TOK_AMAIA_V1',
+        version: 'v26.0',
+        status: 'active',
+        expiryStatus: 'TIMESTAMP',
+        expiresAt: '2026-12-20T00:00:00.000Z',
+        lastVerifiedAt: '2026-12-09T11:38:02.280Z'
+      })
+    },
+    {
+      _sheet_row: 1796430590063,
+      submission: JSON.stringify({
+        __type: 'facebook-page-config',
+        archivedAt: '__config__',
+        id: '999000111222',
+        name: 'Healthy Other Page',
+        accessToken: 'TOK_OTHER_HEALTHY',
+        version: 'v26.0',
+        status: 'active',
+        expiryStatus: 'TIMESTAMP',
+        expiresAt: '2027-03-01T00:00:00.000Z',
+        issuedAt: '2026-12-01T00:00:00.000Z',
+        lastVerifiedAt: '2026-12-09T11:38:02.280Z'
+      })
+    }
+  ];
+  const itRow = [{ rowId: 1, name: 'IT User', email: 'it@test.com', pin: '3333', role: 'IT', status: 'Active' }];
+  let debugMode = 'EXPIRES_ZERO';
+
+  try {
+    Object.assign(process.env, env);
+    delete require.cache[rpcPath];
+
+    global.fetch = async (url, opts = {}) => {
+      const u = String(url);
+      const method = (opts.method || 'GET').toUpperCase();
+      const jsonRes = (data, status = 200) => ({ ok: status < 400, status, headers: { get: () => null }, text: async () => JSON.stringify(data), json: async () => data });
+      if (u.includes('/rest/v1/Admin_Accounts')) return jsonRes(itRow);
+      if (u.includes('/rest/v1/Agent_Accounts')) return jsonRes([]);
+      if (u.includes('/rest/v1/FB_Page_Access')) return jsonRes([]);
+      if (u.includes('/rest/v1/System_Logs')) return jsonRes([]);
+      if (u.includes('/rest/v1/Facebook_Post_Log')) {
+        if (method === 'PATCH') {
+          const m = u.match(/_sheet_row=eq\.(\d+)/);
+          const sr = m ? Number(m[1]) : 0;
+          const body = JSON.parse(opts.body);
+          const idx = fbLog.findIndex(r => r._sheet_row === sr);
+          if (idx >= 0) fbLog[idx] = { ...fbLog[idx], ...body };
+          return jsonRes([fbLog[idx]]);
+        }
+        return jsonRes(fbLog);
+      }
+      if (u.includes('graph.facebook.com') && u.includes('/debug_token')) {
+        if (debugMode === 'EXPIRES_ZERO') {
+          return jsonRes({
+            data: {
+              is_valid: true,
+              app_id: '777',
+              issued_at: 1765279200,
+              expires_at: 0,
+              data_access_expires_at: 1773055200,
+              scopes: ['pages_show_list', 'pages_messaging', 'pages_manage_metadata']
+            }
+          });
+        }
+        if (debugMode === 'RATE_LIMIT') {
+          return jsonRes({ error: { code: 4, message: '(#4) Application request limit reached' } }, 400);
+        }
+        return jsonRes({
+          data: {
+            is_valid: true,
+            app_id: '777',
+            issued_at: 1765279200,
+            expires_at: 1800000000,
+            data_access_expires_at: 1773055200,
+            scopes: ['pages_show_list', 'pages_messaging', 'pages_manage_metadata']
+          }
+        });
+      }
+      if (u.includes('graph.facebook.com') && u.includes('509365995824609?fields=id,name')) {
+        return jsonRes({ id: '509365995824609', name: 'AMAIA Homes' });
+      }
+      if (u.includes('graph.facebook.com') && u.includes('999000111222?fields=id,name')) {
+        return jsonRes({ id: '999000111222', name: 'Healthy Other Page' });
+      }
+      if (u.includes('graph.facebook.com') && u.includes('/permissions')) {
+        return jsonRes({ data: [{ permission: 'pages_messaging', status: 'granted' }] });
+      }
+      if (u.includes('graph.facebook.com') && u.includes('/subscribed_apps')) {
+        return jsonRes({ data: [{ id: '777', subscribed_fields: ['messages'] }] });
+      }
+      if (u.includes('graph.facebook.com') && u.includes('/conversations')) {
+        return jsonRes({ data: [] });
+      }
+      return jsonRes({});
+    };
+
+    const handler = require('../api/rpc');
+    const callRpc = (method, args = []) => new Promise(resolve => {
+      handler({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+    const itTok = (await callRpc('loginWithPin', ['it@test.com', '3333'])).calendarToken;
+
+    // 1. Replacing AMAIA token with extended token (expires_at = 0) works even without META_APP_SECRET
+    debugMode = 'EXPIRES_ZERO';
+    const saveZero = await callRpc('connectFacebookPage', [itTok, {
+      id: '509365995824609',
+      name: 'AMAIA Homes',
+      accessToken: 'TOK_AMAIA_EXTENDED_V2',
+      version: 'v26.0',
+      status: 'active'
+    }]);
+    assert.equal(saveZero.ok, true);
+    assert.equal(saveZero.page.expiryStatus, 'NO_SCHEDULED_EXPIRY');
+    assert.equal(saveZero.page.expiresAt, '');
+    assert.ok(saveZero.page.issuedAt);
+    assert.ok(saveZero.page.dataAccessExpiresAt);
+
+    // 2. Reload directory (verifyLive=false) preserves NO_SCHEDULED_EXPIRY and leaves Healthy Other Page untouched
+    const dir = await callRpc('getFacebookPagesDirectory', [itTok, false]);
+    const byId = new Map(dir.pages.map(p => [p.id, p]));
+    assert.equal(byId.get('509365995824609').expiryStatus, 'NO_SCHEDULED_EXPIRY');
+    assert.equal(byId.get('999000111222').expiryStatus, 'TIMESTAMP');
+    assert.equal(byId.get('999000111222').expiresAt, '2027-03-01T00:00:00.000Z');
+
+    // 3. If /debug_token hits rate limit (#4) during verifySingleFacebookPage on same token, persisted expiry is preserved
+    debugMode = 'RATE_LIMIT';
+    const vSame = await callRpc('verifySingleFacebookPage', [itTok, '509365995824609']);
+    assert.equal(vSame.ok, true);
+    assert.equal(vSame.expiryStatus, 'NO_SCHEDULED_EXPIRY');
+
+    // 4. If user replaces AMAIA token while /debug_token fails, OLD expiry is NEVER reused for the new token
+    const saveNewWhileRateLimited = await callRpc('connectFacebookPage', [itTok, {
+      id: '509365995824609',
+      name: 'AMAIA Homes',
+      accessToken: 'TOK_AMAIA_V3_BRAND_NEW',
+      version: 'v26.0',
+      status: 'active'
+    }]);
+    assert.equal(saveNewWhileRateLimited.ok, true);
+    assert.equal(saveNewWhileRateLimited.page.expiryStatus, 'UNABLE_TO_VERIFY');
+    assert.equal(saveNewWhileRateLimited.page.expiresAt, '');
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (oldAppId !== undefined) process.env.META_APP_ID = oldAppId; else delete process.env.META_APP_ID;
+    if (oldAppSecret !== undefined) process.env.META_APP_SECRET = oldAppSecret; else delete process.env.META_APP_SECRET;
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
   }
 });

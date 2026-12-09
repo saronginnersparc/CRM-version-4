@@ -4470,13 +4470,33 @@
         '<span>Emails found: <strong>' + Number(p.emailsCaptured || 0) + '</strong></span>',
         '<span>Errors: <strong>' + Number(p.errors || 0) + '</strong></span>'
       ];
+      var expDisplay = (function () {
+        var es = String(p.expiryStatus || '').trim();
+        var expVal = String(p.expiresAt || '').trim();
+        if (es === 'TIMESTAMP' || (expVal && expVal !== 'Never' && expVal !== 'NO_SCHEDULED_EXPIRY')) {
+          var formatted = formatItDateTime_(expVal);
+          var ms = new Date(expVal).getTime();
+          if (Number.isFinite(ms)) {
+            var days = Math.floor((ms - Date.now()) / 86400000);
+            if (days > 0) return formatted + ' (Valid for: ' + days + ' days)';
+          }
+          return formatted;
+        }
+        if (es === 'NO_SCHEDULED_EXPIRY' || expVal === 'Never' || expVal === 'NO_SCHEDULED_EXPIRY') {
+          return 'No scheduled expiry reported by Meta';
+        }
+        if (es === 'NOT_PROVIDED') return 'Expiry not provided by Meta';
+        return 'Unable to verify';
+      })();
       var techItems = [
         '<span>Access state: <strong>' + escapeHtml(info.tokLabel) + '</strong></span>',
         '<span>Messenger state: <strong>' + escapeHtml(info.statusLabel === 'Ready' ? 'Active / Ready' : info.whLabel) + '</strong></span>',
         '<span>Webhook / subscription: <strong>' + escapeHtml(p.webhookStatus || 'Not Checked') + '</strong></span>',
         '<span>Last connection check: <strong>' + escapeHtml(p.lastVerifiedAt ? formatItDateTime_(p.lastVerifiedAt) : '—') + '</strong></span>'
       ];
-      techItems.push('<span>Token expires: <strong>' + escapeHtml(p.expiresAt ? (p.expiresAt === 'Never' ? 'Never' : formatItDateTime_(p.expiresAt)) : 'Not available') + '</strong></span>');
+      if (p.issuedAt) techItems.push('<span>Token issued at: <strong>' + escapeHtml(formatItDateTime_(p.issuedAt)) + '</strong></span>');
+      techItems.push('<span>Token expires: <strong>' + escapeHtml(expDisplay) + '</strong></span>');
+      if (p.dataAccessExpiresAt) techItems.push('<span>Data access expires: <strong>' + escapeHtml(formatItDateTime_(p.dataAccessExpiresAt)) + '</strong></span>');
       if (p.errorCode) techItems.push('<span>Graph error code: <strong>' + escapeHtml(p.errorCode + (p.errorSubcode ? '/' + p.errorSubcode : '')) + '</strong></span>');
 
       var detailStateClass = info.statusLabel === 'Ready' ? 'is-ready'
@@ -4588,7 +4608,11 @@
     GLOBAL_FB_PAGES_[idx].failureReason = res.failureReason || '';
     GLOBAL_FB_PAGES_[idx].errorCode = res.errorCode || 0;
     GLOBAL_FB_PAGES_[idx].errorSubcode = res.errorSubcode || 0;
+    GLOBAL_FB_PAGES_[idx].expiryStatus = res.expiryStatus || '';
     GLOBAL_FB_PAGES_[idx].expiresAt = res.expiresAt || '';
+    GLOBAL_FB_PAGES_[idx].issuedAt = res.issuedAt || '';
+    GLOBAL_FB_PAGES_[idx].dataAccessExpiresAt = res.dataAccessExpiresAt || '';
+    GLOBAL_FB_PAGES_[idx].debugError = res.debugError || '';
     GLOBAL_FB_PAGES_[idx].lastVerifiedAt = res.lastVerifiedAt || '';
     return true;
   }

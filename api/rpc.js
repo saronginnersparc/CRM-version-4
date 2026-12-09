@@ -4066,6 +4066,12 @@ async function loadFbPageAccessMap() {
   });
 }
 
+function computeFbTokenFingerprint_(accessToken) {
+  const tok = String(accessToken || '').trim();
+  if (!tok) return '';
+  return crypto.createHash('sha256').update(tok).digest('hex').slice(0, 16);
+}
+
 async function loadAllFacebookPages() {
   return memoRead('fbPages:all', 60000, async () => {
     const defaultVersion = String(process.env.FACEBOOK_API_VERSION || 'v26.0').trim() || 'v26.0';
@@ -4107,11 +4113,20 @@ async function loadAllFacebookPages() {
         if (!cfg || cfg.__type !== 'facebook-page-config') return;
         const id = String(cfg.id || '').trim();
         if (!/^\d+$/.test(id) || !cfg.name) return;
+        const tok = String(cfg.accessToken || '').trim();
+        const fp = computeFbTokenFingerprint_(tok);
+        const storedFp = String(cfg.tokenFingerprint || '').trim();
+        const sameToken = !storedFp || (fp && storedFp === fp);
+        const rawExp = sameToken ? String(cfg.expiresAt || '').trim() : '';
+        const rawExpStatus = sameToken ? String(cfg.expiryStatus || '').trim() : '';
+        const normExpStatus = rawExpStatus || (rawExp === 'Never' ? 'NO_SCHEDULED_EXPIRY' : (rawExp ? 'TIMESTAMP' : ''));
+        const normExpiresAt = normExpStatus === 'TIMESTAMP' && rawExp && rawExp !== 'Never' ? rawExp : '';
         byId.set(id, {
           id,
           name: String(cfg.name).trim(),
           version: String(cfg.version || defaultVersion).trim() || defaultVersion,
-          accessToken: String(cfg.accessToken || '').trim(),
+          accessToken: tok,
+          tokenFingerprint: fp,
           status: String(cfg.status || 'active').trim().toLowerCase() === 'inactive' ? 'inactive' : 'active',
           agentEmails: Array.isArray(cfg.agentEmails)
             ? cfg.agentEmails.map(e => String(e || '').trim().toLowerCase()).filter(Boolean)
@@ -4121,13 +4136,17 @@ async function loadAllFacebookPages() {
           classification: String(cfg.classification || ''),
           tokenStatus: String(cfg.tokenStatus || ''),
           tokenHealth: String(cfg.tokenHealth || ''),
-          permissionsOk: cfg.permissionsOk !== undefined ? Boolean(cfg.permissionsOk) : Boolean(cfg.accessToken),
+          permissionsOk: cfg.permissionsOk !== undefined ? Boolean(cfg.permissionsOk) : Boolean(tok),
           webhookStatus: String(cfg.webhookStatus || ''),
           readiness: String(cfg.readiness || ''),
           readyForAutoCapture: Boolean(cfg.readyForAutoCapture),
           errorCode: Number(cfg.errorCode || 0),
           errorSubcode: Number(cfg.errorSubcode || 0),
-          expiresAt: String(cfg.expiresAt || ''),
+          expiryStatus: normExpStatus,
+          expiresAt: normExpiresAt,
+          issuedAt: sameToken ? String(cfg.issuedAt || '') : '',
+          dataAccessExpiresAt: sameToken ? String(cfg.dataAccessExpiresAt || '') : '',
+          debugError: sameToken ? String(cfg.debugError || '') : '',
           scopes: Array.isArray(cfg.scopes) ? cfg.scopes.slice() : [],
           lastVerifiedAt: String(cfg.lastVerifiedAt || cfg.verifiedAt || ''),
           failureReason: String(cfg.failureReason || ''),
@@ -4517,7 +4536,7 @@ function classifyMetaTokenError_(code, subcode, message, debugInfo, expectedAppI
       reason: `Token invalid — reconnect required (Graph 190${sc ? '/' + sc : ''})`
     };
   }
-  if (debugInfo && debugInfo.isValid === false) {
+  if (debugInfo && debugInfo.debugSucceeded !== false && debugInfo.isValid === false) {
     return {
       classification: 'REVOKED',
       tokenStatus: 'Invalid',
@@ -4537,8 +4556,20 @@ async function debugMetaTokenServerSide_(accessToken, version, expectedAppId) {
   const creds = getMetaAppCredentials_();
   const appId = String(expectedAppId || creds.appId || '').trim();
   const appSecret = String(creds.appSecret || '').trim();
-  if (!appId || !appSecret || !accessToken) return null;
-  const appToken = `${appId}|${appSecret}`;
+  if (!accessToken) {
+    return {
+      debugSucceeded: false,
+      debugError: 'Missing Page access token',
+      expiryStatus: 'UNABLE_TO_VERIFY',
+      expiresAt: '',
+      expiresAtMs: 0,
+      issuedAt: '',
+      dataAccessExpiresAt: '',
+      scopes: [],
+      granularScopes: []
+    };
+  }
+  const appToken = (appId && appSecret) ? `${appId}|${appSecret}` : (creds.parentToken || accessToken);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 5000);
   try {
@@ -4548,16 +4579,47 @@ async function debugMetaTokenServerSide_(accessToken, version, expectedAppId) {
     );
     const body = await res.json().catch(() => ({}));
     const d = body && body.data;
-    if (!d || typeof d !== 'object') return null;
-    const expSec = Number(d.expires_at || 0);
+    if (!res.ok || !d || typeof d !== 'object' || Array.isArray(d)) {
+      const errMsg = String((body && body.error && body.error.message) || `HTTP ${res.status || 0}`).replace(/(access_token|token|secret)=[^\s&]+/gi, '[redacted]');
+      const errCode = Number((body && body.error && body.error.code) || 0);
+      return {
+        debugSucceeded: false,
+        debugError: errCode ? `Graph code ${errCode}: ${errMsg.slice(0, 100)}` : errMsg.slice(0, 100),
+        expiryStatus: 'UNABLE_TO_VERIFY',
+        expiresAt: '',
+        expiresAtMs: 0,
+        issuedAt: '',
+        dataAccessExpiresAt: '',
+        scopes: [],
+        granularScopes: []
+      };
+    }
+    const hasExpiresProp = Object.prototype.hasOwnProperty.call(d, 'expires_at') && d.expires_at !== null && d.expires_at !== undefined;
+    const expSec = hasExpiresProp ? Number(d.expires_at) : NaN;
+    const issuedSec = Number(d.issued_at || 0);
     const dataExpSec = Number(d.data_access_expires_at || 0);
+    let expiryStatus = 'NOT_PROVIDED';
+    let expiresAt = '';
+    let expiresAtMs = 0;
+    if (Number.isFinite(expSec) && expSec > 0) {
+      expiryStatus = 'TIMESTAMP';
+      expiresAt = new Date(expSec * 1000).toISOString();
+      expiresAtMs = expSec * 1000;
+    } else if (Number.isFinite(expSec) && expSec === 0) {
+      expiryStatus = 'NO_SCHEDULED_EXPIRY';
+    }
     return {
+      debugSucceeded: true,
+      debugError: '',
       isValid: Boolean(d.is_valid),
       type: String(d.type || ''),
       appId: String(d.app_id || ''),
       userId: String(d.user_id || ''),
-      expiresAt: expSec > 0 ? new Date(expSec * 1000).toISOString() : (d.is_valid ? 'Never' : ''),
-      expiresAtMs: expSec > 0 ? expSec * 1000 : 0,
+      profileId: String(d.profile_id || ''),
+      expiryStatus,
+      expiresAt,
+      expiresAtMs,
+      issuedAt: issuedSec > 0 ? new Date(issuedSec * 1000).toISOString() : '',
       dataAccessExpiresAt: dataExpSec > 0 ? new Date(dataExpSec * 1000).toISOString() : '',
       scopes: Array.isArray(d.scopes) ? d.scopes.slice() : [],
       granularScopes: Array.isArray(d.granular_scopes) ? d.granular_scopes : [],
@@ -4565,8 +4627,18 @@ async function debugMetaTokenServerSide_(accessToken, version, expectedAppId) {
       errorSubcode: Number((d.error && d.error.subcode) || 0),
       errorMessage: String((d.error && d.error.message) || '').replace(/(access_token|token|secret)=[^\s&]+/gi, '[redacted]')
     };
-  } catch {
-    return null;
+  } catch (e) {
+    return {
+      debugSucceeded: false,
+      debugError: String((e && e.message) || 'Token inspection timed out').slice(0, 100),
+      expiryStatus: 'UNABLE_TO_VERIFY',
+      expiresAt: '',
+      expiresAtMs: 0,
+      issuedAt: '',
+      dataAccessExpiresAt: '',
+      scopes: [],
+      granularScopes: []
+    };
   } finally {
     clearTimeout(timer);
   }
@@ -4622,7 +4694,7 @@ async function verifyFacebookPageReadiness_(page, opts = {}) {
     debugMetaTokenServerSide_(accessToken, version, creds.appId)
   ]);
 
-  if (debugInfo && creds.appId && debugInfo.appId && String(debugInfo.appId) !== String(creds.appId)) {
+  if (debugInfo && debugInfo.debugSucceeded !== false && creds.appId && debugInfo.appId && String(debugInfo.appId) !== String(creds.appId)) {
     const classified = classifyMetaTokenError_(0, 0, '', debugInfo, creds.appId);
     return {
       classification: classified.classification,
@@ -4667,7 +4739,7 @@ async function verifyFacebookPageReadiness_(page, opts = {}) {
     };
   }
 
-  if (debugInfo && debugInfo.isValid === false) {
+  if (debugInfo && debugInfo.debugSucceeded !== false && debugInfo.isValid === false) {
     const classified = classifyMetaTokenError_(debugInfo.errorCode, debugInfo.errorSubcode, debugInfo.errorMessage, debugInfo, creds.appId);
     return {
       classification: classified.classification,
@@ -4758,7 +4830,11 @@ async function verifyFacebookPageReadiness_(page, opts = {}) {
     readyForAutoCapture,
     errorCode,
     errorSubcode,
+    expiryStatus: (debugInfo && debugInfo.expiryStatus) || 'UNABLE_TO_VERIFY',
     expiresAt: (debugInfo && debugInfo.expiresAt) || '',
+    issuedAt: (debugInfo && debugInfo.issuedAt) || '',
+    dataAccessExpiresAt: (debugInfo && debugInfo.dataAccessExpiresAt) || '',
+    debugError: (debugInfo && debugInfo.debugError) || '',
     scopes: (debugInfo && debugInfo.scopes) || [],
     lastVerifiedAt: nowIso,
     failureReason: readyForAutoCapture ? '' : failureReason,
@@ -4794,11 +4870,24 @@ function verifyItRoleForFbPages_(token) {
   return { email: String(session.email || '').trim().toLowerCase(), role: 'it' };
 }
 
-function buildFbPageReadinessMeta_(readiness, fallbackPrev) {
+function buildFbPageReadinessMeta_(readiness, fallbackPrev, currentFingerprint) {
   const r = readiness || {};
+  const fp = String(currentFingerprint || (fallbackPrev && fallbackPrev.tokenFingerprint) || '').trim();
+  const prevFp = String((fallbackPrev && fallbackPrev.tokenFingerprint) || '').trim();
+  const sameToken = Boolean(fallbackPrev && (!prevFp || (fp && prevFp === fp)));
   const isValid = String(r.classification || '').toUpperCase() === 'VALID';
-  const fallbackExp = isValid && fallbackPrev && fallbackPrev.expiresAt ? String(fallbackPrev.expiresAt) : '';
+  const curExpStatus = String(r.expiryStatus || '').trim();
+  const prevExpStatus = sameToken && fallbackPrev ? String(fallbackPrev.expiryStatus || '').trim() : '';
+  const hasVerifiedPrevExp = isValid && sameToken && (prevExpStatus === 'TIMESTAMP' || prevExpStatus === 'NO_SCHEDULED_EXPIRY' || prevExpStatus === 'NOT_PROVIDED');
+  const usePrevExp = hasVerifiedPrevExp && (!curExpStatus || curExpStatus === 'UNABLE_TO_VERIFY');
+  const finalExpStatus = usePrevExp ? prevExpStatus : (curExpStatus || (r.expiresAt ? 'TIMESTAMP' : 'UNABLE_TO_VERIFY'));
+  const finalExpiresAt = usePrevExp
+    ? String(fallbackPrev.expiresAt || '')
+    : (finalExpStatus === 'TIMESTAMP' ? String(r.expiresAt || '') : '');
+  const finalIssuedAt = String(r.issuedAt || (sameToken && fallbackPrev && fallbackPrev.issuedAt) || '');
+  const finalDataAccessExp = String(r.dataAccessExpiresAt || (sameToken && fallbackPrev && fallbackPrev.dataAccessExpiresAt) || '');
   return {
+    tokenFingerprint: fp,
     classification: String(r.classification || ''),
     tokenStatus: String(r.tokenStatus || ''),
     tokenHealth: String(r.tokenHealth || r.tokenStatus || ''),
@@ -4808,7 +4897,11 @@ function buildFbPageReadinessMeta_(readiness, fallbackPrev) {
     readyForAutoCapture: Boolean(r.readyForAutoCapture),
     errorCode: Number(r.errorCode || 0),
     errorSubcode: Number(r.errorSubcode || 0),
-    expiresAt: String(r.expiresAt || fallbackExp || ''),
+    expiryStatus: finalExpStatus,
+    expiresAt: finalExpiresAt,
+    issuedAt: finalIssuedAt,
+    dataAccessExpiresAt: finalDataAccessExp,
+    debugError: usePrevExp ? '' : String(r.debugError || ''),
     scopes: Array.isArray(r.scopes) ? r.scopes.slice() : [],
     lastVerifiedAt: String(r.lastVerifiedAt || new Date().toISOString()),
     failureReason: String(r.failureReason || '')
@@ -4817,7 +4910,8 @@ function buildFbPageReadinessMeta_(readiness, fallbackPrev) {
 
 async function persistFbPageReadinessMetadata_(pageRow, readiness) {
   if (!pageRow || !pageRow._sheet_row || !pageRow.id) return;
-  const meta = buildFbPageReadinessMeta_(readiness, pageRow);
+  const fp = computeFbTokenFingerprint_(pageRow.accessToken);
+  const meta = buildFbPageReadinessMeta_(readiness, pageRow, fp);
   const nowIso = meta.lastVerifiedAt || new Date().toISOString();
   const cfgObj = {
     __type: 'facebook-page-config',
@@ -4878,8 +4972,10 @@ async function connectFacebookPage(token, data) {
     const pageName = String(body.name || inputName).trim();
     const nowIso = new Date().toISOString();
     const rawNewToken = String(input.accessToken || '').trim();
+    const newFp = computeFbTokenFingerprint_(accessToken);
+    const tokenReplaced = Boolean(rawNewToken) && (!prev || prev.tokenFingerprint !== newFp);
     const readiness = await verifyFacebookPageReadiness_({ id, version, accessToken, status });
-    const meta = buildFbPageReadinessMeta_(readiness, rawNewToken ? null : prev);
+    const meta = buildFbPageReadinessMeta_(readiness, tokenReplaced ? null : prev, newFp);
     const cfgObj = {
       __type: 'facebook-page-config',
       archivedAt: '__config__',
@@ -4926,7 +5022,11 @@ async function connectFacebookPage(token, data) {
         readyForAutoCapture: meta.readyForAutoCapture,
         errorCode: meta.errorCode,
         errorSubcode: meta.errorSubcode,
+        expiryStatus: meta.expiryStatus,
         expiresAt: meta.expiresAt,
+        issuedAt: meta.issuedAt,
+        dataAccessExpiresAt: meta.dataAccessExpiresAt,
+        debugError: meta.debugError,
         scopes: meta.scopes,
         lastVerifiedAt: meta.lastVerifiedAt,
         failureReason: meta.failureReason
@@ -5150,7 +5250,11 @@ async function getFacebookPagesDirectory(token, verifyLive) {
         readyForAutoCapture: p.accessToken ? Boolean(p.readyForAutoCapture) : false,
         errorCode: Number(p.errorCode || 0),
         errorSubcode: Number(p.errorSubcode || 0),
+        expiryStatus: p.expiryStatus || (p.expiresAt ? 'TIMESTAMP' : ''),
         expiresAt: p.expiresAt || '',
+        issuedAt: p.issuedAt || '',
+        dataAccessExpiresAt: p.dataAccessExpiresAt || '',
+        debugError: p.debugError || '',
         scopes: Array.isArray(p.scopes) ? p.scopes.slice() : [],
         lastVerifiedAt: p.lastVerifiedAt || p.verifiedAt || '',
         failureReason: p.failureReason || (p.accessToken ? '' : 'Missing Page access token — reconnect required')
@@ -5205,7 +5309,11 @@ async function getFacebookPagesDirectory(token, verifyLive) {
         readyForAutoCapture: !!readiness.readyForAutoCapture,
         errorCode: Number(readiness.errorCode || 0),
         errorSubcode: Number(readiness.errorSubcode || 0),
+        expiryStatus: readiness.expiryStatus || '',
         expiresAt: readiness.expiresAt || '',
+        issuedAt: readiness.issuedAt || '',
+        dataAccessExpiresAt: readiness.dataAccessExpiresAt || '',
+        debugError: readiness.debugError || '',
         scopes: Array.isArray(readiness.scopes) ? readiness.scopes : [],
         lastVerifiedAt: readiness.lastVerifiedAt || p.verifiedAt || '',
         failureReason: readiness.failureReason || '',
