@@ -11316,10 +11316,16 @@ const HANDLERS = {
   deleteSharedCrmAccountPairing
 };
 
+function verifyAdminRoleForPairing_(token) {
+  const session = verifySession(token);
+  if (session.role !== 'admin') return null;
+  return { email: String(session.email || '').trim().toLowerCase(), role: 'admin' };
+}
+
 async function getSharedCrmAccountPairings(token) {
   try {
-    const user = verifyItRoleForFbPages_(token);
-    if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
+    const user = verifyAdminRoleForPairing_(token);
+    if (!user) return { ok: false, error: 'Restricted to Admin accounts.' };
     const [accounts, masterAgents, pairings, auditRows] = await Promise.all([
       getCachedAgentsAccounts(),
       getCachedMasterAgents(),
@@ -11396,8 +11402,8 @@ async function writePairingAuditLog_(entry) {
 
 async function saveSharedCrmAccountPairing(token, data) {
   try {
-    const user = verifyItRoleForFbPages_(token);
-    if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
+    const user = verifyAdminRoleForPairing_(token);
+    if (!user) return { ok: false, error: 'Restricted to Admin accounts.' };
     const input = data && typeof data === 'object' ? data : {};
     const accountId = String(input.accountId || '').trim();
     if (!accountId) return { ok: false, error: 'Select a CRM Account.' };
@@ -11475,8 +11481,8 @@ async function saveSharedCrmAccountPairing(token, data) {
 
 async function deleteSharedCrmAccountPairing(token, accountId, opts = {}) {
   try {
-    const user = verifyItRoleForFbPages_(token);
-    if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
+    const user = verifyAdminRoleForPairing_(token);
+    if (!user) return { ok: false, error: 'Restricted to Admin accounts.' };
     const id = String(accountId || '').trim();
     if (!id) return { ok: false, error: 'accountId is required.' };
     const pairings = await getCachedAgentPairings();

@@ -3547,7 +3547,10 @@ test('Shared Agent Account U006 (annalyn&manny): resolves to Manny Violenta, dis
     { _sheet_row: 3, name: 'Annalyn Salting Violenta', email: 'anniemazing2@gmail.com', contact: '09170000002', status: 'Active', role: 'Agent', team: 'Fiery Achievers' },
     { _sheet_row: 4, name: 'Cynthia Martin', email: 'cynthia@test.com', contact: '09170000003', status: 'Active', role: 'Agent', team: 'Team A' }
   ];
-  const itAccounts = [{ id: 'IT-1', name: 'IT Admin', email: 'it@test.com', pin: '9999', role: 'IT', status: 'active' }];
+  const itAccounts = [
+    { id: 'IT-1', name: 'IT Admin', email: 'it@test.com', pin: '9999', role: 'IT', status: 'active' },
+    { id: 'AD-1', name: 'CRM Admin', email: 'admin@test.com', pin: '0000', role: 'Admin', status: 'active' }
+  ];
   const agentAccounts = [
     { id: 'U006', name: 'Annalyn Salting Violenta, Manny Alberto Violenta', username: 'annalyn&manny', email: 'anniemazing2@gmail.com', pin: '1234', role: 'Agent', status: 'active' },
     { id: 'AG-2', name: 'Cynthia Martin', username: 'cynthia', email: 'cynthia@test.com', pin: '5678', role: 'Agent', status: 'active' }
@@ -3677,13 +3680,28 @@ test('Shared Agent Account U006 (annalyn&manny): resolves to Manny Violenta, dis
     assert.equal(claimRes.agent, 'Manny Alberto Violenta');
     assert.equal(leadsDb.find(l => l.id === 'L-UNASSIGNED-1').agent, 'Manny Alberto Violenta');
 
-    // 6. IT Shared CRM Accounts UI controller: save pairing, audit log, unpair without rewriting historical leads
+    // 6. Admin-only Shared Agent Accounts controller: IT & Agent denied; Admin can list, save, edit, unpair without rewriting historical leads
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const idxHtml = fs.readFileSync(path.join(__dirname, '..', 'Index.html'), 'utf8');
+    assert.equal(idxHtml.includes('id="it-shared-accounts-card"'), false, 'Shared CRM Accounts must be removed from IT Database Monitor');
+    assert.ok(idxHtml.includes('id="admin-shared-accounts-card"'), 'Shared Agent Accounts must live under Admin Agents page');
+    assert.ok(idxHtml.includes('Shared Agent Accounts'));
+    assert.ok(idxHtml.includes('Account Pairing History'));
+
     const itTok = (await callRpc('loginWithPin', ['it@test.com', '9999'])).calendarToken;
-    const listBefore = await callRpc('getSharedCrmAccountPairings', [itTok]);
+    const itDenied = await callRpc('getSharedCrmAccountPairings', [itTok]);
+    assert.equal(itDenied.ok, false);
+    assert.match(itDenied.error, /Admin/);
+    const agentDenied = await callRpc('saveSharedCrmAccountPairing', [loginShared.calendarToken, { accountId: 'U006' }]);
+    assert.equal(agentDenied.ok, false);
+
+    const adminTok = (await callRpc('loginWithPin', ['admin@test.com', '0000'])).calendarToken;
+    const listBefore = await callRpc('getSharedCrmAccountPairings', [adminTok]);
     assert.equal(listBefore.ok, true);
     assert.equal(listBefore.pairings.some(p => p.accountId === 'U006'), true);
 
-    const saveRes = await callRpc('saveSharedCrmAccountPairing', [itTok, {
+    const saveRes = await callRpc('saveSharedCrmAccountPairing', [adminTok, {
       accountId: 'U006',
       memberEmails: ['violentamanny@gmail.com', 'anniemazing2@gmail.com'],
       primaryEmail: 'anniemazing2@gmail.com',
@@ -3693,13 +3711,13 @@ test('Shared Agent Account U006 (annalyn&manny): resolves to Manny Violenta, dis
     assert.equal(saveRes.ok, true);
     assert.equal(saveRes.pairing.primaryName, 'Annalyn Salting Violenta');
 
-    const unpairRes = await callRpc('deleteSharedCrmAccountPairing', [itTok, 'U006', { action: 'unpair' }]);
+    const unpairRes = await callRpc('deleteSharedCrmAccountPairing', [adminTok, 'U006', { action: 'unpair' }]);
     assert.equal(unpairRes.ok, true);
     // Historical lead ownership untouched after unpair
     assert.equal(leadsDb.find(l => l.id === 'L-MANNY-1').agent, 'Manny Alberto Violenta');
     assert.equal(leadsDb.find(l => l.id === 'L-ANNALYN-1').agent, 'Annalyn Salting Violenta');
     // Audit log recorded without PINs
-    const afterList = await callRpc('getSharedCrmAccountPairings', [itTok]);
+    const afterList = await callRpc('getSharedCrmAccountPairings', [adminTok]);
     assert.equal(afterList.auditLogs.length >= 2, true);
     assert.equal(JSON.stringify(afterList.auditLogs).includes('1234'), false);
 

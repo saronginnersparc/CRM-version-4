@@ -1248,7 +1248,6 @@
   }
   function loadItMonitorAndRaffle(forceRefresh, activityPageOverride) {
     if (!CURRENT_USER || !CURRENT_USER.calendarToken) return;
-    if (isItRole() && typeof loadSharedCrmAccountPairings_ === 'function') loadSharedCrmAccountPairings_();
     if (forceRefresh === true) IT_ACTIVITY_PAGE_ = 1;
     else if (typeof activityPageOverride === 'number' && activityPageOverride >= 1) IT_ACTIVITY_PAGE_ = activityPageOverride;
     var periodEl = document.getElementById('it-raffle-period');
@@ -1276,7 +1275,9 @@
   var IT_PAIRING_STATE_ = { accounts: [], agents: [], pairings: [], auditLogs: [], selectedEmails: [] };
 
   function loadSharedCrmAccountPairings_() {
-    if (!isItRole() || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    var card = document.getElementById('admin-shared-accounts-card');
+    if (card) card.hidden = !isAdmin();
+    if (!isAdmin() || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
     google.script.run.withSuccessHandler(function (res) {
       if (!res || !res.ok) return;
       IT_PAIRING_STATE_.accounts = res.accounts || [];
@@ -1357,7 +1358,7 @@
   }
 
   function submitSharedCrmAccountPairing_() {
-    if (!isItRole() || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    if (!isAdmin() || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
     var accSel = document.getElementById('it-pair-account');
     var priSel = document.getElementById('it-pair-primary');
     var dispEl = document.getElementById('it-pair-display');
@@ -1388,7 +1389,8 @@
   }
 
   function toggleOrUnpairSharedAccount_(accountId, action) {
-    if (!isItRole() || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    if (!isAdmin() || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
+    if (action === 'unpair' && !confirm('Unpair this shared CRM account? Existing leads and Agent records will not be modified or deleted.')) return;
     google.script.run.withSuccessHandler(function (res) {
       if (!res || !res.ok) { showToast((res && res.error) || 'Action failed.', true); return; }
       showToast('Shared account pairing updated. Historical leads were not rewritten.');
@@ -4016,7 +4018,13 @@
       populateAgentStatusFilter_(res.statuses);
       renderAgents();
       renderServerPagination_('agents-pagination', res.pagination, goToAgentsPage_);
-      if (isAdmin()) loadFbPageAccessCounts_();
+      if (isAdmin()) {
+        loadFbPageAccessCounts_();
+        loadSharedCrmAccountPairings_();
+      } else {
+        var sharedCard = document.getElementById('admin-shared-accounts-card');
+        if (sharedCard) sharedCard.hidden = true;
+      }
     }).withFailureHandler(function (err) {
       if (isStale(ticket)) return;
       onError(err); showLoadError('agents-tbody', err, cols);
