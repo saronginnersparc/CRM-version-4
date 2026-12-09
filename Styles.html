@@ -3624,4 +3624,14 @@ body:has(#page-leads.active){height:auto;min-height:100%;overflow:visible;}
 @media (max-width: 640px) {
   .lp-mon-summary-grid { grid-template-columns: 1fr; }
 }
+/* Facebook Pages Single Row Expander */
+.gfb-row-toggle { display: inline-flex; align-items: center; gap: 7px; background: transparent; border: 0; padding: 2px 4px; margin: -2px -4px; border-radius: 6px; font-family: inherit; font-size: inherit; color: var(--navy-dark); text-align: left; cursor: pointer; }
+.gfb-row-toggle:hover { background: #f1f5f9; }
+.gfb-row-toggle:focus-visible { outline: 2px solid var(--navy-dark); outline-offset: 2px; }
+.gfb-row-chevron { display: inline-flex; align-items: center; justify-content: center; width: 14px; font-size: 10px; color: #64748b; transition: transform 0.14s ease; flex-shrink: 0; }
+.gfb-row-toggle[aria-expanded="true"] .gfb-row-chevron { transform: rotate(90deg); color: var(--navy-dark); }
+.gfb-row-detail { margin-top: 8px; padding: 10px 12px; background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; font-size: 11.5px; color: var(--text-soft); display: flex; flex-direction: column; gap: 8px; max-width: 360px; }
+.gfb-row-detail[hidden] { display: none; }
+.gfb-row-detail-title { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; color: var(--navy-dark); margin-bottom: 3px; }
+.gfb-row-detail-list { display: flex; flex-wrap: wrap; gap: 4px 10px; line-height: 1.45; }
 </style>

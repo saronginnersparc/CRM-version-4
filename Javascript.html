@@ -4208,7 +4208,7 @@
     }
     if (sum) sum.textContent = list.length + ' of ' + GLOBAL_FB_PAGES_.length + ' Page(s)';
     if (!list.length) {
-      body.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:18px;color:var(--text-soft);">No Facebook Pages found.</td></tr>';
+      body.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:18px;color:var(--text-soft);">No Facebook Pages found.</td></tr>';
       return;
     }
     var plainReason = function (p) {
@@ -4223,60 +4223,81 @@
       return r;
     };
     body.innerHTML = list.map(function (p, idx) {
+      var cls = String(p.classification || '').toUpperCase();
       var tokHealth = p.tokenHealth || p.tokenStatus || 'Unchecked';
-      var tokLabel = (tokHealth === 'Valid' || p.tokenStatus === 'Connected') ? 'Connected'
+      var tokLabel = (cls === 'PERMISSION MISSING' || p.readiness === 'Permissions Missing') ? 'Permission Issue'
+        : ((tokHealth === 'Valid' || p.tokenStatus === 'Connected') ? 'Connected'
         : (tokHealth === 'Expiring Soon' ? 'Expiring Soon'
         : (tokHealth === 'Expired' ? 'Access Expired'
-        : (tokHealth === 'Reconnect Required' ? 'Reconnect Needed' : 'Access Invalid')));
-      var tokTone = (tokHealth === 'Valid' || p.tokenStatus === 'Connected') ? 'green'
-        : (tokHealth === 'Expiring Soon' ? 'yellow' : 'red');
-      var whLabel = p.webhookStatus === 'Subscribed' ? 'Ready'
-        : ((p.webhookStatus === 'Unchecked' || p.webhookStatus === 'Not Checked') ? 'Not Checked' : 'Setup Needed');
-      var whTone = p.webhookStatus === 'Subscribed' ? 'green'
-        : ((p.webhookStatus === 'Unchecked' || p.webhookStatus === 'Not Checked') ? 'gray' : 'yellow');
-      var rdLabel = p.readiness === 'Ready for Auto-Capture' ? 'Ready for Messenger Capture'
-        : ((p.readiness === 'Valid' || p.readiness === 'Connected') ? 'Connected'
-        : (p.readiness === 'Permissions Missing' ? 'Permission Issue'
-        : (p.readiness === 'Expired' ? 'Access Expired'
-        : (p.readiness === 'Reconnect Required' || p.readiness === 'Token Invalid' ? 'Reconnect Needed'
-        : (p.readiness === 'Not Subscribed' ? 'Messenger Setup Needed' : (p.readiness || p.status || 'Active'))))));
-      var rdTone = p.readiness === 'Ready for Auto-Capture' ? 'green'
-        : ((p.readiness === 'Valid' || p.readiness === 'Connected') ? 'gray'
-        : ((p.readiness === 'Expired' || p.readiness === 'Invalid' || p.readiness === 'Reconnect Required' || p.readiness === 'Token Invalid' || p.readiness === 'Permissions Missing') ? 'red' : 'yellow'));
+        : (tokHealth === 'Reconnect Required' ? 'Reconnect Needed' : 'Reconnect Needed'))));
+      var tokTone = tokLabel === 'Connected' ? 'green'
+        : (tokLabel === 'Expiring Soon' ? 'yellow' : 'red');
+
+      var whLabel = p.webhookStatus === 'Subscribed'
+        ? ((p.permissionsOk === false || cls === 'PERMISSION MISSING') ? 'Error' : 'Ready')
+        : ((p.webhookStatus === 'Unchecked' || p.webhookStatus === 'Not Checked') ? 'Not Checked'
+        : ((p.errorCode && p.tokenStatus === 'Valid') ? 'Error' : 'Setup Needed'));
+      var whTone = whLabel === 'Ready' ? 'green'
+        : (whLabel === 'Not Checked' ? 'gray' : (whLabel === 'Error' ? 'red' : 'yellow'));
+
       var safeId = escapeHtml(p.id).replace(/'/g, '&#39;');
       var safeName = escapeHtml(p.name).replace(/'/g, '&#39;');
-      var needsReconnect = (p.tokenStatus === 'Expired' || p.tokenStatus === 'Invalid' || p.tokenStatus === 'Reconnect Required' || p.tokenStatus === 'Token Invalid' || p.tokenStatus === 'Missing Token');
+      var detailId = 'gfb-row-detail-' + idx;
       var friendlyReason = plainReason(p);
-      var reasonHtml = friendlyReason ? '<div style="font-size:11px;color:#64748b;margin-top:3px;max-width:220px;overflow-wrap:anywhere;">' + escapeHtml(friendlyReason) + '</div>' : '';
-      var techParts = [];
-      if (p.lastVerifiedAt) techParts.push('Checked: ' + formatItDateTime_(p.lastVerifiedAt));
-      if (p.expiresAt) techParts.push('Expires: ' + (p.expiresAt === 'Never' ? 'Never' : formatItDateTime_(p.expiresAt)));
-      if (p.errorCode) techParts.push('Graph ' + p.errorCode + (p.errorSubcode ? '/' + p.errorSubcode : ''));
-      if (p.failureReason && p.failureReason !== friendlyReason) techParts.push(p.failureReason);
-      var techHtml = techParts.length
-        ? '<details style="margin-top:4px;font-size:10.5px;color:#64748b;"><summary style="cursor:pointer;">Technical Details</summary><div style="margin-top:2px;">' + escapeHtml(techParts.join(' · ')) + '</div></details>'
-        : '';
-      var captureMeta = (p.lastCaptureAt || p.conversationsScanned)
-        ? '<details style="margin-top:4px;font-size:11px;color:#475569;"><summary style="cursor:pointer;">Capture Stats</summary><div style="margin-top:3px;">Last: ' +
-          escapeHtml(p.lastCaptureAt ? formatItDateTime_(p.lastCaptureAt) : '—') + ' · Convos: ' + Number(p.conversationsScanned || 0) +
-          ' · New: ' + Number(p.leadsCreated || 0) + ' · Updated: ' + Number(p.contactsEnriched || 0) + '</div></details>'
-        : '';
+
+      var captureItems = [
+        '<span>Last capture: <strong>' + escapeHtml(p.lastCaptureAt ? formatItDateTime_(p.lastCaptureAt) : '—') + '</strong></span>',
+        '<span>Conversations checked: <strong>' + Number(p.conversationsScanned || 0) + '</strong></span>',
+        '<span>New leads: <strong>' + Number(p.leadsCreated || 0) + '</strong></span>',
+        '<span>Existing leads updated: <strong>' + Number(p.contactsEnriched || 0) + '</strong></span>',
+        '<span>Phones found: <strong>' + Number(p.phonesCaptured || 0) + '</strong></span>',
+        '<span>Emails found: <strong>' + Number(p.emailsCaptured || 0) + '</strong></span>',
+        '<span>Errors: <strong>' + Number(p.errors || 0) + '</strong></span>'
+      ];
+      var techItems = [
+        '<span>Last connection check: <strong>' + escapeHtml(p.lastVerifiedAt ? formatItDateTime_(p.lastVerifiedAt) : '—') + '</strong></span>',
+        '<span>Page access status: <strong>' + escapeHtml(tokLabel) + '</strong></span>',
+        '<span>Messenger status: <strong>' + escapeHtml(whLabel) + '</strong></span>',
+        '<span>Webhook: <strong>' + escapeHtml(p.webhookStatus || 'Not Checked') + '</strong></span>'
+      ];
+      if (p.expiresAt) techItems.push('<span>Expires: <strong>' + escapeHtml(p.expiresAt === 'Never' ? 'Never' : formatItDateTime_(p.expiresAt)) + '</strong></span>');
+      if (p.errorCode) techItems.push('<span>Graph code: <strong>' + escapeHtml(p.errorCode + (p.errorSubcode ? '/' + p.errorSubcode : '')) + '</strong></span>');
+      if (friendlyReason) techItems.push('<span>Note: ' + escapeHtml(friendlyReason) + '</span>');
+
+      var detailHtml =
+        '<div id="' + detailId + '" class="gfb-row-detail" hidden>' +
+          '<div><div class="gfb-row-detail-title">Capture Stats</div><div class="gfb-row-detail-list">' + captureItems.join('') + '</div></div>' +
+          '<div><div class="gfb-row-detail-title">Technical Details</div><div class="gfb-row-detail-list">' + techItems.join('') + '</div></div>' +
+        '</div>';
+
       return '<tr>' +
         '<td style="color:#64748b;font-weight:700;">' + (idx + 1) + '</td>' +
-        '<td><strong>' + escapeHtml(p.name) + '</strong>' + captureMeta + '</td>' +
+        '<td>' +
+          '<button type="button" class="gfb-row-toggle" aria-expanded="false" aria-controls="' + detailId + '" onclick="toggleGfbRowDetail_(this,\'' + detailId + '\')">' +
+            '<span class="gfb-row-chevron" aria-hidden="true">&#9654;</span>' +
+            '<strong>' + escapeHtml(p.name) + '</strong>' +
+          '</button>' +
+          detailHtml +
+        '</td>' +
         '<td><code>' + escapeHtml(p.id) + '</code></td>' +
-        '<td>' + gfbBadge_(tokLabel, tokTone) + techHtml + '</td>' +
+        '<td>' + gfbBadge_(tokLabel, tokTone) + '</td>' +
         '<td>' + gfbBadge_(whLabel, whTone) + '</td>' +
         '<td>' + Number(p.assignedAgentsCount || 0) + ' agent(s)</td>' +
-        '<td>' + gfbBadge_(rdLabel, rdTone) + reasonHtml + '</td>' +
         '<td style="white-space:nowrap;display:flex;gap:4px;">' +
-          '<button type="button" class="btn btn-outline btn-sm" onclick="verifyGlobalFbPage(\'' + safeId + '\')">Check</button>' +
-          (needsReconnect ? '<button type="button" class="btn btn-primary btn-sm" onclick="openGfbRefreshTokensModal_(\'' + safeId + '\')">Reconnect Page</button>' : '') +
+          '<button type="button" class="btn btn-outline btn-sm" onclick="verifyGlobalFbPage(\'' + safeId + '\')">Check Connection</button>' +
           '<button type="button" class="btn btn-outline btn-sm" onclick="editGlobalFbPage(\'' + safeId + '\')">Edit</button>' +
           '<button type="button" class="btn btn-outline btn-sm" style="color:#b91c1c;" onclick="disconnectGlobalFbPage(\'' + safeId + '\',\'' + safeName + '\')">Remove</button>' +
         '</td>' +
       '</tr>';
     }).join('');
+  }
+
+  function toggleGfbRowDetail_(btn, detailId) {
+    var box = document.getElementById(detailId);
+    if (!box || !btn) return;
+    var nextOpen = !!box.hidden;
+    box.hidden = !nextOpen;
+    btn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
   }
 
   function openGfbRefreshTokensModal_(pageId) {

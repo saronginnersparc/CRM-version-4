@@ -3045,6 +3045,12 @@ test('Facebook Pages Plain-Language UI & Auto-Hide Completed Import Banner', () 
   assert.match(jsHtml, /Existing Leads Updated:/);
   assert.match(jsHtml, /Duplicates Avoided:/);
   assert.match(jsHtml, /Ready for Messenger Capture/);
+
+  // Single row expander, 7 columns (Connection Status removed), Check Connection button
+  assert.match(indexHtml, /<th>Page Access<\/th>\s*<th>Messenger Capture<\/th>\s*<th>Assigned Agents<\/th>\s*<th>Actions<\/th>/);
+  assert.match(jsHtml, /class="gfb-row-toggle"/);
+  assert.match(jsHtml, /function toggleGfbRowDetail_\(btn, detailId\)/);
+  assert.match(jsHtml, /Check Connection<\/button>/);
 });
 
 test('Messenger Lead Capture: progressive enrichment, Page->Agent assignment, error classification, webhook, backfill, and GMerged_Leads mirror', async () => {
@@ -3323,7 +3329,7 @@ test('Facebook Page Token Health, Error 190 Subcodes, /me/accounts Pagination, S
   assert.match(indexHtml, /id="gfb-refresh-tokens-btn"/);
   assert.match(indexHtml, /id="modal-gfb-reconnect"/);
   assert.match(jsHtml, /function submitGfbRefreshAllTokens_\(\)/);
-  assert.match(jsHtml, /Reconnect Page/);
+  assert.match(jsHtml, /Reconnect Needed/);
 
   const rpcPath = require.resolve('../api/rpc.js');
   const prevRpc = require.cache[rpcPath];
