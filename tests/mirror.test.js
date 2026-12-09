@@ -3060,11 +3060,18 @@ test('Facebook Pages Plain-Language UI & Auto-Hide Completed Import Banner', () 
   assert.doesNotMatch(indexHtml, /<th>Live Messenger Capture<\/th>/);
   assert.doesNotMatch(jsHtml, /Check Connection<\/button>/);
   assert.match(jsHtml, /statusLabel = isDisabled \? 'Disabled' : \(isSyncing \? 'Syncing' : \(hasIssue \? 'Needs Fix' : 'Ready'\)\)/);
+  assert.match(jsHtml, /statusTone = statusLabel === 'Ready' \? 'green' : \(statusLabel === 'Syncing' \? 'blue' : \(statusLabel === 'Needs Fix' \? 'red' : 'gray'\)\)/);
+  assert.match(jsHtml, /tokHealth === 'Expiring Soon'/);
   assert.match(jsHtml, /gfb-row-needs-fix/);
+  assert.match(jsHtml, /class="gfb-row-detail-row /);
+  assert.match(jsHtml, /class="gfb-row-detail-panel"/);
+  assert.match(stylesHtml, /\.gfb-row-detail-row/);
+  assert.match(stylesHtml, /\.gfb-row-detail-panel/);
   assert.match(jsHtml, /Contact Sync Stats/);
   assert.match(jsHtml, /Technical Details/);
   assert.match(jsHtml, /class="gfb-row-toggle"/);
   assert.match(jsHtml, /function toggleGfbRowDetail_\(btn, detailId\)/);
+  assert.match(jsHtml, /var isActuallyReady = !!\(res\.readyForAutoCapture/);
 });
 
 test('Messenger Lead Capture: progressive enrichment, Page->Agent assignment, error classification, webhook, backfill, and GMerged_Leads mirror', async () => {
