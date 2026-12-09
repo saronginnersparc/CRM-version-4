@@ -4435,3 +4435,280 @@ test('FB token lifetime metadata: /debug_token self-fallback, expiryStatus cases
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
   }
 });
+
+
+test('Landing Page auto-sync cron (/api/cron-landing-pages), overlap lock, AUTO_CRON vs MANUAL history, and vercel.json', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vercelCfg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'vercel.json'), 'utf8'));
+  const lpCron = (vercelCfg.crons || []).find(c => c.path === '/api/cron-landing-pages');
+  const mirrorCron = (vercelCfg.crons || []).find(c => c.path === '/api/cron-sync');
+  assert.ok(lpCron, 'vercel.json must configure /api/cron-landing-pages');
+  assert.equal(lpCron.schedule, '*/5 * * * *');
+  assert.ok(mirrorCron, 'vercel.json must keep /api/cron-sync separate');
+
+  const env = {
+    SUPABASE_URL: 'https://source.invalid',
+    SUPABASE_SERVICE_ROLE_KEY: 'fixture-key',
+    SESSION_SECRET: 'lp-cron-secret',
+    CRON_SECRET: 'cron-secret-123'
+  };
+  const oldEnv = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
+  const rpcPath = require.resolve('../api/rpc');
+  const cronLpPath = require.resolve('../api/cron-landing-pages');
+  const prevRpc = require.cache[rpcPath];
+  const prevCronLp = require.cache[cronLpPath];
+  const prevFetch = global.fetch;
+
+  const fbLog = [];
+  const itRow = [{ rowId: 1, name: 'IT User', email: 'it@test.com', pin: '3333', role: 'IT', status: 'Active' }];
+
+  try {
+    Object.assign(process.env, env);
+    delete require.cache[rpcPath];
+    delete require.cache[cronLpPath];
+
+    global.fetch = async (url, opts = {}) => {
+      const u = String(url);
+      const method = (opts.method || 'GET').toUpperCase();
+      const jsonRes = (data, status = 200) => ({ ok: status < 400, status, headers: { get: () => null }, text: async () => JSON.stringify(data), json: async () => data });
+      if (u.includes('/rest/v1/Admin_Accounts')) return jsonRes(itRow);
+      if (u.includes('/rest/v1/Agents')) return jsonRes([]);
+      if (u.includes('/rest/v1/Agent_Accounts')) return jsonRes([]);
+      if (u.includes('/rest/v1/GMerged_Leads')) return jsonRes([]);
+      if (u.includes('/rest/v1/Landing_Page_Leads')) return jsonRes([]);
+      if (u.includes('/rest/v1/Facebook_Post_Log')) {
+        if (method === 'POST') {
+          const rows = JSON.parse(opts.body);
+          (Array.isArray(rows) ? rows : [rows]).forEach(r => fbLog.push(r));
+          return jsonRes(rows);
+        }
+        if (method === 'PATCH') {
+          const m = u.match(/_sheet_row=eq\.(\d+)/);
+          const sr = m ? Number(m[1]) : 0;
+          const body = JSON.parse(opts.body);
+          const idx = fbLog.findIndex(r => r._sheet_row === sr);
+          if (idx >= 0) fbLog[idx] = { ...fbLog[idx], ...body };
+          return jsonRes([fbLog[idx]]);
+        }
+        return jsonRes(fbLog);
+      }
+      return jsonRes({});
+    };
+
+    const cronHandler = require('../api/cron-landing-pages');
+    const rpcHandler = require('../api/rpc');
+    const callRpc = (method, args = []) => new Promise(resolve => {
+      rpcHandler({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+
+    // Reject unauthorized call without CRON_SECRET
+    const unauthRes = await new Promise(resolve => {
+      let code = 200;
+      cronHandler({ method: 'GET', headers: {}, query: {} }, { status(c) { code = c; return this; }, json: b => resolve({ code, b }) });
+    });
+    assert.equal(unauthRes.code, 401);
+
+    // Authorized Vercel cron runs AUTO_CRON
+    const autoRes = await new Promise(resolve => {
+      let code = 200;
+      cronHandler({ method: 'GET', headers: { 'x-vercel-cron': '1' }, query: {} }, { status(c) { code = c; return this; }, json: b => resolve({ code, b }) });
+    });
+    assert.equal(autoRes.code, 200);
+    assert.equal(autoRes.b.ok, true);
+    assert.equal(autoRes.b.triggerType, 'AUTO_CRON');
+
+    // Manual run records MANUAL separately
+    const itTok = (await callRpc('loginWithPin', ['it@test.com', '3333'])).calendarToken;
+    const statusRes = await callRpc('getLandingPageSyncStatus', [itTok]);
+    assert.equal(statusRes.autoSync.enabled, true);
+    assert.equal(statusRes.autoSync.schedule, '*/5 * * * *');
+    assert.equal(statusRes.autoSync.lastAutoRun.triggerType, 'AUTO_CRON');
+
+    // Active lock blocks overlapping manual run
+    fbLog.unshift({
+      _sheet_row: 99999,
+      submission: JSON.stringify({
+        __type: 'landing-page-sync-lock',
+        active: true,
+        lockId: 'active-auto',
+        expiresAt: new Date(Date.now() + 60000).toISOString()
+      })
+    });
+    const busyRes = await callRpc('runLandingPageSync', [itTok, {}]);
+    assert.equal(busyRes.ok, false);
+    assert.equal(busyRes.busy, true);
+    assert.match(busyRes.error, /already running/);
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+    if (prevCronLp) require.cache[cronLpPath] = prevCronLp; else delete require.cache[cronLpPath];
+  }
+});
+
+test('Database & Storage IT auth (Pause/Resume/Sync), Egress tracker, and Safe Google Sheets read fallback', async () => {
+  const env = {
+    SUPABASE_URL: 'https://vrghumdniniprisqrvan.supabase.co',
+    SUPABASE_SERVICE_ROLE_KEY: 'fixture-key',
+    SESSION_SECRET: 'db-storage-fallback-secret',
+    MIRROR_BRIDGE_WEBAPP_URL: 'https://mirror-bridge.invalid/exec',
+    MIRROR_BRIDGE_SECRET: 'mirror-sec',
+    MIRROR_SPREADSHEET_ID: '1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc',
+    SUPABASE_ACCESS_TOKEN: 'sbp_secret_pat_never_expose'
+  };
+  const oldEnv = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
+  const rpcPath = require.resolve('../api/rpc');
+  const prevRpc = require.cache[rpcPath];
+  const prevFetch = global.fetch;
+
+  const adminAccounts = [
+    { rowId: 1, name: 'IT User', email: 'it@test.com', pin: '3333', role: 'IT', status: 'Active' },
+    { rowId: 2, name: 'Admin User', email: 'admin@test.com', pin: '1111', role: 'Admin', status: 'Active' }
+  ];
+  const agentAccounts = [
+    { id: 'U010', name: 'Cynthia Martin', email: 'cynthia@test.com', pin: '2222', role: 'Agent', status: 'Active' }
+  ];
+  const agents = [
+    { name: 'Cynthia Martin', email: 'cynthia@test.com', team: 'Team A', role: 'Agent', status: 'Active' }
+  ];
+  const fbLog = [];
+  const auditLogs = [];
+  let simulateSupabase402 = false;
+
+  try {
+    Object.assign(process.env, env);
+    delete require.cache[rpcPath];
+
+    global.fetch = async (url, opts = {}) => {
+      const u = String(url);
+      const method = (opts.method || 'GET').toUpperCase();
+      const jsonRes = (data, status = 200) => ({ ok: status < 400, status, headers: { get: () => null }, text: async () => JSON.stringify(data), json: async () => data });
+      if (u.includes('/rest/v1/Admin_Accounts')) return jsonRes(adminAccounts);
+      if (u.includes('/rest/v1/Agent_Accounts')) return jsonRes(agentAccounts);
+      if (u.includes('/rest/v1/Agents')) return jsonRes(agents);
+      if (u.includes('/rest/v1/System_Logs')) {
+        if (method === 'POST') {
+          const rows = JSON.parse(opts.body);
+          (Array.isArray(rows) ? rows : [rows]).forEach(r => auditLogs.push(r));
+        }
+        return jsonRes(auditLogs);
+      }
+      if (u.includes('/rest/v1/rpc/get_supabase_storage_stats')) {
+        return jsonRes({ db_size_mb: 120.5, quota_mb: 500, remaining_mb: 379.5, percent_used: 24.1, tables: [] });
+      }
+      if (u.includes('/rest/v1/Facebook_Post_Log')) {
+        if (method === 'POST') {
+          const rows = JSON.parse(opts.body);
+          (Array.isArray(rows) ? rows : [rows]).forEach(r => fbLog.push(r));
+          return jsonRes(rows);
+        }
+        if (method === 'PATCH') {
+          const m = u.match(/_sheet_row=eq\.(\d+)/);
+          const sr = m ? Number(m[1]) : 0;
+          const body = JSON.parse(opts.body);
+          const idx = fbLog.findIndex(r => r._sheet_row === sr);
+          if (idx >= 0) fbLog[idx] = { ...fbLog[idx], ...body };
+          return jsonRes([fbLog[idx]]);
+        }
+        return jsonRes(fbLog);
+      }
+      if (u.includes('/rest/v1/GMerged_Leads')) {
+        if (simulateSupabase402) {
+          return jsonRes({ message: 'Project restricted (402 Payment Required)' }, 402);
+        }
+        return jsonRes([{ id: 'L-SB-1', name: 'Live Lead', agent: 'Cynthia Martin', source: 'Landing Page', stage: 'Inquiry Stage' }]);
+      }
+      if (u.includes('docs.google.com/spreadsheets/d/')) {
+        const payload = {
+          status: 'ok',
+          table: {
+            cols: [{ label: 'id' }, { label: 'name' }, { label: 'agent' }, { label: 'source' }, { label: 'stage' }],
+            rows: [
+              { c: [{ v: 'L-BK-1' }, { v: 'Cynthia Backup Lead' }, { v: 'Cynthia Martin' }, { v: 'Landing Page' }, { v: 'Inquiry Stage' }] },
+              { c: [{ v: 'L-BK-2' }, { v: 'Other Agent Lead' }, { v: 'Other Agent' }, { v: 'Landing Page' }, { v: 'Inquiry Stage' }] }
+            ]
+          }
+        };
+        return { ok: true, status: 200, text: async () => `/*O_o*/\ngoogle.visualization.Query.setResponse(${JSON.stringify(payload)});` };
+      }
+      if (u === env.MIRROR_BRIDGE_WEBAPP_URL) {
+        return jsonRes({
+          ok: true,
+          op: 'status',
+          spreadsheetId: '1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc',
+          state: {
+            verified: { runId: 'auto-1', timestamp: '2026-12-09T00:00:05.000Z' },
+            latest: {
+              automatic: { runId: 'auto-1', status: 'COMPLETED', at: '2026-12-09T00:00:05.000Z', counts: { inserted: 3, updated: 2, unchanged: 100, rejected: 0 } },
+              manual: { runId: 'man-1', status: 'COMPLETED', at: '2026-12-09T10:00:00.000Z', counts: { inserted: 1, updated: 0, unchanged: 100, rejected: 0 } }
+            }
+          }
+        });
+      }
+      if (u.includes('api.supabase.com/v1/projects/')) return jsonRes({ organization_id: 'org_123' });
+      if (u.includes('api.supabase.com/v1/organizations/org_123/usage')) {
+        return jsonRes({
+          period_start: '2026-12-01T00:00:00Z',
+          period_end: '2027-01-01T00:00:00Z',
+          usages: [{ metric: 'egress', usage: 2.5 * (1024 ** 3), capped_at: 5 * (1024 ** 3) }]
+        });
+      }
+      if (u.includes('api.supabase.com/v1/organizations/org_123/billing/subscription')) {
+        return jsonRes({ plan: { name: 'Free' }, spend_cap_enabled: true, current_period_start: '2026-12-01T00:00:00Z', current_period_end: '2027-01-01T00:00:00Z' });
+      }
+      return jsonRes({});
+    };
+
+    const handler = require('../api/rpc');
+    const callRpc = (method, args = []) => new Promise(resolve => {
+      handler({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+
+    // 1. IT can Pause and Resume Auto-Archive without "Admin access required."
+    const pauseRes = await callRpc('setAutoArchiveSettings', ['it@test.com', false]);
+    assert.equal(pauseRes.ok, true);
+    assert.equal(pauseRes.autoArchive.enabled, false);
+    const resumeRes = await callRpc('setAutoArchiveSettings', ['it@test.com', true]);
+    assert.equal(resumeRes.ok, true);
+    assert.equal(resumeRes.autoArchive.enabled, true);
+
+    // 2. Agent is denied Database & Storage controls
+    const agentRes = await callRpc('setAutoArchiveSettings', ['cynthia@test.com', false]);
+    assert.equal(agentRes, undefined); // rpc handler catches thrown error -> __rpcError, verified below via direct check
+    const itTok = (await callRpc('loginWithPin', ['it@test.com', '3333'])).calendarToken;
+    const cynthiaTok = (await callRpc('loginWithPin', ['cynthia@test.com', '2222'])).calendarToken;
+    const agentSync = await callRpc('syncToBackupSpreadsheet', [cynthiaTok, false]);
+    assert.equal(agentSync.ok, false);
+    assert.match(agentSync.error, /IT/);
+
+    // 3. Overview includes official Egress (without PAT) + Automatic Backup Sync proof + Fallback Readiness
+    const ov = await callRpc('getDatabaseStorageOverview', ['it@test.com']);
+    assert.equal(ov.ok, true);
+    assert.equal(ov.egress.available, true);
+    assert.equal(ov.egress.usedGb, 2.5);
+    assert.equal(ov.egress.quotaGb, 5);
+    assert.equal(ov.egress.percentUsed, 50);
+    assert.equal(ov.egress.thresholdStatus, 'Healthy');
+    assert.equal(JSON.stringify(ov).includes('sbp_secret_pat_never_expose'), false);
+    assert.equal(ov.automaticBackupSync.lastAutoRun, '2026-12-09T00:00:05.000Z');
+    assert.equal(ov.automaticBackupSync.lastManualRun, '2026-12-09T10:00:00.000Z');
+    assert.equal(ov.fallbackReadiness.status, 'Ready');
+
+    // 4. Safe Google Sheets read fallback activates on HTTP 402 and preserves Cynthia's canonical isolation
+    simulateSupabase402 = true;
+    const fbLeads = await callRpc('getAgentLeadsPageForSession', [cynthiaTok, { page: 1, pageSize: 30 }]);
+    assert.equal(fbLeads.ok, true);
+    assert.equal(fbLeads.backupMode, true);
+    assert.equal(fbLeads.data.length, 1);
+    assert.equal(fbLeads.data[0].id, 'L-BK-1');
+    assert.equal(fbLeads.data[0].agent, 'Cynthia Martin');
+
+    // 5. Audit log recorded IT actions
+    assert.ok(auditLogs.some(l => String(l.Message || '').includes('pause_auto_archive')));
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});

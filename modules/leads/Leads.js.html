@@ -687,7 +687,22 @@
     window.scrollTo(0, 0);
   }
 
+  function updateBackupDataModeBanner_(res) {
+    var b = document.getElementById('crm-backup-mode-banner');
+    var s = document.getElementById('crm-backup-mode-synced');
+    if (!b) return;
+    if (res && res.backupMode) {
+      b.hidden = false;
+      if (s) {
+        s.textContent = 'Backup last synced: ' + (res.backupLastSyncedAt ? new Date(res.backupLastSyncedAt).toLocaleString() : 'Unknown');
+      }
+    } else {
+      b.hidden = true;
+    }
+  }
+
   function applyLeadsPageData_(res) {
+    updateBackupDataModeBanner_(res);
     LEADS = res.data.leads || [];
     // Re-attach leads saved locally that a response issued before the save doesn't contain yet.
     var have = Object.create(null);
@@ -1099,6 +1114,7 @@
           fetchLeadsData_(true, function (r2) { applyLeadsPageData_(r2); renderLeads(true); if (done) done(); }, function (e2) { onError(e2); });
           return;
         }
+        updateBackupDataModeBanner_(res);
         LEADS = res.data || [];
         LEADS_FILTERED = LEADS;
         AGENT_LEADS_TOTAL_ = Number(res.total || 0);

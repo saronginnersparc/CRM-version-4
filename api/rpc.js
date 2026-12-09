@@ -196,12 +196,21 @@ function readMirrorSource(path, options = {}) {
 
 async function syncToBackupSpreadsheet(token, fullOrLegacyTableIndex, _legacyOffset, legacyFull) {
   const session = verifySession(token);
-  if (session.role !== 'it') return { ok: false, error: 'Only IT accounts can sync to the Backup Spreadsheet.' };
+  if (session.role !== 'it') {
+    return { ok: false, error: 'Only IT accounts can sync to the Backup Spreadsheet.' };
+  }
+  const actor = { email: session.email, role: session.role };
   const full = fullOrLegacyTableIndex === true || legacyFull === true;
   const result = await mirror.runWindow({ origin: 'manual', mode: full ? 'full' : 'delta',
     dest: mirrorDestination(), read: readMirrorSource, maxPages: 1 });
-  if (!result.ok) return result;
+  if (!result.ok) {
+    await logDatabaseStorageAudit_(full ? 'full_resync_spreadsheet' : 'sync_spreadsheet_now', actor, `error: ${result.error || 'failed'}`);
+    return result;
+  }
   const c = result.pageCounts;
+  if (result.done) {
+    await logDatabaseStorageAudit_(full ? 'full_resync_spreadsheet' : 'sync_spreadsheet_now', actor, `done: inserted=${c.inserted}, updated=${c.updated}, unchanged=${c.unchanged}`);
+  }
   return { ...result, overallProcessed: mirror.total(result.counts), processed: mirror.total(c),
     synced: c.inserted, updated: c.updated, skipped: c.unchanged, nextTableIndex: result.tableIndex, nextOffset: 0 };
 }
@@ -1299,6 +1308,50 @@ async function getFastDashboardForSession(token) {
   };
 }
 
+function isSupabaseOutageOrRestrictionError_(err) {
+  if (!err) return false;
+  const status = Number(err.status || err.code || 0);
+  const msg = String(err.message || err || '');
+  if (status === 402 || status >= 500) return true;
+  if (/\b(402|500|502|503|504)\b|payment required|quota exceeded|restricted|fetch failed|econnrefused|etimedout|aborted/i.test(msg)) {
+    return true;
+  }
+  return false;
+}
+
+async function getBackupFallbackConfig_() {
+  const rows = await sbSelectAll(
+    'Facebook_Post_Log',
+    `select=submission,_sheet_row&submission=like.*${encodeURIComponent('"__type":"crm-backup-fallback-config"')}*&order=_sheet_row.desc&limit=3`
+  ).catch(() => []);
+  for (const r of rows) {
+    try {
+      const p = JSON.parse(r.submission || '{}');
+      if (p && p.__type === 'crm-backup-fallback-config') {
+        return { emergencyMode: Boolean(p.emergencyMode), updatedAt: String(p.updatedAt || ''), updatedBy: String(p.updatedBy || ''), _sheet_row: r._sheet_row };
+      }
+    } catch {}
+  }
+  return { emergencyMode: false, updatedAt: '', updatedBy: '', _sheet_row: null };
+}
+
+async function readLeadsFromBackupSheetForSession_(isAdmin, identity) {
+  const sheetId = String(
+    process.env.BACKUP_SPREADSHEET_ID ||
+    process.env.AY_SOURCE_SPREADSHEET_ID ||
+    '1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc'
+  ).trim();
+  const rawRows = await readBackupTabCached(sheetId, 'GMerged_Leads');
+  const normalized = (Array.isArray(rawRows) ? rawRows : [])
+    .map(normalizeLeadFromDb)
+    .filter(r => !isInactiveLead(r));
+  const leads = isAdmin ? normalized : normalized.filter(r => isLeadOwnedByIdentity(r.agent, identity));
+  const mirrorReport = await mirror.bridge('mirrorControl', { op: 'status', backupSpreadsheetId: mirrorDestination() })
+    .then(r => mirror.monitor(r.state)).catch(() => null);
+  const backupLastSyncedAt = (mirrorReport && ((mirrorReport.scheduled && mirrorReport.scheduled.verifiedAt) || (mirrorReport.manual && mirrorReport.manual.verifiedAt) || (mirrorReport.verified && mirrorReport.verified.timestamp))) || '';
+  return { leads, backupLastSyncedAt };
+}
+
 async function getLeadsPageDataForSession(token) {
   const session = verifySession(token);
   const isAdmin = session.role === 'admin';
@@ -1310,37 +1363,78 @@ async function getLeadsPageDataForSession(token) {
       data: { leads: [], unassigned: [], unassignedCount: 0, agents: [], projectModels: [], projectTcp: [], projectTcpOk: true, followUps: [] }
     };
   }
+  const fbCfg = await getBackupFallbackConfig_().catch(() => ({ emergencyMode: false }));
+  if (fbCfg.emergencyMode) {
+    const fb = await readLeadsFromBackupSheetForSession_(isAdmin, identity);
+    const unassigned = isAdmin ? fb.leads.filter(r => { const a = String(r.agent || '').trim().toLowerCase(); return a === '' || a === 'unassigned'; }) : [];
+    return {
+      ok: true,
+      backupMode: true,
+      backupLastSyncedAt: fb.backupLastSyncedAt,
+      data: {
+        leads: fb.leads,
+        unassigned,
+        unassignedCount: unassigned.length,
+        agents: isAdmin ? [] : [identity.canonicalName],
+        projectModels: [],
+        projectTcp: [],
+        projectTcpOk: true,
+        followUps: []
+      }
+    };
+  }
   const leadQuery = isAdmin
     ? `${LEAD_LIST_SELECT_LEAN}&order=db_created_at.asc,id.asc`
     : `${LEAD_LIST_SELECT_LEAN}&${buildAgentOwnershipFilterClause(identity, 'agent')}&order=db_created_at.asc,id.asc`;
 
-  const [allRaw, lookups] = await Promise.all([
-    sbSelectAll('GMerged_Leads', leadQuery),
-    getLookups()
-  ]);
-  const all = allRaw.map(normalizeLeadFromDb).filter(r => !isInactiveLead(r));
-  const leads = isAdmin
-    ? all
-    : all.filter(r => isLeadOwnedByIdentity(r.agent, identity));
-  const unassigned = isAdmin
-    ? all.filter(r => {
-        const a = String(r.agent || '').trim().toLowerCase();
-        return a === '' || a === 'unassigned';
-      })
-    : [];
-  return {
-    ok: true,
-    data: {
-      leads,
-      unassigned,
-      unassignedCount: unassigned.length,
-      agents: isAdmin ? ((lookups.data && lookups.data.agents) || []) : [identity.canonicalName],
-      projectModels: (lookups.data && lookups.data.projectModels) || [],
-      projectTcp: (lookups.data && lookups.data.projectTcp) || [],
-      projectTcpOk: lookups.data ? lookups.data.projectTcpOk !== false : true,
-      followUps: []
-    }
-  };
+  try {
+    const [allRaw, lookups] = await Promise.all([
+      sbSelectAll('GMerged_Leads', leadQuery),
+      getLookups()
+    ]);
+    const all = allRaw.map(normalizeLeadFromDb).filter(r => !isInactiveLead(r));
+    const leads = isAdmin
+      ? all
+      : all.filter(r => isLeadOwnedByIdentity(r.agent, identity));
+    const unassigned = isAdmin
+      ? all.filter(r => {
+          const a = String(r.agent || '').trim().toLowerCase();
+          return a === '' || a === 'unassigned';
+        })
+      : [];
+    return {
+      ok: true,
+      data: {
+        leads,
+        unassigned,
+        unassignedCount: unassigned.length,
+        agents: isAdmin ? ((lookups.data && lookups.data.agents) || []) : [identity.canonicalName],
+        projectModels: (lookups.data && lookups.data.projectModels) || [],
+        projectTcp: (lookups.data && lookups.data.projectTcp) || [],
+        projectTcpOk: lookups.data ? lookups.data.projectTcpOk !== false : true,
+        followUps: []
+      }
+    };
+  } catch (err) {
+    if (!isSupabaseOutageOrRestrictionError_(err)) throw err;
+    const fb = await readLeadsFromBackupSheetForSession_(isAdmin, identity);
+    const unassigned = isAdmin ? fb.leads.filter(r => { const a = String(r.agent || '').trim().toLowerCase(); return a === '' || a === 'unassigned'; }) : [];
+    return {
+      ok: true,
+      backupMode: true,
+      backupLastSyncedAt: fb.backupLastSyncedAt,
+      data: {
+        leads: fb.leads,
+        unassigned,
+        unassignedCount: unassigned.length,
+        agents: isAdmin ? [] : [identity.canonicalName],
+        projectModels: [],
+        projectTcp: [],
+        projectTcpOk: true,
+        followUps: []
+      }
+    };
+  }
 }
 
 async function getAgentLeadsPageForSession(token, opts = {}) {
@@ -1402,10 +1496,58 @@ async function getAgentLeadsPageForSession(token, opts = {}) {
   parts.push(`offset=${offset}`);
 
   const queryUrl = `GMerged_Leads?${parts.join('&')}`;
-  const [resMeta, lookupsRes] = await Promise.all([
-    sbFetch(queryUrl, { headers: { Prefer: 'count=exact' }, withMeta: true }),
-    opts.includeLookups ? getLookups() : Promise.resolve(null)
-  ]);
+  const fbCfg = await getBackupFallbackConfig_().catch(() => ({ emergencyMode: false }));
+  if (fbCfg.emergencyMode) {
+    const fb = await readLeadsFromBackupSheetForSession_(false, identity);
+    const filtered = fb.leads.filter(r => {
+      if (temp && String(r.temperature || '') !== temp) return false;
+      if (source && String(r.source || '') !== source) return false;
+      if (rawSearch) {
+        const hay = [r.id, r.name, r.contact, r.email, r.property].join(' ').toLowerCase();
+        if (!hay.includes(rawSearch.toLowerCase())) return false;
+      }
+      return true;
+    });
+    const totalFb = filtered.length;
+    const totalPagesFb = Math.max(1, Math.ceil(totalFb / pageSize));
+    const sliced = filtered.slice(offset, offset + pageSize);
+    return {
+      ok: true,
+      backupMode: true,
+      backupLastSyncedAt: fb.backupLastSyncedAt,
+      data: sliced,
+      total: totalFb,
+      page,
+      pageSize,
+      totalPages: totalPagesFb,
+      sortApplied: sort === 'az' || sort === 'za' ? sort : 'recent',
+      unassignedCount: 0
+    };
+  }
+  let resMeta;
+  let lookupsRes;
+  try {
+    [resMeta, lookupsRes] = await Promise.all([
+      sbFetch(queryUrl, { headers: { Prefer: 'count=exact' }, withMeta: true }),
+      opts.includeLookups ? getLookups() : Promise.resolve(null)
+    ]);
+  } catch (err) {
+    if (!isSupabaseOutageOrRestrictionError_(err)) throw err;
+    const fb = await readLeadsFromBackupSheetForSession_(false, identity);
+    const totalFb = fb.leads.length;
+    return {
+      ok: true,
+      backupMode: true,
+      backupLastSyncedAt: fb.backupLastSyncedAt,
+      data: fb.leads.slice(offset, offset + pageSize),
+      total: totalFb,
+      page,
+      pageSize,
+      totalPages: Math.max(1, Math.ceil(totalFb / pageSize)),
+      sortApplied: sort === 'az' || sort === 'za' ? sort : 'recent',
+      unassignedCount: 0
+    };
+  }
 
   const rows = (Array.isArray(resMeta && resMeta.data) ? resMeta.data : [])
     .map(normalizeLeadFromDb)
@@ -6149,31 +6291,258 @@ async function maybeAutoArchiveWhenNearQuota(reason = 'auto') {
   return AUTO_ARCHIVE_IN_FLIGHT;
 }
 
+async function canManageDatabaseStorage(sessionOrEmail) {
+  let emailLower = '';
+  if (sessionOrEmail && typeof sessionOrEmail === 'object') {
+    emailLower = String(sessionOrEmail.email || '').trim().toLowerCase();
+  } else {
+    const raw = String(sessionOrEmail || '').trim();
+    if (raw.includes('.') && !raw.includes('@')) {
+      const s = verifySession(raw);
+      emailLower = String((s && s.email) || '').trim().toLowerCase();
+    } else {
+      emailLower = raw.toLowerCase();
+    }
+  }
+  if (!emailLower) throw new Error('Database & Storage access is restricted to IT and Admin accounts.');
+  const admins = await getCachedAdminAccounts();
+  const matched = admins.find(a =>
+    String(a.email || '').trim().toLowerCase() === emailLower &&
+    String(a.status || 'active').trim().toLowerCase() === 'active'
+  );
+  if (!matched) throw new Error('Database & Storage access is restricted to IT and Admin accounts.');
+  const roleNorm = String(matched.role || '').trim().toUpperCase();
+  if (roleNorm !== 'IT' && roleNorm !== 'ADMIN') {
+    throw new Error('Database & Storage access is restricted to IT and Admin accounts.');
+  }
+  return { ok: true, email: emailLower, role: roleNorm === 'IT' ? 'it' : 'admin' };
+}
+
+async function logDatabaseStorageAudit_(action, actor, result) {
+  try {
+    const nowIso = new Date().toISOString();
+    await sbFetch('System_Logs', {
+      method: 'POST',
+      body: [{
+        _sheet_row: Date.now(),
+        Timestamp: nowIso,
+        Level: 'INFO',
+        Source: 'DatabaseStorage',
+        Message: JSON.stringify({
+          action: String(action || ''),
+          user: String((actor && actor.email) || ''),
+          role: String((actor && actor.role) || ''),
+          timestamp: nowIso,
+          result: String(result || 'ok').slice(0, 200)
+        })
+      }]
+    });
+  } catch {}
+}
+
+function classifyEgressThreshold_(pct, spendCapEnabled) {
+  if (pct >= 100) {
+    return {
+      status: 'Over Quota',
+      warning: spendCapEnabled
+        ? '100%+ reached — Spend Cap ON: service restriction possible after grace period'
+        : '100%+ reached — Overage billing enabled'
+    };
+  }
+  if (pct >= 95) return { status: 'Critical', warning: '95–99% egress used — immediate attention recommended' };
+  if (pct >= 85) return { status: 'High', warning: '85–94% egress used — approaching included quota' };
+  if (pct >= 70) return { status: 'Watch', warning: '70–84% egress used — monitor usage' };
+  return { status: 'Healthy', warning: '' };
+}
+
+async function fetchSupabaseUsageAndEgress_(projectRef) {
+  const pat = String(process.env.SUPABASE_ACCESS_TOKEN || process.env.SUPABASE_MANAGEMENT_TOKEN || '').trim();
+  if (!pat) {
+    return { available: false, reason: 'SUPABASE_ACCESS_TOKEN is not configured on the server.' };
+  }
+  if (!projectRef) {
+    return { available: false, reason: 'Supabase project reference could not be determined.' };
+  }
+  const mgmtFetch = async (path) => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    try {
+      const res = await fetch(`https://api.supabase.com${path}`, {
+        headers: { Authorization: `Bearer ${pat}`, Accept: 'application/json' },
+        signal: ctrl.signal
+      });
+      const body = await res.json().catch(() => null);
+      return { ok: res.ok, status: res.status, body };
+    } catch (e) {
+      return { ok: false, status: 0, body: { message: e && e.message } };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const proj = await mgmtFetch(`/v1/projects/${encodeURIComponent(projectRef)}`);
+  if (!proj.ok || !proj.body || !proj.body.organization_id) {
+    return {
+      available: false,
+      reason: `Management API project lookup failed (HTTP ${proj.status || 0}).`
+    };
+  }
+  const orgId = String(proj.body.organization_id);
+  const [usageRes, subRes] = await Promise.all([
+    mgmtFetch(`/v1/organizations/${encodeURIComponent(orgId)}/usage`),
+    mgmtFetch(`/v1/organizations/${encodeURIComponent(orgId)}/billing/subscription`).catch(() => ({ ok: false }))
+  ]);
+  if (!usageRes.ok || !usageRes.body) {
+    return {
+      available: false,
+      reason: `Management API usage endpoint unavailable (HTTP ${usageRes.status || 0}).`
+    };
+  }
+  const usages = Array.isArray(usageRes.body.usages) ? usageRes.body.usages : [];
+  const egressMetric = usages.find(u => u && /egress/i.test(String(u.metric || '')));
+  if (!egressMetric) {
+    return { available: false, reason: 'Official egress metric not present in Supabase organization usage payload.' };
+  }
+  const usedBytes = Number(egressMetric.usage || 0);
+  const quotaBytes = Number(egressMetric.capped_at || egressMetric.included_usage || 0);
+  const usedGb = Number((usedBytes / (1024 ** 3)).toFixed(3));
+  const quotaGb = quotaBytes > 0 ? Number((quotaBytes / (1024 ** 3)).toFixed(2)) : 0;
+  const remainingGb = quotaGb > 0 ? Number(Math.max(0, quotaGb - usedGb).toFixed(3)) : null;
+  const percentUsed = quotaGb > 0 ? Number(((usedGb / quotaGb) * 100).toFixed(1)) : 0;
+
+  const sub = (subRes && subRes.ok && subRes.body) ? subRes.body : {};
+  const cycleStart = String(sub.current_period_start || usageRes.body.period_start || '');
+  const cycleEnd = String(sub.current_period_end || usageRes.body.period_end || '');
+  const daysUntilReset = cycleEnd ? Math.max(0, Math.ceil((new Date(cycleEnd).getTime() - Date.now()) / 86400000)) : null;
+  const planName = String((sub.plan && (sub.plan.name || sub.plan.id)) || (egressMetric.plan || '') || 'Unknown');
+  const spendCapEnabled = sub.spend_cap_enabled !== undefined ? Boolean(sub.spend_cap_enabled) : !/pro|team|enterprise/i.test(planName);
+  const threshold = classifyEgressThreshold_(percentUsed, spendCapEnabled);
+
+  return {
+    available: true,
+    usedGb,
+    quotaGb,
+    remainingGb,
+    percentUsed,
+    billingCycleStart: cycleStart,
+    resetDate: cycleEnd,
+    daysUntilReset,
+    plan: planName,
+    spendCapEnabled,
+    restrictionBehavior: spendCapEnabled ? 'Restriction possible after grace period' : 'Overage billing enabled',
+    thresholdStatus: threshold.status,
+    thresholdWarning: threshold.warning
+  };
+}
+
 async function setAutoArchiveSettings(adminEmail, enabled) {
-  await requireActiveAdmin(adminEmail);
+  const actor = await canManageDatabaseStorage(adminEmail);
   const next = await saveAutoArchiveConfig({ enabled: Boolean(enabled) });
+  await logDatabaseStorageAudit_(Boolean(enabled) ? 'enable_auto_archive' : 'pause_auto_archive', actor, `enabled=${Boolean(enabled)}`);
   return { ok: true, autoArchive: next };
 }
 
+async function setBackupFallbackMode(tokenOrEmail, enabled) {
+  const actor = await canManageDatabaseStorage(tokenOrEmail);
+  const nowIso = new Date().toISOString();
+  const prev = await getBackupFallbackConfig_();
+  const next = {
+    __type: 'crm-backup-fallback-config',
+    archivedAt: '__config__',
+    emergencyMode: Boolean(enabled),
+    updatedAt: nowIso,
+    updatedBy: actor.email
+  };
+  if (prev && prev._sheet_row) {
+    await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(prev._sheet_row))}`, {
+      method: 'PATCH',
+      body: { submission: JSON.stringify(next), db_updated_at: nowIso }
+    });
+  } else {
+    await sbFetch('Facebook_Post_Log', {
+      method: 'POST',
+      body: [{ _sheet_row: Date.now(), submission: JSON.stringify(next) }]
+    });
+  }
+  await logDatabaseStorageAudit_(Boolean(enabled) ? 'enable_backup_fallback_mode' : 'disable_backup_fallback_mode', actor, `emergencyMode=${Boolean(enabled)}`);
+  return { ok: true, emergencyMode: Boolean(enabled), updatedAt: nowIso };
+}
+
+function nextDailyUtcRunIso_(fromMs = Date.now()) {
+  const d = new Date(fromMs);
+  const next = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1, 0, 0, 0);
+  return new Date(next).toISOString();
+}
+
 async function getDatabaseStorageOverview(adminEmail) {
-  await requireActiveIt(adminEmail);
-  const [stats, autoArchive] = await Promise.all([
+  await canManageDatabaseStorage(adminEmail);
+  const match = SUPABASE_URL.match(/^https:\/\/([a-z0-9-]+)\.supabase\.co$/);
+  const projectRef = match ? match[1] : 'supabase';
+  const [stats, autoArchive, mirrorReport, egress, fallbackCfg] = await Promise.all([
     sbFetch('rpc/get_supabase_storage_stats', { method: 'POST', body: {} }),
-    getAutoArchiveConfig()
+    getAutoArchiveConfig(),
+    mirror.bridge('mirrorControl', { op: 'status', backupSpreadsheetId: mirrorDestination() })
+      .then(r => mirror.monitor(r.state)).catch(() => ({ unavailable: true })),
+    fetchSupabaseUsageAndEgress_(projectRef),
+    getBackupFallbackConfig_()
   ]);
   maybeAutoArchiveWhenNearQuota('storage-overview').catch(() => {});
-  const match = SUPABASE_URL.match(/^https:\/\/([a-z0-9-]+)\.supabase\.co$/);
   const sheetId = String(
     process.env.BACKUP_SPREADSHEET_ID ||
     process.env.AY_SOURCE_SPREADSHEET_ID ||
     '1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc'
   ).trim();
+
+  const sched = (mirrorReport && (mirrorReport.automatic || mirrorReport.scheduled)) || {};
+  const manual = (mirrorReport && mirrorReport.manual) || {};
+  const lastAutoRun = sched.at || sched.verifiedAt || sched.lastRunAt || (mirrorReport && mirrorReport.verified && mirrorReport.verified.timestamp) || '';
+  const lastManualRun = manual.at || manual.verifiedAt || manual.lastRunAt || '';
+  const nextExpectedRun = nextDailyUtcRunIso_(Date.now());
+  const autoCounts = sched.counts || (mirrorReport && mirrorReport.lastCounts) || { inserted: 0, updated: 0, unchanged: 0, rejected: 0 };
+  let autoStatus = 'Healthy';
+  if (mirrorReport && mirrorReport.unavailable) autoStatus = 'Error';
+  else if (mirrorReport && mirrorReport.hasActiveRun && sched.status && ['STARTED', 'RUNNING'].includes(String(sched.status).toUpperCase())) autoStatus = 'Running';
+  else if (!lastAutoRun) autoStatus = 'Delayed';
+  else if ((Date.now() - new Date(lastAutoRun).getTime()) > 26 * 3600 * 1000) autoStatus = 'Delayed';
+
+  const latestMirrorAt = [lastAutoRun, lastManualRun, mirrorReport && mirrorReport.verified && mirrorReport.verified.timestamp]
+    .filter(Boolean).sort().pop() || '';
+  const freshnessMinutes = latestMirrorAt ? Math.max(0, Math.round((Date.now() - new Date(latestMirrorAt).getTime()) / 60000)) : null;
+  const freshnessLabel = freshnessMinutes === null
+    ? 'Not yet synced'
+    : (freshnessMinutes < 60 ? `${freshnessMinutes} minute${freshnessMinutes === 1 ? '' : 's'} ago` : `${Math.round(freshnessMinutes / 60)} hour(s) ago`);
+
   return {
     ok: true,
-    projectRef: match ? match[1] : 'supabase',
+    projectRef,
     quotaMb: 500,
     stats,
     autoArchive,
+    egress,
+    automaticBackupSync: {
+      enabled: true,
+      status: autoStatus,
+      schedule: '0 0 * * *',
+      scheduleLabel: 'Daily at 00:00 UTC',
+      endpoint: '/api/cron-sync',
+      lastAutoRun,
+      nextExpectedRun,
+      lastResult: {
+        inserted: Number(autoCounts.inserted || 0),
+        updated: Number(autoCounts.updated || 0),
+        unchanged: Number(autoCounts.unchanged || 0),
+        rejected: Number(autoCounts.rejected || 0)
+      },
+      lastManualRun
+    },
+    fallbackReadiness: {
+      ready: freshnessMinutes !== null && freshnessMinutes <= 1440,
+      status: (freshnessMinutes !== null && freshnessMinutes <= 1440) ? 'Ready' : 'Stale',
+      lastMirroredAt: latestMirrorAt,
+      freshnessMinutes,
+      freshnessLabel,
+      emergencyMode: Boolean(fallbackCfg && fallbackCfg.emergencyMode)
+    },
     backupSheet: {
       id: sheetId,
       name: 'Backup Google Spreadsheet (Archive)',
@@ -6184,7 +6553,7 @@ async function getDatabaseStorageOverview(adminEmail) {
 }
 
 async function previewDatabaseArchive(adminEmail, retentionMode, customValue) {
-  await requireActiveIt(adminEmail);
+  await canManageDatabaseStorage(adminEmail);
   const cutoff = dbResolveCutoffDate(retentionMode, customValue);
   const cutoffMs = cutoff.getTime();
   const stats = await sbFetch('rpc/get_supabase_storage_stats', { method: 'POST', body: {} });
@@ -6307,7 +6676,7 @@ async function searchArchivedRecords(token, scope, query) {
 }
 
 async function transferToSpreadsheetDatabase(adminEmail, retentionMode, customValue) {
-  await requireActiveAdmin(adminEmail);
+  const actor = await canManageDatabaseStorage(adminEmail);
   const sheetId = String(
     process.env.BACKUP_SPREADSHEET_ID ||
     process.env.AY_SOURCE_SPREADSHEET_ID ||
@@ -6319,6 +6688,7 @@ async function transferToSpreadsheetDatabase(adminEmail, retentionMode, customVa
     customValue,
     backupSpreadsheetId: sheetId
   });
+  await logDatabaseStorageAudit_('transfer_to_spreadsheet', actor, res && res.ok ? `moved=${res.rowsMoved || 0}` : `error=${(res && res.error) || 'failed'}`);
   // The bridge deletes directly in Supabase, so drop cached table reads and the backup search cache.
   invalidateMemo('sb:');
   invalidateMemo('backupTab:');
@@ -8932,9 +9302,10 @@ async function cancelBackupMirror(token) {
 
 async function runItManualSync(token) {
   const s = verifySession(token);
-  if (s.role !== 'it') {
-    return { ok: false, error: 'Restricted to IT accounts.' };
+  if (s.role !== 'it' && s.role !== 'admin') {
+    return { ok: false, error: 'Database & Storage access is restricted to IT and Admin accounts.' };
   }
+  const actor = { email: s.email, role: s.role };
   const res = await mirror.runWindow({
     origin: 'manual',
     mode: 'delta',
@@ -8944,6 +9315,7 @@ async function runItManualSync(token) {
     clearCancelled: () => clearMirrorCancelFlag()
   });
   invalidateMemo('mirrorTab:');
+  await logDatabaseStorageAudit_('run_manual_mirror_sync', actor, res && res.ok ? `done=${Boolean(res.done)}` : `error=${(res && res.error) || 'failed'}`);
   return res;
 }
 
@@ -10006,58 +10378,244 @@ async function markAllNotificationsRead(token) {
   }
 }
 
-async function runLandingPageSync(token, opts = {}) {
-  const user = verifyItRoleForFbPages_(token);
-  if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
-  const options = opts || {};
-  const onlyKey = String(options.sourceKey || '').trim();
+const LP_SYNC_LOCK_TTL_MS = 3 * 60 * 1000;
+const LP_SYNC_SCHEDULE_INTERVAL_MS = 5 * 60 * 1000;
 
-  const fbRows = await sbSelectAll(
+async function acquireLpSyncLock_(triggerType, actorEmail) {
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const lockId = `lpsync-${nowMs}-${Math.floor(Math.random() * 10000)}`;
+  const rows = await sbSelectAll(
     'Facebook_Post_Log',
-    `select=submission,_sheet_row&submission=like.*${encodeURIComponent('"__type":"landing-page-custom-source"')}*&order=_sheet_row.desc`
+    `select=submission,_sheet_row&submission=like.*${encodeURIComponent('"__type":"landing-page-sync-lock"')}*&order=_sheet_row.desc&limit=5`
   ).catch(() => []);
-  const customSources = [];
-  for (const r of fbRows) {
+  let existingRow = null;
+  let existingLock = null;
+  for (const r of rows) {
     try {
       const p = JSON.parse(r.submission || '{}');
-      if (p && p.__type === 'landing-page-custom-source' && p.key) customSources.push(p);
+      if (p && p.__type === 'landing-page-sync-lock') {
+        existingRow = r;
+        existingLock = p;
+        break;
+      }
     } catch {}
   }
-  const merged = landingPages.mergeLandingSourceRegistry(landingPages.LANDING_PAGE_SOURCE_REGISTRY, customSources);
-  const targetSrc = onlyKey ? merged.find(s => s.key === onlyKey) : null;
+  if (existingLock && existingLock.active && existingLock.expiresAt) {
+    const expMs = new Date(existingLock.expiresAt).getTime();
+    if (Number.isFinite(expMs) && expMs > nowMs) {
+      return { acquired: false, activeLock: existingLock };
+    }
+  }
+  const nextLock = {
+    __type: 'landing-page-sync-lock',
+    archivedAt: '__config__',
+    active: true,
+    lockId,
+    triggerType: String(triggerType || 'MANUAL'),
+    actorEmail: String(actorEmail || ''),
+    startedAt: nowIso,
+    expiresAt: new Date(nowMs + LP_SYNC_LOCK_TTL_MS).toISOString()
+  };
+  if (existingRow && existingRow._sheet_row) {
+    await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(existingRow._sheet_row))}`, {
+      method: 'PATCH',
+      body: { submission: JSON.stringify(nextLock), db_updated_at: nowIso }
+    });
+    return { acquired: true, lockId, sheetRow: existingRow._sheet_row };
+  }
+  const sheetRow = Date.now();
+  await sbFetch('Facebook_Post_Log', {
+    method: 'POST',
+    body: [{ _sheet_row: sheetRow, submission: JSON.stringify(nextLock) }]
+  });
+  return { acquired: true, lockId, sheetRow };
+}
 
-  if (targetSrc && targetSrc.family === 'RECRUITMENT') {
-    const recSources = merged.filter(s => s.family === 'RECRUITMENT');
-    const recRep = await recruitment.syncRecruitmentSources({ sbSelectAll, sbFetch }, { registry: recSources, sourceKey: onlyKey });
+async function releaseLpSyncLock_(lockHandle) {
+  if (!lockHandle || !lockHandle.sheetRow) return;
+  const nowIso = new Date().toISOString();
+  await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(lockHandle.sheetRow))}`, {
+    method: 'PATCH',
+    body: {
+      submission: JSON.stringify({
+        __type: 'landing-page-sync-lock',
+        archivedAt: '__config__',
+        active: false,
+        lockId: lockHandle.lockId,
+        releasedAt: nowIso
+      }),
+      db_updated_at: nowIso
+    }
+  }).catch(() => {});
+}
+
+async function recordLpSyncRunHistory_(runRecord) {
+  const rows = await sbSelectAll(
+    'Facebook_Post_Log',
+    `select=submission,_sheet_row&submission=like.*${encodeURIComponent('"__type":"landing-page-sync-history"')}*&order=_sheet_row.desc&limit=5`
+  ).catch(() => []);
+  let existingRow = null;
+  let prev = { __type: 'landing-page-sync-history', archivedAt: '__config__', lastAutoRun: null, lastManualRun: null, runs: [] };
+  for (const r of rows) {
+    try {
+      const p = JSON.parse(r.submission || '{}');
+      if (p && p.__type === 'landing-page-sync-history') {
+        existingRow = r;
+        prev = p;
+        break;
+      }
+    } catch {}
+  }
+  const runs = [runRecord].concat(Array.isArray(prev.runs) ? prev.runs : []).slice(0, 20);
+  const next = {
+    __type: 'landing-page-sync-history',
+    archivedAt: '__config__',
+    lastAutoRun: runRecord.triggerType === 'AUTO_CRON' ? runRecord : (prev.lastAutoRun || null),
+    lastManualRun: runRecord.triggerType === 'MANUAL' ? runRecord : (prev.lastManualRun || null),
+    runs
+  };
+  const nowIso = runRecord.finishedAt || new Date().toISOString();
+  if (existingRow && existingRow._sheet_row) {
+    await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(existingRow._sheet_row))}`, {
+      method: 'PATCH',
+      body: { submission: JSON.stringify(next), db_updated_at: nowIso }
+    }).catch(() => {});
+  } else {
+    await sbFetch('Facebook_Post_Log', {
+      method: 'POST',
+      body: [{ _sheet_row: Date.now(), submission: JSON.stringify(next) }]
+    }).catch(() => {});
+  }
+}
+
+async function runLandingPageSyncCore_({ triggerType = 'MANUAL', actorEmail = '', opts = {} } = {}) {
+  const options = opts || {};
+  const onlyKey = String(options.sourceKey || '').trim();
+  const startedAt = new Date().toISOString();
+  const runId = `LPRUN-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+  const lockHandle = await acquireLpSyncLock_(triggerType, actorEmail);
+  if (!lockHandle.acquired) {
     return {
-      ok: true,
-      checkedAt: recRep.checkedAt,
-      sourcesEvaluated: recRep.sourcesEvaluated,
-      sourcesSynced: recRep.sourcesSynced,
-      stagedRows: 0,
-      inserted: recRep.inserted,
-      enriched: 0,
-      errors: recRep.errors,
-      perSource: recRep.perSource,
-      routedTo: 'Recruitment_Leads'
+      ok: false,
+      busy: true,
+      triggerType,
+      error: 'Landing Page sync is already running.'
     };
   }
 
-  const report = await landingPages.syncLandingPageSources({ sbSelectAll, sbFetch }, options);
-  if (report && (report.inserted > 0 || report.enriched > 0)) invalidateMemo('leads:');
+  try {
+    const fbRows = await sbSelectAll(
+      'Facebook_Post_Log',
+      `select=submission,_sheet_row&submission=like.*${encodeURIComponent('"__type":"landing-page-custom-source"')}*&order=_sheet_row.desc`
+    ).catch(() => []);
+    const customSources = [];
+    for (const r of fbRows) {
+      try {
+        const p = JSON.parse(r.submission || '{}');
+        if (p && p.__type === 'landing-page-custom-source' && p.key) customSources.push(p);
+      } catch {}
+    }
+    const merged = landingPages.mergeLandingSourceRegistry(landingPages.LANDING_PAGE_SOURCE_REGISTRY, customSources);
+    const targetSrc = onlyKey ? merged.find(s => s.key === onlyKey) : null;
 
-  if (!onlyKey) {
-    const recSources = merged.filter(s => s.family === 'RECRUITMENT' && s.enabled);
-    if (recSources.length) {
-      const recRep = await recruitment.syncRecruitmentSources({ sbSelectAll, sbFetch }, { registry: recSources });
-      report.sourcesSynced += Number(recRep.sourcesSynced || 0);
-      report.errors += Number(recRep.errors || 0);
-      if (Array.isArray(recRep.perSource)) {
-        report.perSource = (report.perSource || []).concat(recRep.perSource.map(x => Object.assign({ family: 'RECRUITMENT', routedTo: 'Recruitment_Leads' }, x)));
+    if (targetSrc && targetSrc.family === 'RECRUITMENT') {
+      const recSources = merged.filter(s => s.family === 'RECRUITMENT');
+      const recRep = await recruitment.syncRecruitmentSources({ sbSelectAll, sbFetch }, { registry: recSources, sourceKey: onlyKey });
+      const finishedAt = new Date().toISOString();
+      const failedSources = (recRep.perSource || []).filter(x => x && (x.status === 'ERROR' || x.errors > 0)).map(x => ({
+        key: x.key || '', label: x.label || x.key || '', reason: x.reason || x.error || 'Sync failed'
+      }));
+      await recordLpSyncRunHistory_({
+        runId, startedAt, finishedAt, triggerType,
+        sourcesChecked: Number(recRep.sourcesEvaluated || 0),
+        rowsDiscovered: Number(recRep.inserted || 0),
+        staged: 0,
+        promoted: Number(recRep.inserted || 0),
+        enriched: 0,
+        skipped: 0,
+        errors: Number(recRep.errors || 0),
+        failedSources
+      });
+      return {
+        ok: true,
+        runId,
+        triggerType,
+        startedAt,
+        finishedAt,
+        checkedAt: recRep.checkedAt,
+        sourcesEvaluated: recRep.sourcesEvaluated,
+        sourcesSynced: recRep.sourcesSynced,
+        stagedRows: 0,
+        inserted: recRep.inserted,
+        enriched: 0,
+        errors: recRep.errors,
+        failedSources,
+        perSource: recRep.perSource,
+        routedTo: 'Recruitment_Leads'
+      };
+    }
+
+    const report = await landingPages.syncLandingPageSources({ sbSelectAll, sbFetch }, options);
+    if (report && (report.inserted > 0 || report.enriched > 0)) invalidateMemo('leads:');
+
+    if (!onlyKey) {
+      const recSources = merged.filter(s => s.family === 'RECRUITMENT' && s.enabled);
+      if (recSources.length) {
+        const recRep = await recruitment.syncRecruitmentSources({ sbSelectAll, sbFetch }, { registry: recSources });
+        report.sourcesSynced += Number(recRep.sourcesSynced || 0);
+        report.errors += Number(recRep.errors || 0);
+        if (Array.isArray(recRep.perSource)) {
+          report.perSource = (report.perSource || []).concat(recRep.perSource.map(x => Object.assign({ family: 'RECRUITMENT', routedTo: 'Recruitment_Leads' }, x)));
+        }
       }
     }
+
+    const finishedAt = new Date().toISOString();
+    const perSource = Array.isArray(report && report.perSource) ? report.perSource : [];
+    const rowsDiscovered = perSource.reduce((acc, x) => acc + Number((x && x.processed) || 0), 0);
+    const skipped = perSource.reduce((acc, x) => acc + Number((x && x.skipped) || 0), 0);
+    const failedSources = perSource
+      .filter(x => x && (x.status === 'ERROR' || Number(x.errors || 0) > 0))
+      .map(x => ({ key: x.key || '', label: x.label || x.key || '', reason: x.reason || x.error || 'Sync failed' }));
+
+    await recordLpSyncRunHistory_({
+      runId,
+      startedAt,
+      finishedAt,
+      triggerType,
+      sourcesChecked: Number((report && report.sourcesEvaluated) || 0),
+      rowsDiscovered,
+      staged: Number((report && report.stagedRows) || 0),
+      promoted: Number((report && report.inserted) || 0),
+      enriched: Number((report && report.enriched) || 0),
+      skipped,
+      errors: Number((report && report.errors) || 0),
+      failedSources
+    });
+
+    return Object.assign({}, report, {
+      runId,
+      triggerType,
+      startedAt,
+      finishedAt,
+      rowsDiscovered,
+      skipped,
+      failedSources
+    });
+  } finally {
+    await releaseLpSyncLock_(lockHandle);
   }
-  return report;
+}
+
+async function runScheduledLandingPageSync(opts = {}) {
+  return await runLandingPageSyncCore_({ triggerType: 'AUTO_CRON', actorEmail: 'vercel-cron', opts });
+}
+
+async function runLandingPageSync(token, opts = {}) {
+  const user = verifyItRoleForFbPages_(token);
+  if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
+  return await runLandingPageSyncCore_({ triggerType: 'MANUAL', actorEmail: user.email, opts });
 }
 
 async function getLandingPageSyncStatus(token) {
@@ -10127,12 +10685,18 @@ async function getLandingPageSyncStatus(token) {
       };
     });
   let state = { updatedAt: '', sources: {} };
+  let syncHistory = { lastAutoRun: null, lastManualRun: null, runs: [] };
+  let syncLock = null;
   const customSources = [];
   for (const r of rows) {
     try {
       const p = JSON.parse(r.submission || '{}');
       if (p && p.__type === 'landing-page-sync-state' && !state.updatedAt) {
         state = p;
+      } else if (p && p.__type === 'landing-page-sync-history' && !syncHistory.runs.length && !syncHistory.lastAutoRun && !syncHistory.lastManualRun) {
+        syncHistory = p;
+      } else if (p && p.__type === 'landing-page-sync-lock' && !syncLock) {
+        syncLock = p;
       } else if (p && p.__type === 'landing-page-custom-source' && p.key) {
         customSources.push(p);
       }
@@ -10186,7 +10750,26 @@ async function getLandingPageSyncStatus(token) {
     blockedOrNeedsMapping: registry.filter(s => !s.enabled && !s.excluded).length,
     errors: totalErrors
   };
-  return { ok: true, summary, lastSync: state.updatedAt || '', sources: srcStates, registry, masterAgents, agentAccounts };
+  const nowMs = Date.now();
+  const isLpRunning = Boolean(syncLock && syncLock.active && syncLock.expiresAt && new Date(syncLock.expiresAt).getTime() > nowMs);
+  const lastAuto = syncHistory.lastAutoRun || null;
+  const lastManual = syncHistory.lastManualRun || null;
+  const baseAutoMs = lastAuto && (lastAuto.finishedAt || lastAuto.startedAt)
+    ? new Date(lastAuto.finishedAt || lastAuto.startedAt).getTime()
+    : nowMs;
+  const nextExpectedRun = new Date((Number.isFinite(baseAutoMs) ? baseAutoMs : nowMs) + LP_SYNC_SCHEDULE_INTERVAL_MS).toISOString();
+  const autoSync = {
+    enabled: true,
+    schedule: '*/5 * * * *',
+    scheduleLabel: 'Every 5 minutes',
+    endpoint: '/api/cron-landing-pages',
+    running: isLpRunning,
+    lastAutoRun: lastAuto,
+    nextExpectedRun,
+    lastManualRun: lastManual,
+    recentRuns: Array.isArray(syncHistory.runs) ? syncHistory.runs.slice(0, 10) : []
+  };
+  return { ok: true, summary, lastSync: state.updatedAt || '', autoSync, sources: srcStates, registry, masterAgents, agentAccounts };
 }
 
 async function inspectLandingPageSource(token, data = {}) {
@@ -10685,6 +11268,7 @@ const HANDLERS = {
   askSupportBot,
   getDatabaseStorageOverview,
   setAutoArchiveSettings,
+  setBackupFallbackMode,
   previewDatabaseArchive,
   transferToSpreadsheetDatabase,
   syncToBackupSpreadsheet,
@@ -10971,5 +11555,6 @@ module.exports = async function handler(req, res) {
   }
 };
 module.exports.runIncrementalCopySync = runIncrementalCopySync;
+module.exports.runScheduledLandingPageSync = runScheduledLandingPageSync;
 module.exports.autoCaptureMessengerContactsBatch = autoCaptureMessengerContactsBatch;
 module.exports.handleMessengerWebhookPayload_ = handleMessengerWebhookPayload_;

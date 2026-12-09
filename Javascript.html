@@ -2107,10 +2107,33 @@
       badgeEl.className = 'lp-badge ' + (errCount > 0 ? 'lp-badge-error' : (lastRunIso ? 'lp-badge-active' : 'lp-badge-disabled'));
       badgeEl.textContent = statusLabel;
     }
+    var autoSync = (statusRes && statusRes.autoSync) || {};
+    var lastAuto = autoSync.lastAutoRun || null;
+    var lastManual = autoSync.lastManualRun || null;
+    var lastAutoTxt = (lastAuto && (lastAuto.finishedAt || lastAuto.startedAt))
+      ? new Date(lastAuto.finishedAt || lastAuto.startedAt).toLocaleString()
+      : 'Not yet run';
+    var nextAutoTxt = autoSync.nextExpectedRun
+      ? new Date(autoSync.nextExpectedRun).toLocaleString()
+      : '—';
+    var lastManualTxt = (lastManual && (lastManual.finishedAt || lastManual.startedAt))
+      ? new Date(lastManual.finishedAt || lastManual.startedAt).toLocaleString()
+      : 'Not yet run';
     if (metaEl) {
       metaEl.hidden = false;
-      metaEl.innerHTML = '<span><strong>Last run:</strong> ' + escapeHtml(lastRunTxt) + '</span><span><strong>Current scope:</strong> ' + escapeHtml(activeLabel) + '</span>';
+      metaEl.innerHTML =
+        '<span><strong>Auto Sync:</strong> <span class="lp-badge lp-badge-active" style="font-size:11px;padding:1px 7px;">' + (autoSync.enabled !== false ? 'ON' : 'OFF') + '</span></span>' +
+        '<span><strong>Schedule:</strong> ' + escapeHtml(autoSync.scheduleLabel || 'Every 5 minutes') + '</span>' +
+        '<span><strong>Last automatic sync:</strong> ' + escapeHtml(lastAutoTxt) + '</span>' +
+        '<span><strong>Next expected sync:</strong> ' + escapeHtml(nextAutoTxt) + '</span>' +
+        '<span><strong>Last manual sync:</strong> ' + escapeHtml(lastManualTxt) + '</span>' +
+        '<span><strong>Current scope:</strong> ' + escapeHtml(activeLabel) + '</span>';
     }
+    var failedList = (runRes && Array.isArray(runRes.failedSources) && runRes.failedSources.length)
+      ? runRes.failedSources
+      : reg.filter(function (x) { return Number(x.errors || 0) > 0 || x.lastError; }).map(function (x) {
+          return { key: x.key, label: x.label || x.key, reason: x.lastError || 'Source sync error' };
+        });
     if (metEl) {
       metEl.innerHTML =
         '<span class="lp-metric-chip">Rows discovered: <strong>' + discovered + '</strong></span>' +
@@ -2118,7 +2141,13 @@
         '<span class="lp-metric-chip">Promoted: <strong>' + promoted + '</strong></span>' +
         '<span class="lp-metric-chip">Enriched: <strong>' + enriched + '</strong></span>' +
         '<span class="lp-metric-chip">Skipped: <strong>' + skipped + '</strong></span>' +
-        '<span class="lp-metric-chip">Errors: <strong>' + errCount + '</strong></span>';
+        '<span class="lp-metric-chip">Errors: <strong>' + errCount + '</strong></span>' +
+        (failedList.length
+          ? '<div style="flex-basis:100%;margin-top:6px;padding:8px 10px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;font-size:12px;">' +
+              '<strong>Failed sources (' + failedList.length + '):</strong> ' +
+              failedList.map(function (f) { return escapeHtml((f.label || f.key) + ': ' + sanitizeItLpError_(f.reason)); }).join(' · ') +
+            '</div>'
+          : '');
     }
     if (resEl && runRes) {
       resEl.hidden = false;
@@ -2295,14 +2324,15 @@
       if (refBtn) refBtn.disabled = false;
       IT_LP_LAST_RUN_ = res || null;
       if (!res || !res.ok) {
+        var errMsg = (res && res.busy) ? 'Landing Page sync is already running.' : sanitizeItLpError_(res && res.error);
         if (resEl) {
           resEl.hidden = false;
-          resEl.style.background = '#fef2f2';
-          resEl.style.border = '1px solid #fecaca';
-          resEl.style.color = '#991b1b';
-          resEl.textContent = sanitizeItLpError_(res && res.error);
+          resEl.style.background = (res && res.busy) ? '#fffbeb' : '#fef2f2';
+          resEl.style.border = (res && res.busy) ? '1px solid #fde68a' : '1px solid #fecaca';
+          resEl.style.color = (res && res.busy) ? '#92400e' : '#991b1b';
+          resEl.textContent = errMsg;
         }
-        showToast(sanitizeItLpError_(res && res.error), true);
+        showToast(errMsg, !(res && res.busy));
         return;
       }
       renderItLandingPageSync_(null, res);

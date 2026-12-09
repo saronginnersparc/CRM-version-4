@@ -1,9 +1,13 @@
 <!-- @module Analytics & Storage | Admin Database & Storage monitor, Archive preview/transfer, and resumable mirror progress UI. | Dependencies: api/rpc.js, Copy CRM bridge -->
 <script>
   /* ===================== ADMIN: DATABASE & STORAGE ===================== */
+  function canManageDbStorageUi_() {
+    return (typeof isItRole === 'function' && isItRole()) || (typeof isAdminRole === 'function' && isAdminRole());
+  }
+
   function loadDatabaseStoragePage() {
-    if (typeof isItRole !== 'function' || !isItRole()) {
-      showToast('Admin access required.', true);
+    if (!canManageDbStorageUi_()) {
+      showToast('Database & Storage access is restricted to IT and Admin accounts.', true);
       return;
     }
     var tbody = document.getElementById('db-tables-tbody');
@@ -72,8 +76,89 @@
     if (res.backupSheet) {
       var nameEl = document.getElementById('db-sheet-name');
       var linkEl = document.getElementById('db-sheet-link');
-      if (nameEl) nameEl.textContent = res.backupSheet.name || 'Google Spreadsheet Archive';
+      if (nameEl) nameEl.textContent = res.backupSheet.name || 'Backup Google Spreadsheet';
       if (linkEl && res.backupSheet.url) linkEl.href = res.backupSheet.url;
+    }
+
+    // Card 1: Supabase Usage & Egress
+    var eg = res.egress || {};
+    var egBadge = document.getElementById('db-egress-badge');
+    var egBody = document.getElementById('db-egress-body');
+    if (eg.available) {
+      var thr = String(eg.thresholdStatus || 'Healthy');
+      if (egBadge) {
+        egBadge.textContent = thr;
+        egBadge.style.background = thr === 'Healthy' ? '#e8f7ef' : (thr === 'Watch' ? '#fef3c7' : '#fee2e2');
+        egBadge.style.color = thr === 'Healthy' ? '#1b7a46' : (thr === 'Watch' ? '#92400e' : '#991b1b');
+      }
+      var cyStart = eg.billingCycleStart ? new Date(eg.billingCycleStart).toLocaleDateString() : '—';
+      var cyReset = eg.resetDate ? new Date(eg.resetDate).toLocaleDateString() : '—';
+      var daysTxt = eg.daysUntilReset != null ? (eg.daysUntilReset + ' days') : '—';
+      if (egBody) {
+        egBody.innerHTML =
+          '<div>Used: <strong>' + Number(eg.usedGb || 0).toFixed(2) + ' GB</strong> · Included quota: <strong>' + Number(eg.quotaGb || 0).toFixed(2) + ' GB</strong></div>' +
+          '<div>Remaining: <strong>' + (eg.remainingGb != null ? Number(eg.remainingGb).toFixed(2) + ' GB' : '—') + '</strong> · Usage: <strong>' + Number(eg.percentUsed || 0).toFixed(1) + '%</strong></div>' +
+          '<div>Billing cycle start: <strong>' + dbEsc_(cyStart) + '</strong> · Usage resets: <strong>' + dbEsc_(cyReset) + '</strong> (' + dbEsc_(daysTxt) + ')</div>' +
+          '<div>Plan: <strong>' + dbEsc_(eg.plan || 'Unknown') + '</strong> · ' + dbEsc_(eg.restrictionBehavior || '') + '</div>' +
+          (eg.thresholdWarning ? '<div style="margin-top:4px;color:#991b1b;font-weight:600;">' + dbEsc_(eg.thresholdWarning) + '</div>' : '');
+      }
+    } else {
+      if (egBadge) {
+        egBadge.textContent = 'Unavailable';
+        egBadge.style.background = '#f1f5f9';
+        egBadge.style.color = '#475569';
+      }
+      if (egBody) {
+        egBody.innerHTML = '<div><strong>Usage data unavailable</strong></div>' +
+          '<div style="font-size:11.5px;">' + dbEsc_(eg.reason || 'Official Supabase Management API credentials not configured.') + '</div>';
+      }
+    }
+
+    // Card 2: Automatic Backup Sync
+    var abs = res.automaticBackupSync || {};
+    var absBadge = document.getElementById('db-auto-sync-badge');
+    var absDetails = document.getElementById('db-auto-sync-details');
+    if (absBadge) {
+      var stTxt = abs.status || 'Healthy';
+      absBadge.textContent = stTxt;
+      absBadge.style.background = stTxt === 'Healthy' || stTxt === 'Running' ? '#e8f7ef' : (stTxt === 'Delayed' ? '#fef3c7' : '#fee2e2');
+      absBadge.style.color = stTxt === 'Healthy' || stTxt === 'Running' ? '#1b7a46' : (stTxt === 'Delayed' ? '#92400e' : '#991b1b');
+    }
+    if (absDetails) {
+      var lr = abs.lastResult || {};
+      absDetails.innerHTML =
+        '<div>Status: <strong>' + dbEsc_(abs.enabled !== false ? 'ON' : 'OFF') + ' (' + dbEsc_(abs.status || 'Healthy') + ')</strong></div>' +
+        '<div>Schedule: <strong>' + dbEsc_(abs.scheduleLabel || abs.schedule || 'Daily at 00:00 UTC') + '</strong></div>' +
+        '<div>Last automatic run: <strong>' + dbEsc_(abs.lastAutoRun ? new Date(abs.lastAutoRun).toLocaleString() : 'Not yet run') + '</strong></div>' +
+        '<div>Next expected run: <strong>' + dbEsc_(abs.nextExpectedRun ? new Date(abs.nextExpectedRun).toLocaleString() : '—') + '</strong></div>' +
+        '<div>Last result: <strong>Inserted ' + Number(lr.inserted || 0) + ' · Updated ' + Number(lr.updated || 0) + ' · Unchanged ' + Number(lr.unchanged || 0) + ' · Rejected ' + Number(lr.rejected || 0) + '</strong></div>' +
+        '<div>Last manual run: <strong>' + dbEsc_(abs.lastManualRun ? new Date(abs.lastManualRun).toLocaleString() : 'Not yet run') + '</strong></div>';
+    }
+
+    // Card 3 & 4: Backup Last Mirrored & Fallback Readiness
+    var fr = res.fallbackReadiness || {};
+    var lastMirEl = document.getElementById('db-sheet-last-mirrored');
+    if (lastMirEl) {
+      lastMirEl.textContent = 'Last successfully mirrored: ' + (fr.lastMirroredAt ? new Date(fr.lastMirroredAt).toLocaleString() : 'Not yet synced');
+    }
+    var fbBadge = document.getElementById('db-fallback-badge');
+    var fbDetails = document.getElementById('db-fallback-details');
+    var fbBtn = document.getElementById('db-fallback-toggle-btn');
+    if (fbBadge) {
+      var fbStatus = fr.emergencyMode ? 'Emergency Active' : (fr.status || 'Stale');
+      fbBadge.textContent = fbStatus;
+      fbBadge.style.background = fr.emergencyMode ? '#fef3c7' : (fr.ready ? '#e8f7ef' : '#fee2e2');
+      fbBadge.style.color = fr.emergencyMode ? '#92400e' : (fr.ready ? '#1b7a46' : '#991b1b');
+    }
+    if (fbDetails) {
+      fbDetails.innerHTML =
+        '<div>Backup fallback: <strong>' + dbEsc_(fr.status || 'Stale') + '</strong></div>' +
+        '<div>Backup freshness: <strong>' + dbEsc_(fr.freshnessLabel || 'Not yet synced') + '</strong></div>' +
+        '<div>Emergency read-only mode: <strong>' + (fr.emergencyMode ? 'ON (Reading Google Sheets)' : 'OFF (Normal Supabase)') + '</strong></div>';
+    }
+    if (fbBtn) {
+      fbBtn.dataset.enabled = fr.emergencyMode ? '1' : '0';
+      fbBtn.textContent = fr.emergencyMode ? 'Disable Emergency Mode' : 'Enable Emergency Mode';
     }
 
     var tables = stats.tables || [];
@@ -124,7 +209,7 @@
   }
 
   function runDbArchivePreview() {
-    if (typeof isItRole !== 'function' || !isItRole()) return;
+    if (!canManageDbStorageUi_()) return;
     var args = dbRetentionArgs_();
     var box = document.getElementById('db-preview-result');
     var btn = document.getElementById('db-preview-btn');
@@ -163,7 +248,7 @@
   }
 
   function runDbArchiveTransfer() {
-    if (typeof isItRole !== 'function' || !isItRole()) return;
+    if (!canManageDbStorageUi_()) return;
     var args = dbRetentionArgs_();
     if (!confirm('Transfer eligible records older than the selected cutoff to the Backup Spreadsheet and delete them from Supabase?')) {
       return;
@@ -242,7 +327,7 @@
     showToast('Sync stopped: ' + msg, true);
   }
   function runDbBackupSync(fullSync) {
-    if (typeof isItRole !== 'function' || !isItRole() || DB_SYNC_.running || DB_SYNC_.paused) return;
+    if (!canManageDbStorageUi_() || DB_SYNC_.running || DB_SYNC_.paused) return;
     if (fullSync === true && !confirm('Run a full re-sync of all rows of the enabled mirror tables into the configured destination?')) return;
     DB_SYNC_.running = true; DB_SYNC_.paused = false; DB_SYNC_.fullSync = fullSync === true;
     DB_SYNC_.tot = { inserted: 0, updated: 0, unchanged: 0 }; DB_SYNC_.retries = 0;
@@ -266,7 +351,7 @@
       dbSyncStep_();
     }
   }  function toggleDbAutoArchive() {
-    if (typeof isItRole !== 'function' || !isItRole()) return;
+    if (!canManageDbStorageUi_()) return;
     var btn = document.getElementById('db-auto-archive-btn');
     var nextEnabled = !(btn && btn.dataset.enabled === '1');
     if (btn) btn.disabled = true;
@@ -285,5 +370,29 @@
         showToast((err && err.message) || String(err), true);
       })
       .setAutoArchiveSettings(CURRENT_USER && CURRENT_USER.email, nextEnabled);
+  }
+  function toggleDbEmergencyFallback() {
+    if (!canManageDbStorageUi_()) return;
+    var btn = document.getElementById('db-fallback-toggle-btn');
+    var nextEnabled = !(btn && btn.dataset.enabled === '1');
+    if (nextEnabled && !confirm('Enable Emergency Backup Data Mode? CRM Leads will read from Google Sheets (read-only) while writes stay paused/Supabase-only.')) {
+      return;
+    }
+    if (btn) btn.disabled = true;
+    google.script.run
+      .withSuccessHandler(function (res) {
+        if (btn) btn.disabled = false;
+        if (!res || !res.ok) {
+          showToast((res && res.error) || 'Failed to update Emergency Fallback Mode.', true);
+          return;
+        }
+        showToast('Emergency Backup Data Mode ' + (nextEnabled ? 'enabled.' : 'disabled.'));
+        loadDatabaseStoragePage();
+      })
+      .withFailureHandler(function (err) {
+        if (btn) btn.disabled = false;
+        showToast((err && err.message) || String(err), true);
+      })
+      .setBackupFallbackMode(CURRENT_USER && CURRENT_USER.calendarToken, nextEnabled);
   }
 </script>
