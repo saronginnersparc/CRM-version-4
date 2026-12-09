@@ -4088,37 +4088,9 @@
     if (btn) btn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
   }
 
-  function closeGfbMoreMenu_() {
-    var menu = document.getElementById('gfb-more-menu');
-    var btn = document.getElementById('gfb-more-menu-btn');
-    if (menu) menu.hidden = true;
-    if (btn) btn.setAttribute('aria-expanded', 'false');
-  }
-
-  function toggleGfbMoreMenu_(event) {
-    if (event && event.stopPropagation) event.stopPropagation();
-    closeGfbAddMenu_();
-    var menu = document.getElementById('gfb-more-menu');
-    var btn = document.getElementById('gfb-more-menu-btn');
-    if (!menu) return;
-    var nextOpen = !!menu.hidden;
-    menu.hidden = !nextOpen;
-    if (btn) btn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
-  }
-
-  function openGfbPrevImportDetails_() {
-    var det = document.getElementById('gfb-prev-import-details');
-    if (!det) return;
-    det.hidden = false;
-    det.open = true;
-    if (det.scrollIntoView) det.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  }
-
   document.addEventListener('click', function (ev) {
     var wrap = document.getElementById('gfb-add-menu-wrap');
     if (wrap && !wrap.contains(ev.target)) closeGfbAddMenu_();
-    var moreWrap = document.getElementById('gfb-more-menu-wrap');
-    if (moreWrap && !moreWrap.contains(ev.target)) closeGfbMoreMenu_();
   });
 
   function openGfbSingleModal_(pageObj) {
@@ -4210,80 +4182,72 @@
     var list = q ? GLOBAL_FB_PAGES_.filter(function (p) {
       return (String(p.name || '') + ' ' + String(p.id || '')).toLowerCase().indexOf(q) >= 0;
     }) : GLOBAL_FB_PAGES_;
-    var listEl = document.getElementById('gfb-stats-bar');
-    if (listEl) {
-      var readyCnt = 0, validCnt = 0, expiredCnt = 0, permCnt = 0, reconnectCnt = 0, notSubCnt = 0;
-      GLOBAL_FB_PAGES_.forEach(function (p) {
-        var cls = String(p.classification || '').toUpperCase();
-        var ts = String(p.tokenStatus || '');
-        if (p.readyForAutoCapture || p.readiness === 'Ready for Auto-Capture') readyCnt++;
-        if (ts === 'Valid' || ts === 'Connected') validCnt++;
-        if (cls === 'EXPIRED' || ts === 'Expired') expiredCnt++;
-        else if (cls === 'PERMISSION MISSING' || p.readiness === 'Permissions Missing') permCnt++;
-        else if (ts === 'Reconnect Required' || ts === 'Invalid' || ts === 'Token Invalid' || ts === 'Missing Token') reconnectCnt++;
-        if (p.webhookStatus === 'Not Subscribed' || p.webhookStatus === 'Webhook Not Subscribed') notSubCnt++;
-      });
-      listEl.innerHTML =
-        '<span>' + GLOBAL_FB_PAGES_.length + ' Pages</span>' +
-        '<span style="color:#166534;">Live Capture Active: ' + readyCnt + '</span>' +
-        '<span style="color:#166534;">Connected: ' + validCnt + '</span>' +
-        '<span style="color:#991b1b;">Access Problems: ' + expiredCnt + '</span>' +
-        '<span style="color:#b45309;">Permission Issues: ' + permCnt + '</span>' +
-        '<span style="color:#991b1b;">Reconnect Needed: ' + reconnectCnt + '</span>';
-    }
-    var accessIssueCnt = expiredCnt + permCnt + reconnectCnt;
-    var fixBtn = document.getElementById('gfb-fix-access-btn');
-    var warnBanner = document.getElementById('gfb-access-warning-banner');
-    var warnTxt = document.getElementById('gfb-access-warning-text');
-    if (fixBtn) fixBtn.hidden = (accessIssueCnt === 0);
-    if (warnBanner) warnBanner.hidden = (accessIssueCnt === 0);
-    if (warnTxt && accessIssueCnt > 0) {
-      warnTxt.textContent = accessIssueCnt + (accessIssueCnt === 1 ? ' Page Needs Access Update' : ' Pages Need Access Update');
-    }
-    if (sum) sum.textContent = list.length + ' of ' + GLOBAL_FB_PAGES_.length + ' Page(s)';
-    if (!list.length) {
-      body.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:18px;color:var(--text-soft);">No Facebook Pages found.</td></tr>';
-      return;
-    }
-    var plainReason = function (p) {
-      var cls = String(p.classification || '').toUpperCase();
-      var r = String(p.failureReason || '');
-      if (cls === 'EXPIRED' || /expired/i.test(r)) return 'Facebook access expired — reconnect needed';
-      if (cls === 'REVOKED' || /revoked|invalidated|190/i.test(r)) return 'Facebook access expired or was revoked';
-      if (cls === 'PERMISSION MISSING' || /permission/i.test(r)) return 'Missing Messenger permissions';
-      if (cls === 'PAGE ACCESS REMOVED' || /removed|inaccessible/i.test(r)) return 'Page access removed or unavailable';
-      if (cls === 'WRONG APP') return 'Connected to a different Facebook app';
-      if (/not subscribed/i.test(r)) return 'Messenger capture setup needed';
-      return r;
-    };
-    body.innerHTML = list.map(function (p, idx) {
+
+    var classifyPage = function (p) {
       var cls = String(p.classification || '').toUpperCase();
       var tokHealth = p.tokenHealth || p.tokenStatus || 'Unchecked';
       var tokLabel = (tokHealth === 'Valid' || p.tokenStatus === 'Connected') ? 'Connected'
         : ((tokHealth === 'Reconnect Required' || cls === 'PAGE ACCESS REMOVED' || cls === 'USER SESSION INVALID' || cls === 'MANUAL RECONNECT REQUIRED' || p.tokenStatus === 'Missing Token')
           ? 'Reconnect Needed'
           : 'Access Problem');
-      var tokTone = tokLabel === 'Connected' ? 'green'
-        : (tokHealth === 'Expiring Soon' ? 'yellow' : 'red');
-
       var whLabel = p.webhookStatus === 'Subscribed'
         ? ((p.permissionsOk === false || cls === 'PERMISSION MISSING' || tokLabel !== 'Connected') ? 'Needs Attention' : 'Active')
         : ((p.webhookStatus === 'Unchecked' || p.webhookStatus === 'Not Checked' || p.webhookStatus === 'Not Subscribed' || p.webhookStatus === 'Webhook Not Subscribed')
           ? ((tokLabel !== 'Connected' || p.permissionsOk === false || cls === 'PERMISSION MISSING') ? 'Needs Attention' : 'Not Setup')
           : 'Needs Attention');
-      var whTone = whLabel === 'Active' ? 'green'
-        : (whLabel === 'Not Setup' ? 'gray' : 'red');
-      var whTitle = whLabel === 'Active'
-        ? 'New Messenger conversations from this Page can be captured automatically by CRM.'
-        : (whLabel === 'Not Setup' ? 'Live Messenger capture is not set up for this Page yet.' : 'Live Messenger capture needs attention (access or permission issue).');
+      var r = String(p.failureReason || '');
+      var isDisabled = String(p.status || '').toLowerCase() === 'inactive';
+      var isSyncing = !!(GFB_BACKFILL_ACTIVE_ && GFB_BACKFILL_LAST_STATE_ && String(GFB_BACKFILL_LAST_STATE_.currentPageId || '') === String(p.id || ''));
+      var hasIssue = !isDisabled && (tokLabel !== 'Connected' || cls === 'PERMISSION MISSING' || p.permissionsOk === false || whLabel === 'Needs Attention' || whLabel === 'Not Setup');
+      var statusLabel = isDisabled ? 'Disabled' : (isSyncing ? 'Syncing' : (hasIssue ? 'Needs Fix' : 'Ready'));
+      var statusTone = statusLabel === 'Ready' ? 'green' : (statusLabel === 'Syncing' ? 'yellow' : (statusLabel === 'Needs Fix' ? 'red' : 'gray'));
 
+      var reason = '';
+      var fixAction = 'Reconnect';
+      if (statusLabel === 'Needs Fix') {
+        if (cls === 'EXPIRED' || /expired/i.test(r)) { reason = 'Facebook access expired'; fixAction = 'Reconnect'; }
+        else if (cls === 'REVOKED' || /revoked|invalidated|190/i.test(r)) { reason = 'Reconnect Page'; fixAction = 'Reconnect'; }
+        else if (cls === 'PERMISSION MISSING' || /permission/i.test(r) || p.permissionsOk === false) { reason = 'Messenger permission missing'; fixAction = 'Fix'; }
+        else if (cls === 'PAGE ACCESS REMOVED' || /removed|inaccessible/i.test(r)) { reason = 'Page no longer accessible'; fixAction = 'Reconnect'; }
+        else if (whLabel === 'Not Setup' || whLabel === 'Needs Attention' || /not subscribed/i.test(r)) { reason = 'Setup incomplete'; fixAction = 'Fix'; }
+        else { reason = 'Reconnect Page'; fixAction = 'Reconnect'; }
+      }
+      return {
+        statusLabel: statusLabel,
+        statusTone: statusTone,
+        reason: reason,
+        fixAction: fixAction,
+        tokLabel: tokLabel,
+        whLabel: whLabel
+      };
+    };
+
+    var listEl = document.getElementById('gfb-stats-bar');
+    if (listEl) {
+      var readyCnt = 0, needsFixCnt = 0;
+      GLOBAL_FB_PAGES_.forEach(function (p) {
+        var info = classifyPage(p);
+        if (info.statusLabel === 'Ready') readyCnt++;
+        else if (info.statusLabel === 'Needs Fix') needsFixCnt++;
+      });
+      listEl.innerHTML =
+        '<span>' + GLOBAL_FB_PAGES_.length + ' Pages</span>' +
+        '<span style="color:#166534;">Ready: ' + readyCnt + '</span>' +
+        '<span style="color:' + (needsFixCnt > 0 ? '#991b1b' : '#475569') + ';">Needs Fix: ' + needsFixCnt + '</span>';
+    }
+    if (sum) sum.textContent = list.length + ' of ' + GLOBAL_FB_PAGES_.length + ' Page(s)';
+    if (!list.length) {
+      body.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:18px;color:var(--text-soft);">No Facebook Pages found.</td></tr>';
+      return;
+    }
+    body.innerHTML = list.map(function (p, idx) {
+      var info = classifyPage(p);
       var safeId = escapeHtml(p.id).replace(/'/g, '&#39;');
       var safeName = escapeHtml(p.name).replace(/'/g, '&#39;');
       var detailId = 'gfb-row-detail-' + idx;
-      var friendlyReason = plainReason(p);
 
       var captureItems = [
-        '<span>Last capture: <strong>' + escapeHtml(p.lastCaptureAt ? formatItDateTime_(p.lastCaptureAt) : '—') + '</strong></span>',
+        '<span>Last sync: <strong>' + escapeHtml(p.lastCaptureAt ? formatItDateTime_(p.lastCaptureAt) : '—') + '</strong></span>',
         '<span>Conversations checked: <strong>' + Number(p.conversationsScanned || 0) + '</strong></span>',
         '<span>New leads: <strong>' + Number(p.leadsCreated || 0) + '</strong></span>',
         '<span>Existing leads updated: <strong>' + Number(p.contactsEnriched || 0) + '</strong></span>',
@@ -4292,22 +4256,30 @@
         '<span>Errors: <strong>' + Number(p.errors || 0) + '</strong></span>'
       ];
       var techItems = [
-        '<span>Last connection check: <strong>' + escapeHtml(p.lastVerifiedAt ? formatItDateTime_(p.lastVerifiedAt) : '—') + '</strong></span>',
-        '<span>Page access status: <strong>' + escapeHtml(tokLabel) + '</strong></span>',
-        '<span>Messenger status: <strong>' + escapeHtml(whLabel) + '</strong></span>',
-        '<span>Webhook: <strong>' + escapeHtml(p.webhookStatus || 'Not Checked') + '</strong></span>'
+        '<span>Access state: <strong>' + escapeHtml(info.tokLabel) + '</strong></span>',
+        '<span>Messenger state: <strong>' + escapeHtml(info.whLabel) + '</strong></span>',
+        '<span>Webhook / subscription: <strong>' + escapeHtml(p.webhookStatus || 'Not Checked') + '</strong></span>',
+        '<span>Last connection check: <strong>' + escapeHtml(p.lastVerifiedAt ? formatItDateTime_(p.lastVerifiedAt) : '—') + '</strong></span>'
       ];
-      if (p.expiresAt) techItems.push('<span>Expires: <strong>' + escapeHtml(p.expiresAt === 'Never' ? 'Never' : formatItDateTime_(p.expiresAt)) + '</strong></span>');
-      if (p.errorCode) techItems.push('<span>Graph code: <strong>' + escapeHtml(p.errorCode + (p.errorSubcode ? '/' + p.errorSubcode : '')) + '</strong></span>');
-      if (friendlyReason) techItems.push('<span>Note: ' + escapeHtml(friendlyReason) + '</span>');
+      if (p.expiresAt) techItems.push('<span>Expiry: <strong>' + escapeHtml(p.expiresAt === 'Never' ? 'Never' : formatItDateTime_(p.expiresAt)) + '</strong></span>');
+      if (p.errorCode) techItems.push('<span>Graph error code: <strong>' + escapeHtml(p.errorCode + (p.errorSubcode ? '/' + p.errorSubcode : '')) + '</strong></span>');
 
       var detailHtml =
         '<div id="' + detailId + '" class="gfb-row-detail" hidden>' +
-          '<div><div class="gfb-row-detail-title">Capture Stats</div><div class="gfb-row-detail-list">' + captureItems.join('') + '</div></div>' +
+          '<div><div class="gfb-row-detail-title">Contact Sync Stats</div><div class="gfb-row-detail-list">' + captureItems.join('') + '</div></div>' +
           '<div><div class="gfb-row-detail-title">Technical Details</div><div class="gfb-row-detail-list">' + techItems.join('') + '</div></div>' +
         '</div>';
 
-      return '<tr>' +
+      var statusCellHtml = gfbBadge_(info.statusLabel, info.statusTone) +
+        (info.reason ? '<div class="gfb-row-reason">' + escapeHtml(info.reason) + '</div>' : '');
+
+      var actionBtns = (info.statusLabel === 'Needs Fix'
+        ? '<button type="button" class="btn btn-outline btn-sm" style="color:#991b1b;border-color:#fca5a5;" onclick="openGfbRefreshTokensModal_(\'' + safeId + '\')">' + escapeHtml(info.fixAction) + '</button>'
+        : '') +
+        '<button type="button" class="btn btn-outline btn-sm" onclick="editGlobalFbPage(\'' + safeId + '\')">Edit</button>' +
+        '<button type="button" class="btn btn-outline btn-sm" style="color:#b91c1c;" onclick="disconnectGlobalFbPage(\'' + safeId + '\',\'' + safeName + '\')">Remove</button>';
+
+      return '<tr' + (info.statusLabel === 'Needs Fix' ? ' class="gfb-row-needs-fix"' : '') + '>' +
         '<td style="color:#64748b;font-weight:700;">' + (idx + 1) + '</td>' +
         '<td>' +
           '<button type="button" class="gfb-row-toggle" aria-expanded="false" aria-controls="' + detailId + '" onclick="toggleGfbRowDetail_(this,\'' + detailId + '\')">' +
@@ -4317,14 +4289,9 @@
           detailHtml +
         '</td>' +
         '<td><code>' + escapeHtml(p.id) + '</code></td>' +
-        '<td>' + gfbBadge_(tokLabel, tokTone) + '</td>' +
-        '<td title="' + escapeHtml(whTitle) + '">' + gfbBadge_(whLabel, whTone) + '</td>' +
+        '<td>' + statusCellHtml + '</td>' +
         '<td>' + Number(p.assignedAgentsCount || 0) + ' agent(s)</td>' +
-        '<td style="white-space:nowrap;display:flex;gap:4px;">' +
-          '<button type="button" class="btn btn-outline btn-sm" onclick="verifyGlobalFbPage(\'' + safeId + '\')">Check Connection</button>' +
-          '<button type="button" class="btn btn-outline btn-sm" onclick="editGlobalFbPage(\'' + safeId + '\')">Edit</button>' +
-          '<button type="button" class="btn btn-outline btn-sm" style="color:#b91c1c;" onclick="disconnectGlobalFbPage(\'' + safeId + '\',\'' + safeName + '\')">Remove</button>' +
-        '</td>' +
+        '<td style="white-space:nowrap;display:flex;gap:4px;">' + actionBtns + '</td>' +
       '</tr>';
     }).join('');
   }
@@ -4517,23 +4484,6 @@
     }
   }
 
-  function viewLastGfbBackfill_() {
-    if (!GFB_BACKFILL_LAST_STATE_) return;
-    clearGfbBackfillAutoHide_();
-    var card = document.getElementById('gfb-backfill-progress-card');
-    var det = document.getElementById('gfb-prev-import-details');
-    var hideBtn = document.getElementById('gfb-bf-hide-btn');
-    if (card) {
-      card.classList.remove('is-fading-out');
-      card.hidden = false;
-    }
-    if (det && Array.isArray(GFB_BACKFILL_LAST_STATE_.results)) {
-      det.hidden = false;
-      det.open = true;
-    }
-    if (hideBtn) hideBtn.hidden = false;
-  }
-
   function scheduleGfbBackfillAutoHide_(st, extra) {
     clearGfbBackfillAutoHide_();
     if (!isGfbCompletedState_(st, extra)) return;
@@ -4593,7 +4543,7 @@
     var ageTxt = gfbFormatAgeSeconds_(st.lastProgressAt);
     var subText = '';
     if (extra && extra.preChecking) {
-      subText = 'Checking all Page connections before scanning…';
+      subText = 'Checking connected Pages…';
     } else if (extra && extra.recoveringMessage) {
       subText = extra.recoveringMessage + (ageTxt ? ' · Last progress: ' + ageTxt : '');
     } else if (st.done) {
@@ -4604,14 +4554,15 @@
         (ageTxt ? ' · Last progress: ' + ageTxt : '');
     }
 
-    setText('gfb-bf-title', st.done ? '✓ Old Messenger Contacts Import Completed' : 'Importing Old Messenger Contacts');
+    setText('gfb-bf-title', st.done ? '✓ Messenger Contact Sync Completed' : 'Syncing Messenger Contacts');
     setText('gfb-bf-sub', subText);
     setText('gfb-bf-pct', pct + '%');
     var fill = document.getElementById('gfb-bf-fill');
     if (fill && fill.style) fill.style.width = pct + '%';
 
     setText('gfb-bf-metrics',
-      'Conversations Checked: ' + Number(st.conversationsScanned || 0).toLocaleString() +
+      'Pages Checked: ' + proc.toLocaleString() +
+      ' | Conversations Checked: ' + Number(st.conversationsScanned || 0).toLocaleString() +
       ' | Messages Checked: ' + Number(st.messagesScanned || 0).toLocaleString() +
       ' | New CRM Leads: ' + Number(st.leadsCreated || 0).toLocaleString() +
       ' | Existing Leads Updated: ' + Number(st.leadsUpdated || 0).toLocaleString() +
@@ -4621,35 +4572,6 @@
       ' | Errors: ' + Number(st.errors || 0).toLocaleString()
     );
 
-    if (st.done) {
-      var det = document.getElementById('gfb-prev-import-details');
-      var sum = document.getElementById('gfb-backfill-summary');
-      var body = document.getElementById('gfb-backfill-body');
-      if (det) {
-        det.hidden = false;
-        det.open = false;
-      }
-      if (sum) sum.textContent = 'Previous Import Result · ' + proc + ' checked · ' + Number(st.skippedPages || 0) +
-        ' skipped · ' + Number(st.leadsCreated || 0) + ' new · ' + Number(st.leadsUpdated || 0) + ' updated';
-      if (body && Array.isArray(st.results)) {
-        body.innerHTML = st.results.map(function (r, i) {
-          var rawStatus = String(r.status || '');
-          var friendlyStatus = /Token Invalid/i.test(rawStatus) ? 'Skipped — Page Access Invalid'
-            : (/Skipped/i.test(rawStatus) ? rawStatus
-            : (/Failed/i.test(rawStatus) ? 'Issue Found' : rawStatus));
-          var rawReason = String(r.reason || '');
-          var friendlyReason = /190|invalid|revoked/i.test(rawReason) ? 'Facebook access expired or was revoked'
-            : (/inactive/i.test(rawReason) ? 'Page is inactive'
-            : (rawReason || '—'));
-          var techNote = (rawReason && rawReason !== friendlyReason)
-            ? '<details style="font-size:10.5px;color:#64748b;margin-top:2px;"><summary style="cursor:pointer;">Technical Details</summary><div>' + escapeHtml(rawReason) + '</div></details>'
-            : '';
-          return '<tr><td>' + (i + 1) + '</td><td><strong>' + escapeHtml(r.name || r.id) + '</strong></td>' +
-            '<td>' + escapeHtml(friendlyStatus) + '</td><td>' + Number(r.checked || 0) + '</td><td>' +
-            Number((r.leadsCreated || 0) + (r.leadsUpdated || 0)) + '</td><td>' + escapeHtml(friendlyReason) + techNote + '</td></tr>';
-        }).join('');
-      }
-    }
     if (isCompleted) {
       scheduleGfbBackfillAutoHide_(st, extra);
     } else {
@@ -4663,7 +4585,7 @@
     GFB_BACKFILL_RETRIES_ = 0;
     startGfbHeartbeatTimer_();
     var btn = document.getElementById('gfb-backfill-btn');
-    if (btn) { btn.disabled = true; btn.textContent = 'Checking & Importing…'; }
+    if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
     if (restart) {
       renderGfbBackfillProgress_({ done: false, eligiblePages: 1, pagesProcessed: 0 }, { preChecking: true });
     }
@@ -4671,13 +4593,13 @@
     function finishRun(btnLabel) {
       GFB_BACKFILL_ACTIVE_ = false;
       stopGfbHeartbeatTimer_();
-      if (btn) { btn.disabled = false; btn.textContent = btnLabel || 'Import Old Messenger Contacts'; }
+      if (btn) { btn.disabled = false; btn.textContent = btnLabel || 'Sync Messenger Contacts'; }
     }
 
     function recoverFromCheckpoint(err) {
       if (!isGfbRecoverableErr_(err) || GFB_BACKFILL_RETRIES_ >= 5) {
         clearGfbBackfillAutoHide_();
-        finishRun('Import Old Messenger Contacts');
+        finishRun('Sync Messenger Contacts');
         var card = document.getElementById('gfb-backfill-progress-card');
         if (card) card.classList.add('is-error');
         onError(err);
@@ -4697,7 +4619,7 @@
               : 'Messenger scan was interrupted. Resuming from the last saved checkpoint…'
           });
           if (statusRes.state.done) {
-            finishRun('Import Old Messenger Contacts');
+            finishRun('Sync Messenger Contacts');
             loadGlobalFbPages_(false);
             return;
           }
@@ -4711,8 +4633,8 @@
     function nextStep(isFirst) {
       google.script.run.withSuccessHandler(function (res) {
         if (!res || !res.ok || !res.state) {
-          finishRun('Import Old Messenger Contacts');
-          showToast((res && res.error) || 'Messenger contact import failed.', true);
+          finishRun('Sync Messenger Contacts');
+          showToast((res && res.error) || 'Messenger contact sync failed.', true);
           return;
         }
         GFB_BACKFILL_RETRIES_ = 0;
@@ -4721,9 +4643,9 @@
           nextStep(false);
           return;
         }
-        finishRun('Import Old Messenger Contacts');
+        finishRun('Sync Messenger Contacts');
         loadGlobalFbPages_(false);
-        showToast('Import complete: ' + Number(res.state.leadsCreated || 0) + ' new CRM leads, ' + Number(res.state.leadsUpdated || 0) + ' existing leads updated.');
+        showToast('Sync complete: ' + Number(res.state.leadsCreated || 0) + ' new CRM leads, ' + Number(res.state.leadsUpdated || 0) + ' existing leads updated.');
       }).withFailureHandler(function (err) {
         recoverFromCheckpoint(err);
       }).runMessengerBackfillStep(CURRENT_USER && CURRENT_USER.calendarToken, { restart: !!isFirst });

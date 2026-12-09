@@ -1758,42 +1758,28 @@
               <h1>Facebook &amp; Messenger Integration</h1>
               <button type="button" class="btn btn-outline" id="gfb-guide-btn" style="padding:5px 10px;font-size:12px;" onclick="openModal('modal-gfb-guide')">? Module Guide</button>
             </div>
-            <p class="subtitle">Manage Facebook Page connections, Messenger contact imports, live capture, and Agent assignments.</p>
+            <p class="subtitle">Manage Facebook Pages and sync Messenger contact information to CRM.</p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-            <button type="button" class="btn btn-outline" id="gfb-fix-access-btn" hidden style="color:#b91c1c;border-color:#fca5a5;" title="Updates Facebook Page access credentials without changing Page ownership or Agent assignments." onclick="openGfbRefreshTokensModal_()">Fix Page Access</button>
-            <button type="button" class="btn btn-primary" id="gfb-backfill-btn" title="Scans previous Messenger conversations and imports contact information that leads already provided in chat." onclick="runItMessengerBackfill()">Import Old Messenger Contacts</button>
+            <button type="button" class="btn btn-primary" id="gfb-backfill-btn" onclick="runItMessengerBackfill()">Sync Messenger Contacts</button>
             <div class="gfb-add-menu-wrap" id="gfb-add-menu-wrap">
-              <button type="button" class="btn btn-outline" id="gfb-add-menu-btn" title="Connects another Facebook Page to the CRM." aria-haspopup="menu" aria-expanded="false" onclick="toggleGfbAddMenu_(event)">+ Add Facebook Page &#9662;</button>
+              <button type="button" class="btn btn-outline" id="gfb-add-menu-btn" aria-haspopup="menu" aria-expanded="false" onclick="toggleGfbAddMenu_(event)">+ Add Facebook Page &#9662;</button>
               <div id="gfb-add-menu" class="gfb-add-menu" role="menu" hidden>
                 <button type="button" role="menuitem" class="gfb-add-menu-item" onclick="openGfbSingleModal_()">Add Single Page</button>
                 <button type="button" role="menuitem" class="gfb-add-menu-item" onclick="openGfbBulkModal_()">Bulk Add Pages</button>
               </div>
             </div>
-            <div class="gfb-add-menu-wrap" id="gfb-more-menu-wrap">
-              <button type="button" class="btn btn-outline" id="gfb-more-menu-btn" aria-haspopup="menu" aria-expanded="false" onclick="toggleGfbMoreMenu_(event)">More &#9662;</button>
-              <div id="gfb-more-menu" class="gfb-add-menu" role="menu" hidden>
-                <button type="button" role="menuitem" class="gfb-add-menu-item" onclick="closeGfbMoreMenu_();loadGlobalFbPages_(true)">Check All Page Connections</button>
-                <button type="button" role="menuitem" class="gfb-add-menu-item" onclick="closeGfbMoreMenu_();openGfbRefreshTokensModal_()">Update Page Access</button>
-                <button type="button" role="menuitem" class="gfb-add-menu-item" onclick="closeGfbMoreMenu_();openGfbPrevImportDetails_()">Technical Details</button>
-              </div>
-            </div>
           </div>
         </div>
 
-        <div id="gfb-access-warning-banner" hidden style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px;padding:10px 14px;background:#fef2f2;border:1px solid #fecaca;border-radius:10px;color:#991b1b;font-size:13px;font-weight:700;">
-          <span id="gfb-access-warning-text">0 Pages Need Access Update</span>
-          <button type="button" class="btn btn-outline btn-sm" style="color:#991b1b;border-color:#fca5a5;" onclick="openGfbRefreshTokensModal_()">Fix Page Access</button>
-        </div>
-
-        <div id="gfb-stats-bar" style="display:flex;flex-wrap:wrap;gap:12px;margin-bottom:14px;padding:12px 16px;background:#f8fafc;border:1px solid var(--border);border-radius:10px;font-size:13px;font-weight:600;color:var(--text);">
-          <span>Loading Page connection summary…</span>
+        <div id="gfb-stats-bar" style="display:flex;flex-wrap:wrap;gap:14px;margin-bottom:14px;padding:12px 16px;background:#f8fafc;border:1px solid var(--border);border-radius:10px;font-size:13px;font-weight:600;color:var(--text);">
+          <span>Loading Facebook Pages…</span>
         </div>
 
         <div id="gfb-backfill-progress-card" class="card it-sync-progress-card" hidden>
           <div class="it-sync-progress-head">
             <div>
-              <div id="gfb-bf-title" class="it-sync-progress-title">Importing Old Messenger Contacts</div>
+              <div id="gfb-bf-title" class="it-sync-progress-title">Syncing Messenger Contacts</div>
               <div id="gfb-bf-sub" class="it-sync-progress-sub">Preparing…</div>
             </div>
             <div style="display:flex;align-items:center;gap:8px;">
@@ -1804,21 +1790,6 @@
           <div class="it-progress-track"><div id="gfb-bf-fill" class="it-progress-fill" style="width:0%"></div></div>
           <div id="gfb-bf-metrics" class="it-sync-live-counts"></div>
         </div>
-
-        <details id="gfb-prev-import-details" hidden style="margin-bottom:16px;background:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:10px 14px;">
-          <summary style="cursor:pointer;font-size:13px;font-weight:700;color:var(--navy-dark);">Previous Import Result (Technical Details)</summary>
-          <div id="gfb-backfill-report" style="margin-top:10px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
-              <strong id="gfb-backfill-summary" style="font-size:13px;color:var(--text-soft);">Previous Import Results</strong>
-            </div>
-            <div class="table-wrap" style="max-height:260px;overflow:auto;">
-              <table>
-                <thead><tr><th>#</th><th>Page</th><th>Connection Status</th><th>Conversations Checked</th><th>Contacts Found</th><th>Result / Issue</th></tr></thead>
-                <tbody id="gfb-backfill-body"></tbody>
-              </table>
-            </div>
-          </div>
-        </details>
 
         <div class="search-bar" style="margin-bottom:12px;align-items:center;">
           <input type="search" id="gfb-dir-search" placeholder="Search connected Pages by name or ID..." oninput="renderGlobalFbPagesDirectory_()">
@@ -1852,16 +1823,15 @@
               <thead>
                 <tr>
                   <th>#</th>
-                  <th>Page Name</th>
+                  <th>Facebook Page</th>
                   <th>Page ID</th>
-                  <th>Page Access</th>
-                  <th title="New Messenger conversations from this Page can be captured automatically by CRM.">Live Messenger Capture</th>
+                  <th>Status</th>
                   <th>Assigned Agents</th>
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody id="gfb-dir-body">
-                <tr><td colspan="7" style="text-align:center;padding:20px;color:var(--text-soft);">Loading Facebook Pages…</td></tr>
+                <tr><td colspan="6" style="text-align:center;padding:20px;color:var(--text-soft);">Loading Facebook Pages…</td></tr>
               </tbody>
             </table>
           </div>
@@ -2148,15 +2118,15 @@
           <h3 style="margin:0 0 8px;font-size:14px;">Historical Import vs. Live Capture</h3>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;">
             <div style="padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--bg-soft,#f8fafc);">
-              <div style="font-weight:700;margin-bottom:4px;">Import Old Messenger Contacts <span class="lp-badge lp-badge-disabled">Manual action</span></div>
+              <div style="font-weight:700;margin-bottom:4px;">Sync Messenger Contacts <span class="lp-badge lp-badge-disabled">Manual action</span></div>
               <p style="margin:0 0 6px;color:var(--text-soft);">Scans previous Messenger conversations and finds contact information that leads already provided.</p>
               <div style="font-size:12px;">Can capture: <strong>Name</strong>, <strong>Phone</strong>, <strong>Email</strong></div>
               <div style="font-size:12px;margin-top:4px;">Result: Creates or updates CRM leads in <code>GMerged_Leads</code>.</div>
             </div>
             <div style="padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--bg-soft,#f8fafc);">
               <div style="font-weight:700;margin-bottom:4px;">Live Messenger Capture <span class="lp-badge lp-badge-active">Automatic process</span></div>
-              <p style="margin:0 0 6px;color:var(--text-soft);">Captures contact information from NEW Messenger conversations going forward. Interns do not need to manually run this every time.</p>
-              <div style="font-size:12px;">If status is <span class="lp-badge lp-badge-active">Active</span>, the Page is ready for automatic future Messenger capture.</div>
+              <p style="margin:0 0 6px;color:var(--text-soft);">Captures contact information from NEW Messenger conversations automatically going forward. Interns do not need to manually run this every time.</p>
+              <div style="font-size:12px;">When Page status is <span class="lp-badge lp-badge-active">Ready</span>, the Page can capture Messenger contacts automatically.</div>
             </div>
           </div>
         </div>
@@ -2165,7 +2135,7 @@
           <h3 style="margin:0 0 8px;font-size:14px;">Buttons</h3>
           <div style="display:grid;gap:8px;">
             <div>
-              <strong>Import Old Messenger Contacts</strong> — Use when you want CRM to scan previous Messenger conversations and import contact information.
+              <strong>Sync Messenger Contacts</strong> — Use when you want CRM to scan previous Messenger conversations and import contact information.
               <ol style="margin:4px 0 0;padding-left:18px;font-size:12.5px;color:var(--text-soft);">
                 <li>CRM checks Page access automatically</li>
                 <li>Valid Pages are scanned</li>
@@ -2176,13 +2146,10 @@
               </ol>
             </div>
             <div>
-              <strong>Fix Page Access</strong> — Only shown when one or more Pages have an access problem. Use when a Facebook Page cannot be accessed by CRM (access expired, access was revoked, permission changed, or Page requires reconnection).
-            </div>
-            <div>
               <strong>+ Add Facebook Page</strong> — Use when a new Facebook Page needs to be connected to CRM.
             </div>
             <div>
-              <strong>Check Connection</strong> — Per-Page action. Use when you want to verify one specific Facebook Page.
+              <strong>Reconnect / Fix</strong> — Shown only on rows marked <strong>Needs Fix</strong> when CRM cannot access or scan that Page.
             </div>
           </div>
         </div>
@@ -2190,10 +2157,9 @@
         <div class="card" style="padding:12px 14px;margin:0;">
           <h3 style="margin:0 0 8px;font-size:14px;">Table Columns</h3>
           <div style="display:grid;gap:6px;font-size:12.5px;">
-            <div><strong>Page Name:</strong> Facebook Page connected to CRM.</div>
+            <div><strong>Facebook Page:</strong> Facebook Page connected to CRM (click the arrow beside the Page name to view Contact Sync Stats and Technical Details).</div>
             <div><strong>Page ID:</strong> Unique Facebook Page ID.</div>
-            <div><strong>Page Access:</strong> Shows whether CRM can currently access the Page — <span class="lp-badge lp-badge-active">Connected</span> <span class="lp-badge lp-badge-error">Access Problem</span> <span class="lp-badge lp-badge-mapping">Reconnect Needed</span></div>
-            <div><strong>Live Messenger Capture:</strong> Shows whether NEW Messenger conversations can be automatically captured — <span class="lp-badge lp-badge-active">Active</span> <span class="lp-badge lp-badge-disabled">Not Setup</span> <span class="lp-badge lp-badge-mapping">Needs Attention</span></div>
+            <div><strong>Status:</strong> <span class="lp-badge lp-badge-active">Ready</span> <span class="lp-badge lp-badge-mapping">Syncing</span> <span class="lp-badge lp-badge-error">Needs Fix</span> <span class="lp-badge lp-badge-disabled">Disabled</span></div>
             <div><strong>Assigned Agents:</strong> Shows which CRM Agent(s) are associated with the Facebook Page.</div>
           </div>
         </div>
@@ -2204,20 +2170,19 @@
             <li>Check whether the Facebook Page already exists in the list.</li>
             <li>If new, click <strong>+ Add Facebook Page</strong>.</li>
             <li>Assign the correct Agent(s).</li>
-            <li>Check that <strong>Page Access = Connected</strong>.</li>
-            <li>Check that <strong>Live Messenger Capture = Active</strong>.</li>
-            <li>If historical contacts need to be imported, click <strong>Import Old Messenger Contacts</strong>.</li>
-            <li>Review the result counters: New CRM Leads, Existing Leads Updated, Phones Found, Emails Found, Duplicates Avoided, Errors.</li>
+            <li>Check that <strong>Status = Ready</strong>.</li>
+            <li>If historical contacts need to be synced, click <strong>Sync Messenger Contacts</strong>.</li>
+            <li>If a Page shows <strong>Needs Fix</strong>, click <strong>Reconnect</strong> or <strong>Fix</strong> on that row.</li>
+            <li>Review the result counters: New CRM Leads, Existing Leads Updated, Phone Numbers Found, Emails Found, Duplicates Avoided, Errors.</li>
           </ol>
         </div>
 
         <div class="card" style="padding:12px 14px;margin:0;">
           <h3 style="margin:0 0 8px;font-size:14px;">Troubleshooting Guide</h3>
           <div style="display:grid;gap:8px;font-size:12.5px;">
-            <div><strong>Page Access Problem:</strong> Use <strong>Fix Page Access</strong> or <strong>Check Connection</strong>.</div>
-            <div><strong>Live Messenger Capture Not Active:</strong> Check Page Access, Messenger permission, and webhook/subscription status in Technical Details.</div>
-            <div><strong>Historical Import Finds 0 Contacts:</strong> Possible reasons: no contact information was provided in messages, Page was skipped, access problem, Messenger history not available, contact already exists, or duplicate prevented.</div>
-            <div><strong>Page Missing From Import:</strong> Check whether Page access is valid first.</div>
+            <div><strong>Page Shows Needs Fix:</strong> Click <strong>Reconnect</strong> or <strong>Fix</strong> on that row, or expand the row to inspect Technical Details.</div>
+            <div><strong>Sync Finds 0 Contacts:</strong> Possible reasons: no contact information was provided in messages, Page was skipped, access problem, Messenger history not available, contact already exists, or duplicate prevented.</div>
+            <div><strong>Page Missing From Sync:</strong> Check whether the Page status is <strong>Ready</strong> first.</div>
           </div>
         </div>
 
@@ -2249,7 +2214,7 @@
         </div>
 
         <div style="font-size:12px;color:var(--text-soft);padding:2px 4px;">
-          Advanced diagnostics (Graph error codes, token state, webhook status, last verification, and last import details) are kept under <strong>Technical Details</strong> in the row expander or <strong>More &#9662;</strong> menu.
+          Advanced diagnostics (Graph error codes, token state, webhook status, last verification, and expiry) are kept under <strong>Technical Details</strong> inside each Page&apos;s row expander.
         </div>
       </div>
       <div class="modal-actions" style="margin-top:12px;">

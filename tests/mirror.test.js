@@ -3026,39 +3026,45 @@ test('Facebook Pages Plain-Language UI & Auto-Hide Completed Import Banner', () 
   const stylesHtml = fs.readFileSync(path.join(__dirname, '../Styles.html'), 'utf8');
   const jsHtml = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
 
-  // Verify All Pages & View last backfill removed from primary toolbar; Fix Page Access hidden by default; More menu added
+  // Only 2 primary actions in toolbar; global Verify/Update/More/Previous Import Result removed
   assert.doesNotMatch(indexHtml, /id="gfb-view-last-backfill-btn"/);
   assert.doesNotMatch(indexHtml, /id="gfb-verify-all-btn"/);
-  assert.match(indexHtml, /id="gfb-fix-access-btn"[^>]*hidden/);
-  assert.match(indexHtml, /id="gfb-backfill-btn"[^>]*>Import Old Messenger Contacts<\/button>/);
+  assert.doesNotMatch(indexHtml, /id="gfb-refresh-tokens-btn"/);
+  assert.doesNotMatch(indexHtml, /id="gfb-fix-access-btn"/);
+  assert.doesNotMatch(indexHtml, /id="gfb-more-menu-btn"/);
+  assert.doesNotMatch(indexHtml, /Check All Page Connections/);
+  assert.doesNotMatch(indexHtml, /id="gfb-prev-import-details"/);
+  assert.match(indexHtml, /id="gfb-backfill-btn"[^>]*>Sync Messenger Contacts<\/button>/);
   assert.match(indexHtml, /id="gfb-add-menu-btn"[^>]*>\+ Add Facebook Page/);
-  assert.match(indexHtml, /id="gfb-more-menu-btn"/);
-  assert.match(indexHtml, /Check All Page Connections/);
-  assert.match(indexHtml, /Update Page Access/);
-  assert.match(indexHtml, /Technical Details/);
-  assert.match(indexHtml, /<details id="gfb-prev-import-details" hidden/);
 
   // Auto-hide 15s & plain-language progress/summary labels
   assert.match(indexHtml, /id="gfb-bf-hide-btn"/);
   assert.match(stylesHtml, /\.it-sync-progress-card\.is-fading-out\b/);
+  assert.match(stylesHtml, /\.gfb-row-needs-fix\b/);
   assert.match(jsHtml, /function scheduleGfbBackfillAutoHide_\(st, extra\)/);
   assert.match(jsHtml, /hideGfbBackfillCard_\(\);\s*\}, 15000\);/);
   assert.match(jsHtml, /function isGfbCompletedState_\(st, extra\)/);
   assert.match(jsHtml, /status === 'ERROR' \|\| status === 'PAUSED' \|\| status === 'CANCELLED' \|\| status === 'RUNNING'/);
-  assert.match(jsHtml, /Importing Old Messenger Contacts/);
-  assert.match(jsHtml, /Checking all Page connections before scanning/);
+  assert.match(jsHtml, /Syncing Messenger Contacts/);
+  assert.match(jsHtml, /Messenger Contact Sync Completed/);
+  assert.match(jsHtml, /Checking connected Pages/);
+  assert.match(jsHtml, /Pages Checked:/);
   assert.match(jsHtml, /Existing Leads Updated:/);
   assert.match(jsHtml, /Duplicates Avoided:/);
-  assert.match(jsHtml, /Live Capture Active:/);
+  assert.match(jsHtml, /Ready:/);
+  assert.match(jsHtml, /Needs Fix:/);
 
-  // Single row expander, 7 columns (Connection Status removed), Live Messenger Capture, Check Connection button
-  assert.match(indexHtml, /<th>Page Access<\/th>\s*<th[^>]*>Live Messenger Capture<\/th>\s*<th>Assigned Agents<\/th>\s*<th>Actions<\/th>/);
-  assert.match(jsHtml, /'Active'/);
-  assert.match(jsHtml, /'Not Setup'/);
-  assert.match(jsHtml, /'Needs Attention'/);
+  // Single Status column (6 columns total), contextual Reconnect/Fix only when needed, no Check Connection button
+  assert.match(indexHtml, /<th>Facebook Page<\/th>\s*<th>Page ID<\/th>\s*<th>Status<\/th>\s*<th>Assigned Agents<\/th>\s*<th>Actions<\/th>/);
+  assert.doesNotMatch(indexHtml, /<th>Page Access<\/th>/);
+  assert.doesNotMatch(indexHtml, /<th>Live Messenger Capture<\/th>/);
+  assert.doesNotMatch(jsHtml, /Check Connection<\/button>/);
+  assert.match(jsHtml, /statusLabel = isDisabled \? 'Disabled' : \(isSyncing \? 'Syncing' : \(hasIssue \? 'Needs Fix' : 'Ready'\)\)/);
+  assert.match(jsHtml, /gfb-row-needs-fix/);
+  assert.match(jsHtml, /Contact Sync Stats/);
+  assert.match(jsHtml, /Technical Details/);
   assert.match(jsHtml, /class="gfb-row-toggle"/);
   assert.match(jsHtml, /function toggleGfbRowDetail_\(btn, detailId\)/);
-  assert.match(jsHtml, /Check Connection<\/button>/);
 });
 
 test('Messenger Lead Capture: progressive enrichment, Page->Agent assignment, error classification, webhook, backfill, and GMerged_Leads mirror', async () => {
@@ -3334,7 +3340,7 @@ test('Landing Page Monitor Dashboard UI & Temporary GA Navigation Hide for Agent
 test('Facebook Page Token Health, Error 190 Subcodes, /me/accounts Pagination, Safe Replacement, and UI', async () => {
   const indexHtml = fs.readFileSync(path.join(__dirname, '../Index.html'), 'utf8');
   const jsHtml = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
-  assert.match(indexHtml, /id="gfb-fix-access-btn"/);
+  assert.match(jsHtml, /openGfbRefreshTokensModal_/);
   assert.match(indexHtml, /id="modal-gfb-reconnect"/);
   assert.match(jsHtml, /function submitGfbRefreshAllTokens_\(\)/);
   assert.match(jsHtml, /Reconnect Needed/);
@@ -3611,7 +3617,7 @@ test('IT Navigation Rename, IT MONITORING Removal & Facebook/Messenger Module Gu
   // Part 1: Renamed sidebar item, page title, and subtitle
   assert.match(indexHtml, /id="nav-it-fb-pages"[\s\S]*?Facebook &amp; Messenger Integration\s*<\/div>/);
   assert.match(indexHtml, /id="page-it-fb-pages"[\s\S]*?<h1>Facebook &amp; Messenger Integration<\/h1>/);
-  assert.match(indexHtml, /Manage Facebook Page connections, Messenger contact imports, live capture, and Agent assignments\./);
+  assert.match(indexHtml, /Manage Facebook Pages and sync Messenger contact information to CRM\./);
 
   // Part 2: Redundant IT MONITORING label removed while keeping IT nav items
   assert.doesNotMatch(indexHtml, /id="it-only-label"/);
@@ -3625,11 +3631,9 @@ test('IT Navigation Rename, IT MONITORING Removal & Facebook/Messenger Module Gu
   assert.match(indexHtml, /id="modal-gfb-guide"[\s\S]*?Facebook &amp; Messenger Integration Guide/);
   assert.match(indexHtml, /What this module is for/);
   assert.match(indexHtml, /Historical Import vs\. Live Capture/);
-  assert.match(indexHtml, /Import Old Messenger Contacts/);
-  assert.match(indexHtml, /Live Messenger Capture/);
-  assert.match(indexHtml, /Fix Page Access/);
+  assert.match(indexHtml, /Sync Messenger Contacts/);
   assert.match(indexHtml, /\+ Add Facebook Page/);
-  assert.match(indexHtml, /Check Connection/);
+  assert.match(indexHtml, /Reconnect \/ Fix/);
   assert.match(indexHtml, /Table Columns/);
   assert.match(indexHtml, /Recommended Workflow/);
   assert.match(indexHtml, /Troubleshooting Guide/);
