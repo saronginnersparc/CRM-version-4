@@ -3942,3 +3942,193 @@ test('Bulk Add Facebook Pages: auto-verifies imported/updated Pages via verifySi
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
   }
 });
+
+
+test('Savia 3-Page isolation: editing 696491667437385 preserves 117931431221545 and 538348702701580 tokens, readiness, and expiresAt', async () => {
+  const env = {
+    SUPABASE_URL: 'https://source.invalid',
+    SUPABASE_SERVICE_ROLE_KEY: 'fixture-key',
+    SESSION_SECRET: 'savia-isolation-secret',
+    META_APP_ID: '123456',
+    META_APP_SECRET: 'app-secret'
+  };
+  const oldEnv = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
+  const rpcPath = require.resolve('../api/rpc');
+  const prevRpc = require.cache[rpcPath];
+  const prevFetch = global.fetch;
+
+  const fbLog = [
+    {
+      _sheet_row: 101,
+      db_updated_at: '2026-12-09T11:04:24.495Z',
+      submission: JSON.stringify({
+        __type: 'facebook-page-config',
+        archivedAt: '__config__',
+        id: '117931431221545',
+        name: 'Savia Parkway Tanza Cavite',
+        accessToken: 'TOK_CAVITE_VALID',
+        version: 'v26.0',
+        status: 'active',
+        classification: 'VALID',
+        tokenStatus: 'Valid',
+        tokenHealth: 'Valid',
+        permissionsOk: true,
+        webhookStatus: 'Subscribed',
+        readiness: 'Ready for Auto-Capture',
+        readyForAutoCapture: true,
+        expiresAt: 'Never',
+        lastVerifiedAt: '2026-12-09T11:04:24.495Z'
+      })
+    },
+    {
+      _sheet_row: 102,
+      db_updated_at: '2026-12-09T11:00:29.105Z',
+      submission: JSON.stringify({
+        __type: 'facebook-page-config',
+        archivedAt: '__config__',
+        id: '538348702701580',
+        name: 'Savia  Parkway Tanza by Annie & Manny',
+        accessToken: 'TOK_ANNIE_VALID',
+        version: 'v26.0',
+        status: 'active',
+        classification: 'VALID',
+        tokenStatus: 'Valid',
+        tokenHealth: 'Valid',
+        permissionsOk: true,
+        webhookStatus: 'Subscribed',
+        readiness: 'Ready for Auto-Capture',
+        readyForAutoCapture: true,
+        expiresAt: '2027-02-01T00:00:00.000Z',
+        lastVerifiedAt: '2026-12-09T11:00:29.105Z'
+      })
+    },
+    {
+      _sheet_row: 103,
+      db_updated_at: '2026-12-09T11:24:03.780Z',
+      submission: JSON.stringify({
+        __type: 'facebook-page-config',
+        archivedAt: '__config__',
+        id: '696491667437385',
+        name: 'Savia Parkway',
+        accessToken: 'TOK_SAVIA_OLD_EXPIRED',
+        version: 'v26.0',
+        status: 'active',
+        classification: 'EXPIRED',
+        tokenStatus: 'Expired',
+        tokenHealth: 'Expired',
+        permissionsOk: false,
+        webhookStatus: 'Not Checked',
+        readiness: 'Expired',
+        readyForAutoCapture: false,
+        expiresAt: '',
+        lastVerifiedAt: '2026-12-09T11:24:03.780Z'
+      })
+    }
+  ];
+
+  const itRow = [{ rowId: 1, name: 'IT User', email: 'it@test.com', pin: '3333', role: 'IT', status: 'Active' }];
+
+  try {
+    Object.assign(process.env, env);
+    delete require.cache[rpcPath];
+
+    global.fetch = async (url, opts = {}) => {
+      const u = String(url);
+      const method = (opts.method || 'GET').toUpperCase();
+      const jsonRes = (data, status = 200) => ({ ok: status < 400, status, headers: { get: () => null }, text: async () => JSON.stringify(data), json: async () => data });
+      if (u.includes('/rest/v1/Admin_Accounts')) return jsonRes(itRow);
+      if (u.includes('/rest/v1/Agent_Accounts')) return jsonRes([]);
+      if (u.includes('/rest/v1/FB_Page_Access')) return jsonRes([]);
+      if (u.includes('/rest/v1/System_Logs')) return jsonRes([]);
+      if (u.includes('/rest/v1/Facebook_Post_Log')) {
+        if (method === 'PATCH') {
+          const m = u.match(/_sheet_row=eq\.(\d+)/);
+          const sr = m ? Number(m[1]) : 0;
+          const body = JSON.parse(opts.body);
+          const idx = fbLog.findIndex(r => r._sheet_row === sr);
+          if (idx >= 0) fbLog[idx] = { ...fbLog[idx], ...body };
+          return jsonRes([fbLog[idx]]);
+        }
+        return jsonRes(fbLog);
+      }
+      if (u.includes('graph.facebook.com') && u.includes('/debug_token')) {
+        return jsonRes({
+          data: {
+            is_valid: true,
+            app_id: '123456',
+            expires_at: 1800000000,
+            scopes: ['pages_show_list', 'pages_messaging', 'pages_manage_metadata', 'pages_read_engagement']
+          }
+        });
+      }
+      if (u.includes('graph.facebook.com') && u.includes('696491667437385?fields=id,name')) {
+        return jsonRes({ id: '696491667437385', name: 'Savia Parkway' });
+      }
+      if (u.includes('graph.facebook.com') && u.includes('538348702701580?fields=id,name')) {
+        return jsonRes({ id: '538348702701580', name: 'Savia  Parkway Tanza by Annie & Manny' });
+      }
+      if (u.includes('graph.facebook.com') && u.includes('/permissions')) {
+        return jsonRes({ data: [{ permission: 'pages_messaging', status: 'granted' }] });
+      }
+      if (u.includes('graph.facebook.com') && u.includes('/subscribed_apps')) {
+        if (method === 'POST') return jsonRes({ success: true });
+        return jsonRes({ data: [{ id: '123456', subscribed_fields: ['messages'] }] });
+      }
+      if (u.includes('graph.facebook.com') && u.includes('/conversations')) {
+        return jsonRes({ data: [] });
+      }
+      return jsonRes({});
+    };
+
+    const handler = require('../api/rpc');
+    const callRpc = (method, args = []) => new Promise(resolve => {
+      handler({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+    const itTok = (await callRpc('loginWithPin', ['it@test.com', '3333'])).calendarToken;
+
+    // 1. Edit ONLY 696491667437385 with a fresh token
+    const saveRes = await callRpc('connectFacebookPage', [itTok, {
+      id: '696491667437385',
+      name: 'Savia Parkway',
+      accessToken: 'TOK_SAVIA_NEW_VALID',
+      version: 'v26.0',
+      status: 'active'
+    }]);
+    assert.equal(saveRes.ok, true);
+    assert.equal(saveRes.page.id, '696491667437385');
+    assert.equal(saveRes.page.readyForAutoCapture, true);
+    assert.equal(saveRes.page.webhookStatus, 'Subscribed');
+    assert.ok(saveRes.page.expiresAt && saveRes.page.expiresAt !== '');
+
+    // 2. Verify the other 2 Savia Pages in Facebook_Post_Log were NEVER touched
+    const caviteCfg = JSON.parse(fbLog.find(r => r._sheet_row === 101).submission);
+    const annieCfg = JSON.parse(fbLog.find(r => r._sheet_row === 102).submission);
+    const saviaCfg = JSON.parse(fbLog.find(r => r._sheet_row === 103).submission);
+    assert.equal(caviteCfg.accessToken, 'TOK_CAVITE_VALID');
+    assert.equal(caviteCfg.expiresAt, 'Never');
+    assert.equal(annieCfg.accessToken, 'TOK_ANNIE_VALID');
+    assert.equal(annieCfg.expiresAt, '2027-02-01T00:00:00.000Z');
+    assert.equal(saviaCfg.accessToken, 'TOK_SAVIA_NEW_VALID');
+
+    // 3. Cached directory load (verifyLive = false) must preserve all 3 Pages' persisted Ready state & expiresAt
+    const dir = await callRpc('getFacebookPagesDirectory', [itTok, false]);
+    assert.equal(dir.ok, true);
+    const byId = new Map(dir.pages.map(p => [p.id, p]));
+    assert.equal(byId.get('117931431221545').readyForAutoCapture, true);
+    assert.equal(byId.get('117931431221545').webhookStatus, 'Subscribed');
+    assert.equal(byId.get('117931431221545').expiresAt, 'Never');
+    assert.equal(byId.get('538348702701580').readyForAutoCapture, true);
+    assert.equal(byId.get('538348702701580').expiresAt, '2027-02-01T00:00:00.000Z');
+    assert.equal(byId.get('696491667437385').readyForAutoCapture, true);
+    assert.equal(byId.get('696491667437385').webhookStatus, 'Subscribed');
+
+    // 4. Verify single Page check preserves existing accessToken and expiresAt even if debug_token returns null
+    const singleVerify = await callRpc('verifySingleFacebookPage', [itTok, '538348702701580']);
+    assert.equal(singleVerify.ok, true);
+    assert.equal(JSON.parse(fbLog.find(r => r._sheet_row === 102).submission).accessToken, 'TOK_ANNIE_VALID');
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});

@@ -4118,6 +4118,19 @@ async function loadAllFacebookPages() {
             : [],
           verifiedAt: String(cfg.verifiedAt || ''),
           connectedAt: String(cfg.connectedAt || cfg.verifiedAt || ''),
+          classification: String(cfg.classification || ''),
+          tokenStatus: String(cfg.tokenStatus || ''),
+          tokenHealth: String(cfg.tokenHealth || ''),
+          permissionsOk: cfg.permissionsOk !== undefined ? Boolean(cfg.permissionsOk) : Boolean(cfg.accessToken),
+          webhookStatus: String(cfg.webhookStatus || ''),
+          readiness: String(cfg.readiness || ''),
+          readyForAutoCapture: Boolean(cfg.readyForAutoCapture),
+          errorCode: Number(cfg.errorCode || 0),
+          errorSubcode: Number(cfg.errorSubcode || 0),
+          expiresAt: String(cfg.expiresAt || ''),
+          scopes: Array.isArray(cfg.scopes) ? cfg.scopes.slice() : [],
+          lastVerifiedAt: String(cfg.lastVerifiedAt || cfg.verifiedAt || ''),
+          failureReason: String(cfg.failureReason || ''),
           _sheet_row: r._sheet_row
         });
       } catch (ignore) {}
@@ -4781,6 +4794,51 @@ function verifyItRoleForFbPages_(token) {
   return { email: String(session.email || '').trim().toLowerCase(), role: 'it' };
 }
 
+function buildFbPageReadinessMeta_(readiness, fallbackPrev) {
+  const r = readiness || {};
+  const isValid = String(r.classification || '').toUpperCase() === 'VALID';
+  const fallbackExp = isValid && fallbackPrev && fallbackPrev.expiresAt ? String(fallbackPrev.expiresAt) : '';
+  return {
+    classification: String(r.classification || ''),
+    tokenStatus: String(r.tokenStatus || ''),
+    tokenHealth: String(r.tokenHealth || r.tokenStatus || ''),
+    permissionsOk: r.permissionsOk !== false,
+    webhookStatus: String(r.webhookStatus || 'Not Checked'),
+    readiness: String(r.readiness || ''),
+    readyForAutoCapture: Boolean(r.readyForAutoCapture),
+    errorCode: Number(r.errorCode || 0),
+    errorSubcode: Number(r.errorSubcode || 0),
+    expiresAt: String(r.expiresAt || fallbackExp || ''),
+    scopes: Array.isArray(r.scopes) ? r.scopes.slice() : [],
+    lastVerifiedAt: String(r.lastVerifiedAt || new Date().toISOString()),
+    failureReason: String(r.failureReason || '')
+  };
+}
+
+async function persistFbPageReadinessMetadata_(pageRow, readiness) {
+  if (!pageRow || !pageRow._sheet_row || !pageRow.id) return;
+  const meta = buildFbPageReadinessMeta_(readiness, pageRow);
+  const nowIso = meta.lastVerifiedAt || new Date().toISOString();
+  const cfgObj = {
+    __type: 'facebook-page-config',
+    archivedAt: '__config__',
+    id: String(pageRow.id),
+    name: String(pageRow.name || ''),
+    accessToken: String(pageRow.accessToken || ''),
+    version: String(pageRow.version || 'v26.0'),
+    status: String(pageRow.status || 'active'),
+    agentEmails: Array.isArray(pageRow.agentEmails) ? pageRow.agentEmails.slice() : [],
+    verifiedAt: nowIso,
+    connectedAt: String(pageRow.connectedAt || pageRow.verifiedAt || nowIso),
+    ...meta
+  };
+  await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(pageRow._sheet_row))}`, {
+    method: 'PATCH',
+    body: { submission: JSON.stringify(cfgObj), db_updated_at: nowIso }
+  });
+  invalidateMemo('fbPages:');
+}
+
 async function connectFacebookPage(token, data) {
   try {
     const user = verifyItRoleForFbPages_(token);
@@ -4819,6 +4877,9 @@ async function connectFacebookPage(token, data) {
 
     const pageName = String(body.name || inputName).trim();
     const nowIso = new Date().toISOString();
+    const rawNewToken = String(input.accessToken || '').trim();
+    const readiness = await verifyFacebookPageReadiness_({ id, version, accessToken, status });
+    const meta = buildFbPageReadinessMeta_(readiness, rawNewToken ? null : prev);
     const cfgObj = {
       __type: 'facebook-page-config',
       archivedAt: '__config__',
@@ -4828,8 +4889,9 @@ async function connectFacebookPage(token, data) {
       version,
       status,
       agentEmails: prev && Array.isArray(prev.agentEmails) ? prev.agentEmails : [],
-      verifiedAt: nowIso,
-      connectedAt: (prev && (prev.connectedAt || prev.verifiedAt)) || nowIso
+      verifiedAt: meta.lastVerifiedAt || nowIso,
+      connectedAt: (prev && (prev.connectedAt || prev.verifiedAt)) || nowIso,
+      ...meta
     };
 
     if (prev && prev._sheet_row) {
@@ -4846,7 +4908,6 @@ async function connectFacebookPage(token, data) {
     await syncFbPageAccessRow_(id, pageName, user.email);
     invalidateMemo('fbPages:');
 
-    const readiness = await verifyFacebookPageReadiness_({ id, version, accessToken, status });
     return {
       ok: true,
       action: prev ? 'updated' : 'added',
@@ -4856,10 +4917,19 @@ async function connectFacebookPage(token, data) {
         status,
         version,
         hasToken: true,
-        tokenStatus: readiness.tokenStatus,
-        webhookStatus: readiness.webhookStatus,
-        readiness: readiness.readiness,
-        readyForAutoCapture: readiness.readyForAutoCapture
+        classification: meta.classification,
+        tokenStatus: meta.tokenStatus,
+        tokenHealth: meta.tokenHealth,
+        permissionsOk: meta.permissionsOk,
+        webhookStatus: meta.webhookStatus,
+        readiness: meta.readiness,
+        readyForAutoCapture: meta.readyForAutoCapture,
+        errorCode: meta.errorCode,
+        errorSubcode: meta.errorSubcode,
+        expiresAt: meta.expiresAt,
+        scopes: meta.scopes,
+        lastVerifiedAt: meta.lastVerifiedAt,
+        failureReason: meta.failureReason
       }
     };
   } catch (e) {
@@ -4984,6 +5054,8 @@ async function bulkImportFacebookPages(token, rawJson, versionInput) {
       }
       seenBatch.add(id);
       const prev = byId.get(id);
+      const readiness = await verifyFacebookPageReadiness_({ id, version, accessToken, status });
+      const meta = buildFbPageReadinessMeta_(readiness, null);
       const cfgObj = {
         __type: 'facebook-page-config',
         archivedAt: '__config__',
@@ -4993,8 +5065,9 @@ async function bulkImportFacebookPages(token, rawJson, versionInput) {
         version,
         status,
         agentEmails: prev && Array.isArray(prev.agentEmails) ? prev.agentEmails : [],
-        verifiedAt: nowIso,
-        connectedAt: (prev && (prev.connectedAt || prev.verifiedAt)) || nowIso
+        verifiedAt: meta.lastVerifiedAt || nowIso,
+        connectedAt: (prev && (prev.connectedAt || prev.verifiedAt)) || nowIso,
+        ...meta
       };
       try {
         if (prev && prev._sheet_row) {
@@ -5008,7 +5081,6 @@ async function bulkImportFacebookPages(token, rawJson, versionInput) {
           imported++;
         }
         await syncFbPageAccessRow_(id, name, user.email);
-        const readiness = await verifyFacebookPageReadiness_({ id, version, accessToken, status });
         results.push({
           id,
           name,
@@ -5069,23 +5141,26 @@ async function getFacebookPagesDirectory(token, verifyLive) {
     for (let i = 0; i < pages.length; i++) {
       const p = pages[i];
       let readiness = {
-        classification: p.accessToken ? 'VALID' : 'MANUAL RECONNECT REQUIRED',
-        tokenStatus: p.accessToken ? 'Valid' : 'Reconnect Required',
-        tokenHealth: p.accessToken ? 'Valid' : 'Reconnect Required',
-        permissionsOk: !!p.accessToken,
-        webhookStatus: 'Not Checked',
-        readiness: p.accessToken ? (p.status === 'inactive' ? 'Inactive' : 'Valid') : 'Reconnect Required',
-        readyForAutoCapture: false,
-        errorCode: 0,
-        errorSubcode: 0,
-        expiresAt: '',
-        scopes: [],
-        lastVerifiedAt: p.verifiedAt || '',
-        failureReason: p.accessToken ? '' : 'Missing Page access token — reconnect required'
+        classification: p.classification || (p.accessToken ? 'VALID' : 'MANUAL RECONNECT REQUIRED'),
+        tokenStatus: p.tokenStatus || (p.accessToken ? 'Valid' : 'Reconnect Required'),
+        tokenHealth: p.tokenHealth || p.tokenStatus || (p.accessToken ? 'Valid' : 'Reconnect Required'),
+        permissionsOk: p.accessToken ? (p.permissionsOk !== false) : false,
+        webhookStatus: p.webhookStatus || 'Not Checked',
+        readiness: p.readiness || (p.accessToken ? (p.status === 'inactive' ? 'Inactive' : 'Valid') : 'Reconnect Required'),
+        readyForAutoCapture: p.accessToken ? Boolean(p.readyForAutoCapture) : false,
+        errorCode: Number(p.errorCode || 0),
+        errorSubcode: Number(p.errorSubcode || 0),
+        expiresAt: p.expiresAt || '',
+        scopes: Array.isArray(p.scopes) ? p.scopes.slice() : [],
+        lastVerifiedAt: p.lastVerifiedAt || p.verifiedAt || '',
+        failureReason: p.failureReason || (p.accessToken ? '' : 'Missing Page access token — reconnect required')
       };
       if (verifyLive) {
         try {
           readiness = await verifyFacebookPageReadiness_(p);
+          const meta = buildFbPageReadinessMeta_(readiness, p);
+          readiness = { ...readiness, ...meta };
+          await persistFbPageReadinessMetadata_(p, readiness).catch(() => {});
         } catch (pageErr) {
           readiness = {
             classification: 'UNKNOWN',
@@ -5317,7 +5392,10 @@ async function verifySingleFacebookPage(token, pageId) {
     const p = pages.find(x => x.id === id);
     if (!p) return { ok: false, error: 'Facebook Page not found.' };
     const readiness = await verifyFacebookPageReadiness_(p);
-    return { ok: true, id, name: p.name, ...readiness };
+    const meta = buildFbPageReadinessMeta_(readiness, p);
+    const merged = { ...readiness, ...meta };
+    await persistFbPageReadinessMetadata_(p, merged).catch(() => {});
+    return { ok: true, id, name: p.name, ...merged };
   } catch (e) {
     return { ok: false, error: String((e && e.message) || e) };
   }
