@@ -1,10 +1,10 @@
-<!-- @module Analytics & Storage | IT & Admin Database & Storage monitor, Egress tracker, Backup Mirror, Fallback Readiness, and Archive controls. | Dependencies: DatabaseStorage.js.html -->
+<!-- @module Analytics & Storage | Unified IT Database & Storage, Backup Sync Monitor, Egress tracker, Fallback Readiness, and Archive controls. | Dependencies: DatabaseStorage.js.html -->
 <!-- ---------------- DATABASE & STORAGE PAGE ---------------- -->
 <div class="page" id="page-database-storage">
   <div class="page-header">
     <div>
       <h1>Database &amp; Storage</h1>
-      <p>Supabase storage &amp; egress health, automatic Google Sheets backup mirror, and read-only fallback readiness</p>
+      <p>Supabase storage &amp; egress health, backup sync reconciliation, and archive &amp; fallback readiness</p>
     </div>
     <div class="page-header-actions">
       <button type="button" class="btn btn-outline" onclick="loadDatabaseStoragePage()">
@@ -13,228 +13,387 @@
     </div>
   </div>
 
-  <!-- TOP ROW: Two Equal Cards Side by Side (Supabase Storage + Egress / Bandwidth) -->
-  <div class="db-two-col" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-bottom:16px;">
-    <!-- CARD 1: Supabase Storage -->
-    <div class="card" style="padding:20px;border-radius:12px;display:flex;flex-direction:column;justify-content:space-between;">
-      <div>
-        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:12px;">
-          <div>
-            <div style="font-size:11.5px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em;">Primary Live Database</div>
-            <h2 style="margin:3px 0 0;font-size:18px;">Supabase Storage</h2>
-            <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">Project: <code id="db-sb-ref">vrghumdniniprisqrvan</code></div>
-          </div>
-          <span class="badge" id="db-sb-status-badge" style="background:#e8f7ef;color:#1b7a46;">Connected</span>
-        </div>
-
-        <div style="margin:12px 0 6px;display:flex;justify-content:space-between;font-size:13px;font-weight:600;">
-          <span id="db-sb-used-label">Loading storage...</span>
-          <span id="db-sb-pct-label">0% used</span>
-        </div>
-        <div style="width:100%;height:10px;background:#eef1f6;border-radius:999px;overflow:hidden;">
-          <div id="db-sb-progress-bar" style="width:0%;height:100%;background:#2b9d77;transition:width .3s ease,background .3s ease;"></div>
-        </div>
-        <div style="margin-top:8px;font-size:12px;color:var(--text-muted);display:flex;justify-content:space-between;">
-          <span id="db-sb-remaining-label">— MB remaining</span>
-          <span>Quota: 500 MB</span>
-        </div>
-      </div>
-
-      <div style="margin-top:14px;padding-top:12px;border-top:1px solid #eef1f6;display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;">
-        <span id="db-auto-archive-label" style="color:var(--text-muted);">Auto Archive: Checking...</span>
-        <button type="button" class="btn btn-outline" id="db-auto-archive-btn" style="padding:4px 10px;font-size:11.5px;" onclick="toggleDbAutoArchive()">Pause</button>
+  <!-- GLOBAL HEALTH SUMMARY -->
+  <div id="db-global-health-bar" class="card" style="padding:14px 18px;border-radius:12px;margin-bottom:14px;background:#f8fafc;border:1px solid #e2e8f0;">
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:8px;">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <strong id="db-global-health-title" style="font-size:15px;color:var(--text);">Database Health: Checking…</strong>
+        <span id="db-global-health-badge" class="badge" style="background:#f1f5f9;color:#475569;">Checking</span>
       </div>
     </div>
+    <div id="db-global-health-subs" style="display:flex;flex-wrap:wrap;gap:10px 18px;font-size:12.5px;color:var(--text-muted);">
+      <span>Supabase: <strong>Connected</strong></span>
+      <span>Egress: <strong>Checking…</strong></span>
+      <span>Backup Sync: <strong>Checking…</strong></span>
+      <span>Backup Spreadsheet: <strong>Checking…</strong></span>
+      <span>Fallback: <strong>Checking…</strong></span>
+    </div>
+  </div>
 
-    <!-- CARD 2: Egress / Bandwidth (Always Visible) -->
-    <div class="card" id="db-egress-card" style="padding:20px;border-radius:12px;display:flex;flex-direction:column;justify-content:space-between;">
-      <div>
-        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:12px;">
-          <div>
-            <div style="font-size:11.5px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em;">Billing Cycle Usage</div>
-            <h2 style="margin:3px 0 0;font-size:18px;">Egress / Bandwidth</h2>
-            <div id="db-egress-plan-line" style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">Official Supabase Usage</div>
+  <!-- NAVIGATION TABS -->
+  <div class="db-storage-tabs" role="tablist" aria-label="Database and Storage sections" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;border-bottom:1px solid var(--border,#e2e8f0);padding-bottom:10px;">
+    <button type="button" role="tab" id="db-tab-btn-overview" class="btn btn-primary" aria-selected="true" onclick="switchDbStorageTab('overview')">Overview</button>
+    <button type="button" role="tab" id="db-tab-btn-sync-monitor" class="btn btn-outline" aria-selected="false" onclick="switchDbStorageTab('sync-monitor')">Sync Monitor</button>
+    <button type="button" role="tab" id="db-tab-btn-archive-fallback" class="btn btn-outline" aria-selected="false" onclick="switchDbStorageTab('archive-fallback')">Archive &amp; Fallback</button>
+  </div>
+
+  <!-- ==================== TAB 1: OVERVIEW ==================== -->
+  <div id="db-tab-overview" role="tabpanel" aria-labelledby="db-tab-btn-overview">
+    <!-- TOP ROW: Two Equal Cards Side by Side (Supabase Storage + Egress / Bandwidth) -->
+    <div class="db-two-col" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-bottom:16px;">
+      <!-- CARD 1: Supabase Storage -->
+      <div class="card" style="padding:20px;border-radius:12px;display:flex;flex-direction:column;justify-content:space-between;">
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:12px;">
+            <div>
+              <div style="font-size:11.5px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em;">Primary Live Database</div>
+              <h2 style="margin:3px 0 0;font-size:18px;">Supabase Storage</h2>
+              <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">Project: <code id="db-sb-ref">vrghumdniniprisqrvan</code></div>
+            </div>
+            <span class="badge" id="db-sb-status-badge" style="background:#e8f7ef;color:#1b7a46;">Connected</span>
           </div>
-          <span class="badge" id="db-egress-badge" style="background:#f1f5f9;color:#475569;">Checking...</span>
-        </div>
 
-        <div id="db-egress-progress-wrap" style="margin:12px 0 6px;">
-          <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:600;margin-bottom:6px;">
-            <span id="db-egress-used-label">— GB / — GB</span>
-            <span id="db-egress-pct-label">—% used</span>
+          <div style="margin:12px 0 6px;display:flex;justify-content:space-between;font-size:13px;font-weight:600;">
+            <span id="db-sb-used-label">Loading storage...</span>
+            <span id="db-sb-pct-label">0% used</span>
           </div>
           <div style="width:100%;height:10px;background:#eef1f6;border-radius:999px;overflow:hidden;">
-            <div id="db-egress-progress-bar" style="width:0%;height:100%;background:#2b9d77;transition:width .3s ease,background .3s ease;"></div>
+            <div id="db-sb-progress-bar" style="width:0%;height:100%;background:#2b9d77;transition:width .3s ease,background .3s ease;"></div>
+          </div>
+          <div style="margin-top:8px;font-size:12px;color:var(--text-muted);display:flex;justify-content:space-between;">
+            <span id="db-sb-remaining-label">— MB remaining</span>
+            <span>Quota: 500 MB</span>
           </div>
         </div>
 
-        <div id="db-egress-body" style="margin-top:8px;font-size:12.5px;color:var(--text-muted);line-height:1.6;">
-          Loading official egress metrics...
+        <div style="margin-top:14px;padding-top:12px;border-top:1px solid #eef1f6;display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;">
+          <span id="db-auto-archive-label" style="color:var(--text-muted);">Auto Archive: Checking...</span>
+          <button type="button" class="btn btn-outline" id="db-auto-archive-btn" style="padding:4px 10px;font-size:11.5px;" onclick="toggleDbAutoArchive()">Pause</button>
         </div>
       </div>
 
-      <div id="db-egress-footer" style="margin-top:14px;padding-top:12px;border-top:1px solid #eef1f6;font-size:12px;color:var(--text-muted);display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-        <span id="db-egress-reset-line">Resets: —</span>
-        <span id="db-egress-days-line">Days remaining: —</span>
-      </div>
-    </div>
-  </div>
-
-  <!-- SECOND ROW: Two Equal Cards Side by Side (Automatic Backup Sync + Backup Google Spreadsheet) -->
-  <div class="db-two-col" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-bottom:16px;">
-    <!-- CARD 3: Automatic Backup Sync -->
-    <div class="card" style="padding:20px;border-radius:12px;display:flex;flex-direction:column;justify-content:space-between;">
-      <div>
-        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px;">
-          <div>
-            <div style="font-size:11.5px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em;">Scheduled Mirror</div>
-            <h2 style="margin:3px 0 0;font-size:18px;">Automatic Backup Sync</h2>
+      <!-- CARD 2: Egress / Bandwidth (Always Visible) -->
+      <div class="card" id="db-egress-card" style="padding:20px;border-radius:12px;display:flex;flex-direction:column;justify-content:space-between;">
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:12px;">
+            <div>
+              <div style="font-size:11.5px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em;">Billing Cycle Usage</div>
+              <h2 style="margin:3px 0 0;font-size:18px;">Egress / Bandwidth</h2>
+              <div id="db-egress-plan-line" style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">Official Supabase Usage</div>
+            </div>
+            <span class="badge" id="db-egress-badge" style="background:#f1f5f9;color:#475569;">Checking...</span>
           </div>
-          <span class="badge" id="db-auto-sync-badge" style="background:#e8f7ef;color:#1b7a46;">Healthy</span>
-        </div>
-        <div id="db-auto-sync-details" style="font-size:12.5px;color:var(--text-muted);line-height:1.65;">
-          Loading automatic backup sync status...
-        </div>
-      </div>
-      <div style="margin-top:14px;padding-top:12px;border-top:1px solid #eef1f6;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-        <span style="font-size:11.5px;color:var(--text-muted);">Separate from storage Auto Archive</span>
-        <button type="button" id="db-sync-btn" class="btn btn-primary" onclick="runDbBackupSync(false)">Sync Now</button>
-      </div>
-    </div>
 
-    <!-- CARD 4: Backup Google Spreadsheet -->
-    <div class="card" style="padding:20px;border-radius:12px;display:flex;flex-direction:column;justify-content:space-between;">
-      <div>
-        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px;">
-          <div>
-            <div style="font-size:11.5px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em;">Backup Destination</div>
-            <h2 style="margin:3px 0 0;font-size:18px;" id="db-sheet-name">Backup Google Spreadsheet</h2>
+          <div id="db-egress-progress-wrap" style="margin:12px 0 6px;">
+            <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:600;margin-bottom:6px;">
+              <span id="db-egress-used-label">— GB / — GB</span>
+              <span id="db-egress-pct-label">—% used</span>
+            </div>
+            <div style="width:100%;height:10px;background:#eef1f6;border-radius:999px;overflow:hidden;">
+              <div id="db-egress-progress-bar" style="width:0%;height:100%;background:#2b9d77;transition:width .3s ease,background .3s ease;"></div>
+            </div>
           </div>
-          <span class="badge" id="db-sheet-ready-badge" style="background:#eef3ff;color:#222689;">Archive Ready</span>
+
+          <div id="db-egress-body" style="margin-top:8px;font-size:12.5px;color:var(--text-muted);line-height:1.6;">
+            Loading official egress metrics...
+          </div>
         </div>
-        <div style="font-size:12.5px;color:var(--text-muted);line-height:1.65;">
-          <div>Spreadsheet status: <strong>Connected</strong></div>
-          <div id="db-sheet-last-mirrored">Latest successful mirror: Checking...</div>
+
+        <div id="db-egress-footer" style="margin-top:14px;padding-top:12px;border-top:1px solid #eef1f6;font-size:12px;color:var(--text-muted);display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span id="db-egress-reset-line">Resets: —</span>
+          <span id="db-egress-days-line">Days remaining: —</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- SECOND ROW: Two Equal Cards Side by Side (Automatic Backup Sync + Backup Google Spreadsheet) -->
+    <div class="db-two-col" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-bottom:16px;">
+      <!-- CARD 3: Automatic Backup Sync -->
+      <div class="card" style="padding:20px;border-radius:12px;display:flex;flex-direction:column;justify-content:space-between;">
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px;">
+            <div>
+              <div style="font-size:11.5px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em;">Scheduled Mirror</div>
+              <h2 style="margin:3px 0 0;font-size:18px;">Automatic Backup Sync</h2>
+            </div>
+            <span class="badge" id="db-auto-sync-badge" style="background:#e8f7ef;color:#1b7a46;">Healthy</span>
+          </div>
+          <div id="db-auto-sync-details" style="font-size:12.5px;color:var(--text-muted);line-height:1.65;">
+            Loading automatic backup sync status...
+          </div>
+        </div>
+        <div style="margin-top:14px;padding-top:12px;border-top:1px solid #eef1f6;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span style="font-size:11.5px;color:var(--text-muted);">Separate from storage Auto Archive</span>
+          <button type="button" id="db-sync-btn" class="btn btn-primary" onclick="runDbBackupSync(false)">Sync Backup Now</button>
         </div>
       </div>
 
-      <div style="margin-top:14px;padding-top:12px;border-top:1px solid #eef1f6;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-        <a id="db-sheet-link" href="https://docs.google.com/spreadsheets/d/1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc/edit" target="_blank" rel="noopener noreferrer" class="btn btn-outline" style="display:inline-flex;align-items:center;gap:6px;">
-          Open Backup Spreadsheet ↗
-        </a>
-        <button type="button" id="db-full-sync-btn" class="btn btn-outline" onclick="runDbBackupSync(true)" title="Re-check every row in the enabled mirror tables">Full Re-Sync</button>
-        <div id="db-sync-result" role="status" aria-live="polite" style="flex-basis:100%;font-size:12px;color:var(--text-muted);"></div>
-        <div id="db-sync-progress" hidden style="flex-basis:100%;margin-top:4px;">
-          <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:600;margin-bottom:5px;"><span id="db-sync-table"></span><span id="db-sync-pct">0%</span></div>
-          <div style="height:10px;background:#e8ebf5;border-radius:999px;overflow:hidden;"><div id="db-sync-bar" style="height:100%;width:0%;background:linear-gradient(90deg,#4b42a7,#7c6fe0);border-radius:999px;transition:width .4s ease;"></div></div>
-          <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;font-size:12px;margin-top:5px;"><span id="db-sync-rows"></span><span id="db-sync-eta"></span></div>
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-top:5px;"><span id="db-sync-breakdown" style="font-size:12px;color:var(--text-muted);"></span><button type="button" id="db-sync-pause-btn" class="btn btn-outline" style="padding:4px 10px;font-size:12px;" onclick="toggleDbBackupSyncPause()">Pause</button></div>
+      <!-- CARD 4: Backup Google Spreadsheet -->
+      <div class="card" style="padding:20px;border-radius:12px;display:flex;flex-direction:column;justify-content:space-between;">
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px;">
+            <div>
+              <div style="font-size:11.5px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em;">Backup Destination</div>
+              <h2 style="margin:3px 0 0;font-size:18px;" id="db-sheet-name">Backup Google Spreadsheet</h2>
+            </div>
+            <span class="badge" id="db-sheet-ready-badge" style="background:#eef3ff;color:#222689;">Archive Ready</span>
+          </div>
+          <div style="font-size:12.5px;color:var(--text-muted);line-height:1.65;">
+            <div>Spreadsheet status: <strong>Connected</strong></div>
+            <div id="db-sheet-last-mirrored">Latest successful mirror: Checking...</div>
+          </div>
         </div>
+
+        <div style="margin-top:14px;padding-top:12px;border-top:1px solid #eef1f6;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+          <a id="db-sheet-link" href="https://docs.google.com/spreadsheets/d/1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc/edit" target="_blank" rel="noopener noreferrer" class="btn btn-outline" style="display:inline-flex;align-items:center;gap:6px;">
+            Open Backup Spreadsheet ↗
+          </a>
+          <button type="button" id="db-full-sync-btn" class="btn btn-outline" onclick="runDbBackupSync(true)" title="Re-check every row in the enabled mirror tables">Full Re-Sync</button>
+          <div id="db-sync-result" role="status" aria-live="polite" style="flex-basis:100%;font-size:12px;color:var(--text-muted);"></div>
+          <div id="db-sync-progress" hidden style="flex-basis:100%;margin-top:4px;">
+            <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:600;margin-bottom:5px;"><span id="db-sync-table"></span><span id="db-sync-pct">0%</span></div>
+            <div style="height:10px;background:#e8ebf5;border-radius:999px;overflow:hidden;"><div id="db-sync-bar" style="height:100%;width:0%;background:linear-gradient(90deg,#4b42a7,#7c6fe0);border-radius:999px;transition:width .4s ease;"></div></div>
+            <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;font-size:12px;margin-top:5px;"><span id="db-sync-rows"></span><span id="db-sync-eta"></span></div>
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-top:5px;"><span id="db-sync-breakdown" style="font-size:12px;color:var(--text-muted);"></span><button type="button" id="db-sync-pause-btn" class="btn btn-outline" style="padding:4px 10px;font-size:12px;" onclick="toggleDbBackupSyncPause()">Pause</button></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Per-Table Storage Breakdown -->
+    <div class="card" style="padding:20px;border-radius:12px;">
+      <h2 style="margin:0 0 12px;font-size:16px;">Supabase Table Breakdown</h2>
+      <div style="overflow-x:auto;">
+        <table class="crm-table" style="width:100%;">
+          <thead>
+            <tr>
+              <th>Table</th>
+              <th style="text-align:right;">Rows</th>
+              <th style="text-align:right;">Size (MB)</th>
+            </tr>
+          </thead>
+          <tbody id="db-tables-tbody">
+            <tr><td colspan="3" style="text-align:center;color:var(--text-muted);">Loading...</td></tr>
+          </tbody>
+        </table>
       </div>
     </div>
   </div>
 
-  <!-- THIRD ROW: Fallback Readiness Card -->
-  <div class="card" style="padding:20px;border-radius:12px;margin-bottom:16px;">
-    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:10px;">
+  <!-- ==================== TAB 2: SYNC MONITOR ==================== -->
+  <div id="db-tab-sync-monitor" role="tabpanel" aria-labelledby="db-tab-btn-sync-monitor" hidden>
+    <div class="page-head" style="margin-bottom:14px;">
       <div>
-        <div style="font-size:11.5px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em;">Continuity Protection</div>
-        <h2 style="margin:3px 0 0;font-size:18px;">Fallback Readiness</h2>
+        <h2 style="margin:0;font-size:20px;">Backup Sync Monitor</h2>
+        <p class="subtitle" style="margin:4px 0 0;">Per-table Supabase &rarr; Google Sheets synchronization and reconciliation.</p>
       </div>
-      <div style="display:flex;align-items:center;gap:8px;">
-        <span class="badge" id="db-fallback-badge" style="background:#f1f5f9;color:#475569;">Checking...</span>
-        <button type="button" class="btn btn-outline" id="db-fallback-toggle-btn" style="padding:5px 12px;font-size:12px;" onclick="toggleDbEmergencyFallback()">Enable Emergency Mode</button>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <a id="it-mirror-link" hidden target="_blank" rel="noopener noreferrer" class="btn btn-outline">Open Backup Spreadsheet &#8599;</a>
+        <button type="button" class="btn btn-outline" onclick="loadItMonitorAndRaffle(true)">&#8635; Refresh Status</button>
+        <button type="button" id="it-btn-verify" class="btn btn-outline" onclick="triggerItVerifyAllTables()">Verify All Tables</button>
+        <button type="button" id="it-btn-cancel-sync" class="btn btn-outline" style="color:#b91c1c;border-color:#fca5a5;" hidden onclick="openItCancelSyncModal_()">Cancel Sync</button>
+        <button type="button" id="it-btn-sync" class="btn btn-primary" onclick="triggerItManualSync()">Sync Now</button>
       </div>
     </div>
-    <div id="db-fallback-details" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;font-size:12.5px;color:var(--text-muted);margin-bottom:8px;">
-      <span>Primary: <strong>Supabase</strong></span>
-      <span>Backup: <strong>Google Sheets</strong></span>
-      <span>Fallback Read Mode: <strong>Checking...</strong></span>
-      <span>Emergency Mode: <strong>OFF</strong></span>
+
+    <div id="it-last-synced-banner" style="padding:16px 18px;margin-bottom:16px;border-radius:12px;background:#eef2ff;border:1px solid #c7d2fe;color:#1e1b4b;">
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+        <strong id="it-last-synced-text" style="font-size:15px;">Loading mirror status…</strong>
+        <span id="it-last-synced-badge"></span>
+      </div>
+      <div id="it-last-synced-desc" style="font-size:13px;color:#334155;margin-top:6px;line-height:1.45;"></div>
+      <div style="display:flex;flex-wrap:wrap;gap:16px;margin-top:10px;padding-top:10px;border-top:1px solid rgba(99,102,241,0.18);font-size:12.5px;color:#334155;">
+        <span><strong>Primary Database:</strong> Supabase</span>
+        <span><strong>Backup / Archive Mirror:</strong> Google Sheets (<code id="it-dest-id-label">1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc</code>)</span>
+      </div>
     </div>
-    <p style="margin:0;font-size:12px;color:var(--text-muted);">
-      Google Sheets is used for supported read operations only when Supabase is unavailable. Normal CRM writes remain Supabase-only.
-    </p>
+
+    <div id="it-sync-progress-card" class="card it-sync-progress-card" hidden>
+      <div class="it-sync-progress-head">
+        <div>
+          <div id="it-sync-progress-title" class="it-sync-progress-title">Syncing Supabase &rarr; Google Sheets</div>
+          <div id="it-sync-progress-sub" class="it-sync-progress-sub">In progress</div>
+        </div>
+        <div id="it-sync-progress-pct" class="it-sync-progress-pct">0%</div>
+      </div>
+      <div class="it-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="it-sync-progress-bar-wrap">
+        <div id="it-sync-progress-fill" class="it-progress-fill" style="width:0%"></div>
+      </div>
+      <div id="it-sync-current-table" class="it-sync-current-table"></div>
+      <div id="it-sync-live-counts" class="it-sync-live-counts"></div>
+      <div id="it-sync-table-list" class="it-sync-table-list"></div>
+    </div>
+
+    <!-- Modal: Confirm Cancel Database Sync (IT ONLY) -->
+    <div class="modal-overlay" id="it-mirror-cancel-modal" role="dialog" aria-modal="true" aria-labelledby="it-mirror-cancel-title" onclick="if(event.target===this)closeItCancelSyncModal_()">
+      <div class="modal gfb-modal-sm">
+        <h2 id="it-mirror-cancel-title" style="margin-bottom:8px;">Cancel the current database sync?</h2>
+        <p style="margin:0 0 18px;font-size:13.5px;color:var(--text-soft);line-height:1.5;">Completed batches will be preserved. The sync will stop at the next safe checkpoint and can resume later.</p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-outline" onclick="closeItCancelSyncModal_()">Keep Syncing</button>
+          <button type="button" class="btn btn-primary" id="it-btn-confirm-cancel-sync" style="background:#b91c1c;border-color:#b91c1c;" onclick="confirmItCancelSync_()">Cancel Sync</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px;">
+      <div class="card-header" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+        <div>
+          <h3 style="margin:0;">Supabase &rarr; Google Sheets</h3>
+          <small id="it-mirror-tables-subtitle" style="color:#64748b;">Per-table incremental sync &amp; reconciliation status</small>
+        </div>
+        <span id="it-job-sync-status">Loading…</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Table</th>
+              <th style="text-align:right;">Supabase</th>
+              <th style="text-align:right;">Google Sheets</th>
+              <th>Last Sync</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="it-mirror-tables-body">
+            <tr><td colspan="5" style="text-align:center;color:#64748b;padding:20px;">Loading mirrored tables…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px;">
+      <div class="card-header">
+        <h3 style="margin:0;">Recent System Activity</h3>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Process</th>
+              <th>Status</th>
+              <th>Result</th>
+            </tr>
+          </thead>
+          <tbody id="it-job-logs-body">
+            <tr><td colspan="4" style="text-align:center;color:#64748b;padding:20px;">Loading recent activity…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <details id="it-tech-details" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px;font-size:12.5px;color:#475569;">
+      <summary style="cursor:pointer;font-weight:600;color:#334155;">Technical details</summary>
+      <div id="it-tech-details-body" style="margin-top:10px;white-space:pre-wrap;font-family:monospace;font-size:11.5px;line-height:1.5;">No technical details loaded yet.</div>
+    </details>
   </div>
 
-  <!-- FOURTH SECTION: Transfer Old Records to Spreadsheet Database -->
-  <div class="card" style="padding:20px;border-radius:12px;margin-bottom:16px;border:1px solid #e2e8f0;">
-    <h2 style="margin:0 0 6px;font-size:16px;">Transfer Old Records to Spreadsheet Database</h2>
-    <p style="margin:0 0 14px;font-size:13px;color:var(--text-muted);">
-      Moves eligible older records to the backup archive after verification.
-    </p>
-
-    <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;">
-      <div class="field" style="min-width:240px;">
-        <label for="db-retention-mode">Retention Cutoff</label>
-        <select id="db-retention-mode" onchange="onDbRetentionModeChange_()">
-          <option value="3m">Older than 3 months</option>
-          <option value="6m" selected>Older than 6 months</option>
-          <option value="12m">Older than 1 year (12 months)</option>
-          <option value="year_start">Before this year (e.g. all pre-2026)</option>
-          <option value="custom_months">Custom (months)</option>
-          <option value="custom_date">Custom exact date</option>
-        </select>
+  <!-- ==================== TAB 3: ARCHIVE & FALLBACK ==================== -->
+  <div id="db-tab-archive-fallback" role="tabpanel" aria-labelledby="db-tab-btn-archive-fallback" hidden>
+    <!-- AUTO ARCHIVE CARD -->
+    <div class="card" style="padding:20px;border-radius:12px;margin-bottom:16px;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:10px;">
+        <div>
+          <div style="font-size:11.5px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em;">Storage Lifecycle</div>
+          <h2 style="margin:3px 0 0;font-size:18px;">Auto Archive</h2>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="badge" id="db-af-archive-badge" style="background:#e8f7ef;color:#1b7a46;">Enabled at 85%</span>
+          <button type="button" class="btn btn-outline" id="db-af-archive-btn" style="padding:5px 12px;font-size:12px;" onclick="toggleDbAutoArchive()">Pause</button>
+        </div>
       </div>
-
-      <div class="field" id="db-custom-months-wrap" style="display:none;min-width:140px;">
-        <label for="db-custom-months">Months</label>
-        <input id="db-custom-months" type="number" min="1" max="120" value="9">
+      <div id="db-af-archive-details" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;font-size:12.5px;color:var(--text-muted);">
+        <span>Status: <strong>Checking…</strong></span>
+        <span>Trigger Threshold: <strong>85%</strong></span>
+        <span>Current Storage: <strong>—</strong></span>
+        <span>Next Action: <strong>Checking…</strong></span>
       </div>
-
-      <div class="field" id="db-custom-date-wrap" style="display:none;min-width:180px;">
-        <label for="db-custom-date">Cutoff Date</label>
-        <input id="db-custom-date" type="date">
-      </div>
-
-      <button type="button" class="btn btn-outline" id="db-preview-btn" onclick="runDbArchivePreview()">
-        Preview Eligible Records
-      </button>
-      <button type="button" class="btn btn-primary" id="db-transfer-btn" onclick="runDbArchiveTransfer()">
-        Transfer to Spreadsheet Database
-      </button>
     </div>
 
-    <div id="db-preview-result" style="margin-top:16px;display:none;"></div>
-  </div>
-
-  <!-- Per-Table Storage Breakdown -->
-  <div class="card" style="padding:20px;border-radius:12px;margin-bottom:16px;">
-    <h2 style="margin:0 0 12px;font-size:16px;">Supabase Table Breakdown</h2>
-    <div style="overflow-x:auto;">
-      <table class="crm-table" style="width:100%;">
-        <thead>
-          <tr>
-            <th>Table</th>
-            <th style="text-align:right;">Rows</th>
-            <th style="text-align:right;">Size (MB)</th>
-          </tr>
-        </thead>
-        <tbody id="db-tables-tbody">
-          <tr><td colspan="3" style="text-align:center;color:var(--text-muted);">Loading...</td></tr>
-        </tbody>
-      </table>
+    <!-- FALLBACK READINESS CARD -->
+    <div class="card" style="padding:20px;border-radius:12px;margin-bottom:16px;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:10px;">
+        <div>
+          <div style="font-size:11.5px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em;">Continuity Protection</div>
+          <h2 style="margin:3px 0 0;font-size:18px;">Fallback Readiness</h2>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="badge" id="db-fallback-badge" style="background:#f1f5f9;color:#475569;">Checking...</span>
+          <button type="button" class="btn btn-outline" id="db-fallback-toggle-btn" style="padding:5px 12px;font-size:12px;" onclick="toggleDbEmergencyFallback()">Enable Emergency Mode</button>
+        </div>
+      </div>
+      <div id="db-fallback-details" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;font-size:12.5px;color:var(--text-muted);margin-bottom:8px;">
+        <span>Primary Database: <strong>Supabase</strong></span>
+        <span>Backup: <strong>Google Sheets</strong></span>
+        <span>Fallback Read Mode: <strong>Checking...</strong></span>
+        <span>Emergency Mode: <strong>OFF</strong></span>
+      </div>
+      <p style="margin:0;font-size:12px;color:var(--text-muted);">
+        Google Sheets is used only for supported read operations when Supabase is unavailable. Normal CRM writes remain Supabase-only.
+      </p>
     </div>
-  </div>
 
-  <!-- Archive Audit Log -->
-  <div class="card" style="padding:20px;border-radius:12px;">
-    <h2 style="margin:0 0 12px;font-size:16px;">Archive Audit Log</h2>
-    <div style="overflow-x:auto;">
-      <table class="crm-table" style="width:100%;">
-        <thead>
-          <tr>
-            <th>Date</th>
-            <th>Actor</th>
-            <th>Cutoff</th>
-            <th style="text-align:right;">Rows Moved</th>
-            <th style="text-align:right;">Space Freed (MB)</th>
-          </tr>
-        </thead>
-        <tbody id="db-audit-tbody">
-          <tr><td colspan="5" style="text-align:center;color:var(--text-muted);">No archive runs yet.</td></tr>
-        </tbody>
-      </table>
+    <!-- TRANSFER OLD RECORDS -->
+    <div class="card" style="padding:20px;border-radius:12px;margin-bottom:16px;border:1px solid #e2e8f0;">
+      <h2 style="margin:0 0 6px;font-size:16px;">Transfer Old Records to Spreadsheet Database</h2>
+      <p style="margin:0 0 14px;font-size:13px;color:var(--text-muted);">
+        Moves eligible older records to the backup archive after verification.
+      </p>
+
+      <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;">
+        <div class="field" style="min-width:240px;">
+          <label for="db-retention-mode">Retention Cutoff</label>
+          <select id="db-retention-mode" onchange="onDbRetentionModeChange_()">
+            <option value="3m">Older than 3 months</option>
+            <option value="6m" selected>Older than 6 months</option>
+            <option value="12m">Older than 1 year (12 months)</option>
+            <option value="year_start">Before this year (e.g. all pre-2026)</option>
+            <option value="custom_months">Custom (months)</option>
+            <option value="custom_date">Custom exact date</option>
+          </select>
+        </div>
+
+        <div class="field" id="db-custom-months-wrap" style="display:none;min-width:140px;">
+          <label for="db-custom-months">Months</label>
+          <input id="db-custom-months" type="number" min="1" max="120" value="9">
+        </div>
+
+        <div class="field" id="db-custom-date-wrap" style="display:none;min-width:180px;">
+          <label for="db-custom-date">Cutoff Date</label>
+          <input id="db-custom-date" type="date">
+        </div>
+
+        <button type="button" class="btn btn-outline" id="db-preview-btn" onclick="runDbArchivePreview()">
+          Preview Eligible Records
+        </button>
+        <button type="button" class="btn btn-primary" id="db-transfer-btn" onclick="runDbArchiveTransfer()">
+          Transfer to Spreadsheet Database
+        </button>
+      </div>
+
+      <div id="db-preview-result" style="margin-top:16px;display:none;"></div>
+    </div>
+
+    <!-- Archive Audit Log -->
+    <div class="card" style="padding:20px;border-radius:12px;">
+      <h2 style="margin:0 0 12px;font-size:16px;">Archive Audit Log</h2>
+      <div style="overflow-x:auto;">
+        <table class="crm-table" style="width:100%;">
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Actor</th>
+              <th>Cutoff</th>
+              <th style="text-align:right;">Rows Moved</th>
+              <th style="text-align:right;">Space Freed (MB)</th>
+            </tr>
+          </thead>
+          <tbody id="db-audit-tbody">
+            <tr><td colspan="5" style="text-align:center;color:var(--text-muted);">No archive runs yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
     </div>
   </div>
 </div>

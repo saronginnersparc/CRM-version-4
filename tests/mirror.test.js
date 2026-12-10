@@ -457,9 +457,11 @@ test('an interrupted final checkpoint acknowledgement never overwrites a durable
 
 test('monitor UI shows empty, unavailable, and multi-table production status without Test Sync', () => {
   const html = fs.readFileSync(path.join(__dirname,'../Index.html'),'utf8');
+  const dbHtml = fs.readFileSync(path.join(__dirname,'../modules/analytics-storage/DatabaseStoragePage.html'),'utf8');
   assert.equal(/Test Sync|Last Manual Sync Test/.test(html), false);
-  assert.match(html, /Sync Now/);
-  assert.match(html, /Verify All Tables/);
+  assert.equal(/Test Sync|Last Manual Sync Test/.test(dbHtml), false);
+  assert.match(dbHtml, /Sync Now/);
+  assert.match(dbHtml, /Verify All Tables/);
   const js = fs.readFileSync(path.join(__dirname,'../Javascript.html'),'utf8');
   const start = js.indexOf('  function itBadgeHtml_(');
   const end = js.indexOf('  function triggerItVerifyAllTables', start);
@@ -1606,7 +1608,6 @@ test('Unified Calendar UI, calendarEscape defined, no Admin Overview/KPIs, and G
 
   const js = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
   assert.match(js, /navAnalytics\.style\.display = \(itRole \|\| \(GOOGLE_ANALYTICS_UI_ENABLED && adminRole\)\) \? 'flex' : 'none'/);
-  assert.match(js, /navItMonitor\.style\.display = itRole \? 'flex' : 'none'/);
   assert.match(js, /navDatabaseStorage\.style\.display = itRole \? 'flex' : 'none'/);
   assert.match(js, /navTechReports\.style\.display = itRole \? 'flex' : 'none'/);
 
@@ -2702,12 +2703,12 @@ test('Guided 7-Step Add/Edit Landing Page Source Modal', () => {
 });
 
 test('Database Mirror Cancel Sync: cooperative stop, resume, idempotency, stale recovery, and IT-only guard', async () => {
-  const indexHtml = fs.readFileSync(path.join(__dirname, '../Index.html'), 'utf8');
+  const dbPageHtml = fs.readFileSync(path.join(__dirname, '../modules/analytics-storage/DatabaseStoragePage.html'), 'utf8');
   const jsHtml = fs.readFileSync(path.join(__dirname, '../Javascript.html'), 'utf8');
-  assert.match(indexHtml, /id="it-btn-cancel-sync"/);
-  assert.match(indexHtml, /id="it-mirror-cancel-modal"/);
-  assert.match(indexHtml, /Cancel the current database sync\?/);
-  assert.match(indexHtml, /Keep Syncing/);
+  assert.match(dbPageHtml, /id="it-btn-cancel-sync"/);
+  assert.match(dbPageHtml, /id="it-mirror-cancel-modal"/);
+  assert.match(dbPageHtml, /Cancel the current database sync\?/);
+  assert.match(dbPageHtml, /Keep Syncing/);
   assert.match(jsHtml, /function confirmItCancelSync_\(\)/);
   assert.match(jsHtml, /cancelBackupMirror/);
 
@@ -3750,7 +3751,7 @@ test('IT Navigation Rename, IT MONITORING Removal & Facebook/Messenger Module Gu
   assert.doesNotMatch(indexHtml, /id="it-only-label"/);
   assert.doesNotMatch(indexHtml, /IT MONITORING/);
   assert.doesNotMatch(jsHtml, /it-only-label/);
-  assert.match(indexHtml, /id="nav-it-monitor"[\s\S]*?Database Monitor/);
+  assert.match(indexHtml, /id="nav-database-storage"[\s\S]*?Database &amp; Storage/);
   assert.match(indexHtml, /id="nav-it-lp-monitor"[\s\S]*?Landing Page Monitor/);
 
   // Part 3-11: ? Module Guide button and intern training modal sections
@@ -5600,6 +5601,84 @@ test('Agent Post Add-Page removal, clickable Lead rows, authorized soft-delete, 
     assert.ok(leadsJs.includes('removeDeletedLeadFromLocalState_(id)'));
     assert.ok(leadsJs.includes("showToast('Lead deleted successfully.')"));
     assert.ok(leadsJs.includes('deleteLeadForSession'));
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});
+
+test('Merged Database & Storage: sidebar cleanup, 3 tabs (Overview | Sync Monitor | Archive & Fallback), it-monitor redirect, and Agent denial', async () => {
+  const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'Index.html'), 'utf8');
+  const dbPageHtml = fs.readFileSync(path.join(__dirname, '..', 'modules', 'analytics-storage', 'DatabaseStoragePage.html'), 'utf8');
+  const dbJsHtml = fs.readFileSync(path.join(__dirname, '..', 'modules', 'analytics-storage', 'DatabaseStorage.js.html'), 'utf8');
+  const jsHtml = fs.readFileSync(path.join(__dirname, '..', 'Javascript.html'), 'utf8');
+
+  // 1. Database Monitor removed from sidebar; Database & Storage remains
+  assert.ok(!indexHtml.includes('id="nav-it-monitor"'));
+  assert.ok(!indexHtml.includes('id="page-it-monitor"'));
+  assert.ok(indexHtml.includes('id="nav-database-storage"'));
+
+  // 2-5. Three tabs + side-by-side cards + Egress always visible + Sync Monitor + Archive & Fallback
+  assert.ok(dbPageHtml.includes('id="db-global-health-bar"'));
+  assert.ok(dbPageHtml.includes("switchDbStorageTab('overview')"));
+  assert.ok(dbPageHtml.includes("switchDbStorageTab('sync-monitor')"));
+  assert.ok(dbPageHtml.includes("switchDbStorageTab('archive-fallback')"));
+  assert.ok(dbPageHtml.includes('id="db-tab-overview"'));
+  assert.ok(dbPageHtml.includes('id="db-tab-sync-monitor"'));
+  assert.ok(dbPageHtml.includes('id="db-tab-archive-fallback"'));
+  assert.ok(dbPageHtml.includes('id="db-egress-card"'));
+  assert.ok(dbPageHtml.includes('Sync Backup Now'));
+  assert.ok(dbPageHtml.includes('Backup Sync Monitor'));
+  assert.ok(dbPageHtml.includes('id="it-btn-verify"'));
+  assert.ok(dbPageHtml.includes('id="it-btn-sync"'));
+  assert.ok(dbPageHtml.includes('id="it-btn-cancel-sync"'));
+  assert.ok(dbPageHtml.includes('id="it-mirror-tables-body"'));
+  assert.ok(dbPageHtml.includes('id="db-af-archive-badge"'));
+  assert.ok(dbPageHtml.includes('Transfer Old Records to Spreadsheet Database'));
+  assert.ok(dbPageHtml.includes('Fallback Readiness'));
+
+  // 6-8. Tab switching, global health, manual cancelled clarity, and old it-monitor redirect
+  assert.ok(dbJsHtml.includes('function switchDbStorageTab('));
+  assert.ok(dbJsHtml.includes('function renderDbGlobalHealth_('));
+  assert.ok(jsHtml.includes("if (pageName === 'it-monitor')"));
+  assert.ok(jsHtml.includes("switchDbStorageTab('sync-monitor')"));
+  assert.ok(jsHtml.includes('manualCancelledNote'));
+
+  // 14. Agent denied from backend database & monitor controls
+  const prevFetch = global.fetch;
+  const oldEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    SESSION_SECRET: process.env.SESSION_SECRET
+  };
+  process.env.SUPABASE_URL = 'https://mock.supabase.co';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'mock-service-key';
+  process.env.SESSION_SECRET = 'mock-auth-secret-123456';
+  const rpcPath = require.resolve('../api/rpc');
+  const prevRpc = require.cache[rpcPath];
+  delete require.cache[rpcPath];
+  const jsonRes = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+
+  try {
+    global.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes('/rest/v1/Admin_Accounts')) return jsonRes([{ id: 'IT1', name: 'IT User', email: 'it@test.com', role: 'IT', status: 'active', pin: '3333' }]);
+      if (u.includes('/rest/v1/Agent_Accounts')) return jsonRes([{ id: 'U010', name: 'Cynthia Martin', email: 'cynthia@test.com', role: 'Agent', status: 'active', pin: '1111' }]);
+      if (u.includes('/rest/v1/Agents')) return jsonRes([{ name: 'Cynthia Martin', email: 'cynthia@test.com', role: 'Sales Agent', status: 'Active' }]);
+      return jsonRes([]);
+    };
+    const rpcHandler = require('../api/rpc');
+    const callRpc = (method, args = []) => new Promise(resolve => {
+      rpcHandler({ method: 'POST', headers: { 'content-type': 'application/json' }, body: { method, args } }, { status() { return this; }, json: r => resolve(r && r.__rpcError ? { ok: false, error: r.__rpcError } : r.result) });
+    });
+    const agentTok = (await callRpc('loginWithPin', ['cynthia@test.com', '1111'])).calendarToken;
+    const agOverview = await callRpc('getDatabaseStorageOverview', ['cynthia@test.com']);
+    assert.equal(agOverview.ok, false);
+    const agArchive = await callRpc('setAutoArchiveSettings', ['cynthia@test.com', false]);
+    assert.equal(agArchive.ok, false);
+    const agCancel = await callRpc('cancelItManualSync', [agentTok]);
+    assert.equal(agCancel.ok, false);
   } finally {
     global.fetch = prevFetch;
     for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }

@@ -5,11 +5,88 @@
     return (typeof isItRole === 'function' && isItRole()) || (typeof isAdminRole === 'function' && isAdminRole());
   }
 
+  var DB_STORAGE_ACTIVE_TAB_ = 'overview';
+  var DB_STORAGE_LAST_OVERVIEW_ = null;
+  var DB_STORAGE_LAST_MIRROR_ = null;
+
+  function switchDbStorageTab(tabName) {
+    var allowed = { 'overview': 1, 'sync-monitor': 1, 'archive-fallback': 1 };
+    var target = allowed[tabName] ? tabName : 'overview';
+    DB_STORAGE_ACTIVE_TAB_ = target;
+    ['overview', 'sync-monitor', 'archive-fallback'].forEach(function (t) {
+      var panel = document.getElementById('db-tab-' + t);
+      var btn = document.getElementById('db-tab-btn-' + t);
+      var active = t === target;
+      if (panel) panel.hidden = !active;
+      if (btn) {
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        btn.className = active ? 'btn btn-primary' : 'btn btn-outline';
+      }
+    });
+    if (target === 'sync-monitor' && typeof loadItMonitorAndRaffle === 'function' && typeof isItRole === 'function' && isItRole()) {
+      loadItMonitorAndRaffle(false);
+    }
+  }
+
+  function renderDbGlobalHealth_(overviewRes, mirrorRes) {
+    if (overviewRes) DB_STORAGE_LAST_OVERVIEW_ = overviewRes;
+    if (mirrorRes) DB_STORAGE_LAST_MIRROR_ = mirrorRes;
+    var ov = DB_STORAGE_LAST_OVERVIEW_ || {};
+    var mr = DB_STORAGE_LAST_MIRROR_ || {};
+    var titleEl = document.getElementById('db-global-health-title');
+    var badgeEl = document.getElementById('db-global-health-badge');
+    var subsEl = document.getElementById('db-global-health-subs');
+    var barEl = document.getElementById('db-global-health-bar');
+    if (!titleEl || !badgeEl || !subsEl) return;
+
+    var eg = ov.egress || {};
+    var abs = ov.automaticBackupSync || {};
+    var fr = ov.fallbackReadiness || {};
+    var egLabel = eg.available ? (eg.thresholdStatus || 'Healthy') : 'Unavailable';
+    var absStatus = abs.status || 'Healthy';
+    var report = mr.mirrorReport || {};
+    var autoRun = report.automatic || null;
+    var manRun = report.manual || null;
+    var isRunning = (autoRun && (autoRun.status === 'STARTED' || autoRun.status === 'RUNNING')) ||
+      (manRun && (manRun.status === 'STARTED' || manRun.status === 'RUNNING'));
+    var autoFailed = (autoRun && (autoRun.status === 'FAILED' || autoRun.status === 'PARTIAL')) || absStatus === 'Error' || absStatus === 'Delayed';
+
+    var globalState = isRunning ? 'Syncing'
+      : (autoFailed || (eg.available && (eg.thresholdStatus === 'Critical' || eg.thresholdStatus === 'High'))) ? 'Needs Attention'
+      : 'Healthy';
+
+    titleEl.textContent = 'Database Health: ' + globalState;
+    badgeEl.textContent = globalState;
+    if (globalState === 'Healthy') {
+      badgeEl.style.background = '#dcfce7';
+      badgeEl.style.color = '#166534';
+      if (barEl) { barEl.style.background = '#f8fafc'; barEl.style.borderColor = '#e2e8f0'; }
+    } else if (globalState === 'Syncing') {
+      badgeEl.style.background = '#dbeafe';
+      badgeEl.style.color = '#1d4ed8';
+      if (barEl) { barEl.style.background = '#eff6ff'; barEl.style.borderColor = '#bfdbfe'; }
+    } else {
+      badgeEl.style.background = '#fee2e2';
+      badgeEl.style.color = '#991b1b';
+      if (barEl) { barEl.style.background = '#fef2f2'; barEl.style.borderColor = '#fecaca'; }
+    }
+
+    var sheetLabel = (ov.backupSheet && ov.backupSheet.url) ? 'Ready' : 'Connected';
+    var fbLabel = fr.readinessLabel || (fr.ready ? 'Ready' : (fr.stale ? 'Stale' : 'Disabled'));
+    subsEl.innerHTML =
+      '<span>Supabase: <strong>Connected</strong></span>' +
+      '<span>Egress: <strong>' + dbEsc_(egLabel) + '</strong></span>' +
+      '<span>Backup Sync: <strong>' + dbEsc_(isRunning ? 'Syncing' : absStatus) + '</strong></span>' +
+      '<span>Backup Spreadsheet: <strong>' + dbEsc_(sheetLabel) + '</strong></span>' +
+      '<span>Fallback: <strong>' + dbEsc_(fbLabel) + '</strong></span>';
+  }
+
   function loadDatabaseStoragePage() {
     if (!canManageDbStorageUi_()) {
       showToast('Database & Storage access is restricted to IT and Admin accounts.', true);
       return;
     }
+    switchDbStorageTab(DB_STORAGE_ACTIVE_TAB_ || 'overview');
     var tbody = document.getElementById('db-tables-tbody');
     if (tbody) tbody.innerHTML = '<tr><td colspan="3" style="text-align:center;color:var(--text-muted);">Loading storage stats...</td></tr>';
 
@@ -29,6 +106,10 @@
         showToast(msg, true);
       })
       .getDatabaseStorageOverview(CURRENT_USER && CURRENT_USER.email);
+
+    if (typeof loadItMonitorAndRaffle === 'function' && typeof isItRole === 'function' && isItRole()) {
+      loadItMonitorAndRaffle(false);
+    }
   }
 
   function dbEsc_(v) {
@@ -72,6 +153,27 @@
       aaBtn.dataset.enabled = aaEnabled ? '1' : '0';
       aaBtn.textContent = aaEnabled ? 'Pause' : 'Enable';
     }
+    var afBadge = document.getElementById('db-af-archive-badge');
+    var afBtn = document.getElementById('db-af-archive-btn');
+    var afDetails = document.getElementById('db-af-archive-details');
+    if (afBadge) {
+      afBadge.textContent = aaEnabled ? 'Enabled at 85%' : 'Paused';
+      afBadge.style.background = aaEnabled ? '#e8f7ef' : '#fef3c7';
+      afBadge.style.color = aaEnabled ? '#1b7a46' : '#92400e';
+    }
+    if (afBtn) {
+      afBtn.dataset.enabled = aaEnabled ? '1' : '0';
+      afBtn.textContent = aaEnabled ? 'Pause' : 'Resume';
+    }
+    if (afDetails) {
+      var nextActionTxt = !aaEnabled ? 'Paused by IT' : (pct >= 85 ? 'Archive eligible at next check' : 'Monitoring (< 85% threshold)');
+      afDetails.innerHTML =
+        '<span>Status: <strong>' + (aaEnabled ? 'Enabled' : 'Paused') + '</strong></span>' +
+        '<span>Trigger Threshold: <strong>85%</strong></span>' +
+        '<span>Current Storage: <strong>' + pct.toFixed(1) + '%</strong></span>' +
+        '<span>Next Action: <strong>' + dbEsc_(nextActionTxt) + '</strong></span>';
+    }
+    renderDbGlobalHealth_(res, null);
 
     if (res.backupSheet) {
       var nameEl = document.getElementById('db-sheet-name');
