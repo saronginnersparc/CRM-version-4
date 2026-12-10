@@ -5451,3 +5451,158 @@ test('Messenger Auto Sync tracker: health states, AUTO_CRON vs MANUAL_INCREMENTA
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
   }
 });
+
+test('Agent Post Add-Page removal, clickable Lead rows, authorized soft-delete, U006 shared delete, and Lead_Activities audit', async () => {
+  const prevFetch = global.fetch;
+  const oldEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    SESSION_SECRET: process.env.SESSION_SECRET
+  };
+  process.env.SUPABASE_URL = 'https://mock.supabase.co';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'mock-service-key';
+  process.env.SESSION_SECRET = 'mock-auth-secret-123456';
+
+  const rpcPath = require.resolve('../api/rpc');
+  const prevRpc = require.cache[rpcPath];
+  delete require.cache[rpcPath];
+
+  const adminAccounts = [{ id: 'ADM1', name: 'Admin User', email: 'admin@test.com', role: 'Admin', status: 'active', pin: '2222' }];
+  const itAccounts = [{ id: 'IT1', name: 'IT User', email: 'it@test.com', role: 'IT', status: 'active', pin: '3333' }];
+  const agentAccounts = [
+    { id: 'U010', name: 'Cynthia Martin', email: 'cynthia@test.com', role: 'Agent', status: 'active', pin: '1111' },
+    { id: 'U006', name: 'Manny / Annalyn Violenta', email: 'anniemazing2@gmail.com', username: 'annalyn&manny', role: 'Agent', status: 'active', pin: '6666' },
+    { id: 'U020', name: 'Other Agent', email: 'other@test.com', role: 'Agent', status: 'active', pin: '4444' }
+  ];
+  const agents = [
+    { name: 'Cynthia Martin', email: 'cynthia@test.com', team: 'Team A', role: 'Sales Agent', status: 'Active' },
+    { name: 'Manny Alberto Violenta', email: 'violentamanny@gmail.com', team: 'Team B', role: 'Sales Agent', status: 'Active' },
+    { name: 'Annalyn Salting Violenta', email: 'anniemazing2@gmail.com', team: 'Team B', role: 'Sales Agent', status: 'Active' },
+    { name: 'Other Agent', email: 'other@test.com', team: 'Team C', role: 'Sales Agent', status: 'Active' }
+  ];
+  const leadsDb = [
+    { id: 'L-CYN-1', name: 'Cynthia Lead', agent: 'Cynthia Martin', lead_status: 'active', source: 'Landing Page', stage: 'Inquiry Stage', db_created_at: '2026-12-01T00:00:00.000Z' },
+    { id: 'L-OTH-1', name: 'Other Lead', agent: 'Other Agent', lead_status: 'active', source: 'Facebook Messenger', stage: 'Inquiry Stage', db_created_at: '2026-12-01T00:00:00.000Z' },
+    { id: 'L-U006-1', name: 'Shared Lead', agent: 'Manny Alberto Violenta', lead_status: 'active', source: 'Landing Page', stage: 'Inquiry Stage', db_created_at: '2026-12-01T00:00:00.000Z' },
+    { id: 'L-UNAS-1', name: 'Unassigned Lead', agent: '', lead_status: 'active', source: 'Facebook Messenger', stage: 'Inquiry Stage', db_created_at: '2026-12-01T00:00:00.000Z' }
+  ];
+  const activitiesDb = [];
+  const fbLog = [];
+  const jsonRes = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+
+  try {
+    global.fetch = async (url, opts = {}) => {
+      const u = String(url);
+      const method = (opts.method || 'GET').toUpperCase();
+      if (u.includes('/rest/v1/Admin_Accounts')) {
+        if (u.includes('it%40test.com')) return jsonRes(itAccounts);
+        return jsonRes(adminAccounts.concat(itAccounts));
+      }
+      if (u.includes('/rest/v1/Agent_Accounts')) return jsonRes(agentAccounts);
+      if (u.includes('/rest/v1/Agents')) return jsonRes(agents);
+      if (u.includes('/rest/v1/FB_Page_Access')) return jsonRes([]);
+      if (u.includes('/rest/v1/Lead_Activities')) {
+        if (method === 'POST') {
+          const rows = JSON.parse(opts.body);
+          (Array.isArray(rows) ? rows : [rows]).forEach(r => activitiesDb.push(r));
+          return jsonRes(rows);
+        }
+        return jsonRes(activitiesDb);
+      }
+      if (u.includes('/rest/v1/Facebook_Post_Log')) {
+        if (method === 'POST') {
+          const rows = JSON.parse(opts.body);
+          (Array.isArray(rows) ? rows : [rows]).forEach(r => fbLog.push(r));
+          return jsonRes(rows);
+        }
+        return jsonRes(fbLog);
+      }
+      if (u.includes('/rest/v1/GMerged_Leads')) {
+        if (method === 'PATCH') {
+          const m = u.match(/id=eq\.([^&]+)/);
+          const id = m ? decodeURIComponent(m[1]) : '';
+          const body = JSON.parse(opts.body);
+          const row = leadsDb.find(l => l.id === id);
+          if (row) Object.assign(row, body);
+          return jsonRes(row ? [row] : []);
+        }
+        const m = u.match(/id=eq\.([^&]+)/);
+        if (m) return jsonRes(leadsDb.filter(l => l.id === decodeURIComponent(m[1])));
+        return jsonRes(leadsDb);
+      }
+      if (u.includes('graph.facebook.com')) {
+        if (u.includes('/333000333?')) return jsonRes({ id: '333000333', name: 'IT Added Page' });
+        if (u.includes('/333000333/subscribed_apps')) return jsonRes({ data: [{ subscribed_fields: ['messages'] }] });
+        if (u.includes('/333000333/permissions')) return jsonRes({ data: [{ permission: 'pages_messaging', status: 'granted' }] });
+        return jsonRes({ data: [] });
+      }
+      return jsonRes([]);
+    };
+
+    const rpcHandler = require('../api/rpc');
+    const callRpc = (method, args = []) => new Promise(resolve => {
+      const req = { method: 'POST', headers: { 'content-type': 'application/json' }, body: { method, args } };
+      const res = { status() { return this; }, json: r => resolve(r.result) };
+      rpcHandler(req, res);
+    });
+
+    const cynthiaTok = (await callRpc('loginWithPin', ['cynthia@test.com', '1111'])).calendarToken;
+    const u006Tok = (await callRpc('loginWithPin', ['annalyn&manny', '6666'])).calendarToken;
+    const itTok = (await callRpc('loginWithPin', ['it@test.com', '3333'])).calendarToken;
+
+    // 1-4. Agent cannot Add Page on backend; IT can Add Page; Agent can Request Facebook Page Access
+    const agentAdd = await callRpc('connectFacebookPage', [cynthiaTok, { id: '333000333', accessToken: 'TOK', version: 'v26.0' }]);
+    assert.equal(agentAdd.ok, false);
+    const itAdd = await callRpc('connectFacebookPage', [itTok, { id: '333000333', accessToken: 'TOK_SECRET_IT', version: 'v26.0' }]);
+    assert.equal(itAdd.ok, true);
+    const reqAccess = await callRpc('submitFacebookPageAccessRequest', [cynthiaTok, { pageName: 'Savia Page', currentManager: 'Bea Sarong' }]);
+    assert.equal(reqAccess.ok, true);
+
+    // 7. Agent can soft-delete own authorized lead + audit logged
+    const delOwn = await callRpc('deleteLeadForSession', [cynthiaTok, 'L-CYN-1']);
+    assert.equal(delOwn.ok, true);
+    assert.equal(leadsDb.find(l => l.id === 'L-CYN-1').lead_status, 'deleted');
+    const cynLeadsAfter = await callRpc('getLeadsPageDataForSession', [cynthiaTok]);
+    assert.equal(cynLeadsAfter.ok, true);
+    const cynRows = (cynLeadsAfter.data && cynLeadsAfter.data.leads) || [];
+    assert.equal(cynRows.some(l => l.id === 'L-CYN-1'), false);
+    assert.ok(activitiesDb.some(a => a.leadId === 'L-CYN-1' && a.type === 'Lead Deleted' && a.description.includes('DELETE_LEAD') && !a.description.includes('1111')));
+
+    // 8. Agent cannot delete another Agent's lead or Unassigned lead
+    const delForeign = await callRpc('deleteLeadForSession', [cynthiaTok, 'L-OTH-1']);
+    assert.equal(delForeign.ok, false);
+    assert.equal(leadsDb.find(l => l.id === 'L-OTH-1').lead_status, 'active');
+    const delUnassigned = await callRpc('deleteLeadForSession', [cynthiaTok, 'L-UNAS-1']);
+    assert.equal(delUnassigned.ok, false);
+    assert.equal(leadsDb.find(l => l.id === 'L-UNAS-1').lead_status, 'active');
+
+    // 9. Shared account U006 authorization follows existing member rules
+    const u006Foreign = await callRpc('deleteLeadForSession', [u006Tok, 'L-OTH-1']);
+    assert.equal(u006Foreign.ok, false);
+    const u006Own = await callRpc('deleteLeadForSession', [u006Tok, 'L-U006-1']);
+    assert.equal(u006Own.ok, true);
+    assert.equal(leadsDb.find(l => l.id === 'L-U006-1').lead_status, 'deleted');
+
+    // 1-3, 5-6, 10-11. UI structural checks (Post.html, Leads.html, Leads.js.html)
+    const postHtml = fs.readFileSync(path.join(__dirname, '..', 'modules', 'messenger-post', 'Post.html'), 'utf8');
+    const leadsHtml = fs.readFileSync(path.join(__dirname, '..', 'modules', 'leads', 'Leads.html'), 'utf8');
+    const leadsJs = fs.readFileSync(path.join(__dirname, '..', 'modules', 'leads', 'Leads.js.html'), 'utf8');
+    assert.ok(postHtml.includes('#post-add-page[hidden]{display:none!important}'));
+    assert.ok(postHtml.includes("addBtn.style.display=admin?'':'none'"));
+    assert.ok(postHtml.includes('id="post-request-page-access"'));
+    assert.ok(leadsHtml.includes('Delete this lead?'));
+    assert.ok(leadsHtml.includes('This lead will be removed from the active CRM leads list.'));
+    assert.ok(leadsHtml.includes('cursor:pointer'));
+    assert.ok(leadsJs.includes('onLeadRowClick(event,'));
+    assert.ok(leadsJs.includes('openDetailsModalById(leadId)'));
+    assert.ok(leadsJs.includes('canDeleteLead_(l)'));
+    assert.ok(leadsJs.includes('>Delete Lead</button>'));
+    assert.ok(leadsJs.includes('removeDeletedLeadFromLocalState_(id)'));
+    assert.ok(leadsJs.includes("showToast('Lead deleted successfully.')"));
+    assert.ok(leadsJs.includes('deleteLeadForSession'));
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});

@@ -2080,10 +2080,77 @@ async function updateLeadForSession(token, id, data) {
   return updateLead(session.email, id, data);
 }
 
-async function deleteLead(userEmail, id) {
+async function authorizeAndSoftDeleteLead_(actorEmail, actorRole, id) {
   if (!id) return { ok: false, error: 'Lead ID is required.' };
-  await sbFetch(`GMerged_Leads?id=eq.${encodeURIComponent(String(id))}`, { method: 'DELETE' });
-  return { ok: true };
+  const email = String(actorEmail || '').trim().toLowerCase();
+  const role = String(actorRole || '').trim().toLowerCase();
+  if (!email) return { ok: false, error: 'Unauthorized.' };
+
+  const rows = await sbFetch(`GMerged_Leads?select=id,name,agent,lead_status&id=eq.${encodeURIComponent(String(id))}&limit=1`);
+  const lead = Array.isArray(rows) ? rows[0] : null;
+  if (!lead || isInactiveLead(lead)) {
+    return { ok: false, error: 'Lead not found.' };
+  }
+
+  let actorDisplay = email;
+  if (role === 'admin') {
+    await requireActiveAdmin(email);
+  } else if (role === 'agent') {
+    const identity = await resolveCanonicalAgentIdentityForSession(email);
+    if (!identity.ok) {
+      return { ok: false, error: 'Unauthorized: unable to resolve Agent identity.' };
+    }
+    if (isUnassignedLeadOwner(lead.agent) || !isLeadOwnedByIdentity(lead.agent, identity)) {
+      return { ok: false, error: 'Unauthorized: you can only delete your own leads.' };
+    }
+    actorDisplay = identity.displayName || identity.canonicalName || email;
+  } else {
+    return { ok: false, error: 'Unauthorized role for lead deletion.' };
+  }
+
+  const nowIso = new Date().toISOString();
+  await sbFetch(`GMerged_Leads?id=eq.${encodeURIComponent(String(id))}`, {
+    method: 'PATCH',
+    body: { lead_status: 'deleted', db_updated_at: nowIso }
+  });
+  invalidateMemo('leads:');
+  invalidateMemo('dashboard:');
+
+  const auditPayload = {
+    action: 'DELETE_LEAD',
+    leadId: String(lead.id),
+    actor: email,
+    role,
+    timestamp: nowIso
+  };
+  await addLeadActivity(email, String(lead.id), 'Lead Deleted', JSON.stringify(auditPayload), actorDisplay).catch(() => {});
+  return { ok: true, id: String(lead.id), deletedAt: nowIso };
+}
+
+async function deleteLeadForSession(token, id) {
+  try {
+    const session = verifySession(token);
+    return await authorizeAndSoftDeleteLead_(session.email, session.role, id);
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+async function deleteLead(userEmail, id) {
+  try {
+    const email = String(userEmail || '').trim().toLowerCase();
+    if (!email) return { ok: false, error: 'Unauthorized.' };
+    const admins = await sbSelectAll('Admin_Accounts', `select=email,role,status&email=ilike.${encodeURIComponent(email)}&limit=5`).catch(() => []);
+    const activeAdmin = (admins || []).find(a =>
+      String(a.email || '').trim().toLowerCase() === email &&
+      String(a.role || '').trim().toLowerCase() === 'admin' &&
+      !String(a.status || '').trim().toLowerCase().startsWith('inactive')
+    );
+    const role = activeAdmin ? 'admin' : 'agent';
+    return await authorizeAndSoftDeleteLead_(email, role, id);
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
 }
 
 async function claimLeadForSession(token, leadId) {
@@ -11730,6 +11797,7 @@ const HANDLERS = {
   updateLead,
   updateLeadForSession,
   deleteLead,
+  deleteLeadForSession,
   claimLeadForSession,
   getTransferAgentAccounts,
   forceTransferLead,

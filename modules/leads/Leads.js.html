@@ -219,9 +219,28 @@
 
   function canEditLead_(lead) {
     if (isAdmin()) return true;
-    var myName = ((CURRENT_USER && CURRENT_USER.name) || '').trim().toLowerCase();
     var leadAgent = String((lead && lead.agent) || '').trim().toLowerCase();
-    return !!myName && leadAgent === myName;
+    if (!leadAgent || leadAgent === 'unassigned') return false;
+    var names = [];
+    if (CURRENT_USER && CURRENT_USER.name) names.push(String(CURRENT_USER.name).trim().toLowerCase());
+    if (CURRENT_USER && CURRENT_USER.canonicalName) names.push(String(CURRENT_USER.canonicalName).trim().toLowerCase());
+    if (CURRENT_USER && Array.isArray(CURRENT_USER.memberNames)) {
+      CURRENT_USER.memberNames.forEach(function (n) {
+        if (n) names.push(String(n).trim().toLowerCase());
+      });
+    }
+    return names.indexOf(leadAgent) >= 0;
+  }
+
+  function canDeleteLead_(lead) {
+    return canEditLead_(lead);
+  }
+
+  function onLeadRowClick(ev, leadId) {
+    if (ev && ev.target && ev.target.closest && ev.target.closest('button, a, input, select, textarea, label, .row-actions, .lead-actions-trigger, .lead-actions-menu')) {
+      return;
+    }
+    openDetailsModalById(leadId);
   }
 
   function isLeadUnassigned_(l) {
@@ -1278,7 +1297,7 @@
         '<button type="button" class="icon-btn-action lead-actions-trigger" title="Actions" aria-label="Actions" ' +
           'onclick="openLeadRowActionsMenu(event, \'' + safeId + '\')">&#8942;</button>' +
         '</div>';
-      var row = '<tr>' +
+      var row = '<tr class="lead-row-clickable" onclick="onLeadRowClick(event, \'' + safeId + '\')">' +
         '<td><div class="lead-name-cell">' + leadActivityDotHtml_(l) + '<strong>' + (l.name || '') + '</strong>' + (l._archived ? ' <span class="pill" style="background:#eef3ff;color:#222689;font-size:10px;padding:1px 6px;">Archived</span>' : '') + '</div></td>' +
         '<td data-label="Temperature"><span class="pill pill-' + slug(l.temperature) + '">' + (l.temperature || '') + '</span></td>' +
         '<td data-label="Stage"><span class="pill pill-' + slug(getSalesFunnelStage(l.stage)) + '">' + getSalesFunnelStage(l.stage) + '</span>' + stageAgeHtml_(l) + '</td>' +
@@ -1327,8 +1346,8 @@
     if (canEditLead_(l)) {
       items.push('<button type="button" onclick="closeLeadRowActionsMenu();markLeadLostSales_(\'' + safeId + '\')">Lost Sales</button>');
     }
-    if (admin) {
-      items.push('<button type="button" class="danger" onclick="closeLeadRowActionsMenu();removeLead(\'' + safeId + '\')">Delete</button>');
+    if (canDeleteLead_(l)) {
+      items.push('<button type="button" class="danger" onclick="closeLeadRowActionsMenu();removeLead(\'' + safeId + '\')">Delete Lead</button>');
     }
     menu.innerHTML = items.join('');
     menu.hidden = false;
@@ -2073,6 +2092,32 @@ function viewLeadModal(lead) {
     closeModal('modal-delete-lead');
   }
 
+  function removeDeletedLeadFromLocalState_(id) {
+    var targetId = String(id || '');
+    var filterOut = function (arr) {
+      return Array.isArray(arr) ? arr.filter(function (x) { return String((x && x.id) || '') !== targetId; }) : arr;
+    };
+    if (typeof ALL_LEADS !== 'undefined') ALL_LEADS = filterOut(ALL_LEADS);
+    if (typeof LEADS_FILTERED !== 'undefined') LEADS_FILTERED = filterOut(LEADS_FILTERED);
+    if (typeof AGENT_LEADS_CACHE !== 'undefined' && Array.isArray(AGENT_LEADS_CACHE)) {
+      var prevLen = AGENT_LEADS_CACHE.length;
+      AGENT_LEADS_CACHE = filterOut(AGENT_LEADS_CACHE);
+      if (AGENT_LEADS_CACHE.length < prevLen && typeof AGENT_LEADS_TOTAL_ === 'number' && AGENT_LEADS_TOTAL_ > 0) {
+        AGENT_LEADS_TOTAL_--;
+      }
+    }
+    if (typeof UNASSIGNED_LEADS_CACHE !== 'undefined' && Array.isArray(UNASSIGNED_LEADS_CACHE)) {
+      var prevULen = UNASSIGNED_LEADS_CACHE.length;
+      UNASSIGNED_LEADS_CACHE = filterOut(UNASSIGNED_LEADS_CACHE);
+      if (UNASSIGNED_LEADS_CACHE.length < prevULen && typeof UNASSIGNED_TOTAL_ === 'number' && UNASSIGNED_TOTAL_ > 0) {
+        UNASSIGNED_TOTAL_--;
+      }
+    }
+    if (typeof CURRENT_RENDERED_LEADS !== 'undefined' && CURRENT_RENDERED_LEADS) {
+      delete CURRENT_RENDERED_LEADS[targetId];
+    }
+  }
+
   function confirmDeleteLead() {
     if (!CURRENT_DELETE_LEAD_ID) return;
     var id = CURRENT_DELETE_LEAD_ID;
@@ -2083,15 +2128,23 @@ function viewLeadModal(lead) {
       if (btn) btn.disabled = false;
       CURRENT_DELETE_LEAD_ID = null;
       closeModal('modal-delete-lead');
-      if (!res.ok) { onError(res); return; }
-      showToast('Lead deleted'); loadLeads();
+      if (!res || !res.ok) {
+        showToast((res && res.error) || 'Failed to delete lead.', true);
+        return;
+      }
+      removeDeletedLeadFromLocalState_(id);
+      renderLeads(true);
+      showToast('Lead deleted successfully.');
       trackAnalyticsEvent('lead_deleted');
+      if (typeof loadDashboard === 'function') {
+        try { loadDashboard(); } catch (ignore) {}
+      }
     }).withFailureHandler(function (err) {
       if (btn) btn.disabled = false;
       CURRENT_DELETE_LEAD_ID = null;
       closeModal('modal-delete-lead');
       onError(err);
-    }).deleteLead(CURRENT_USER.email, id);
+    }).deleteLeadForSession(CURRENT_USER && CURRENT_USER.calendarToken, id);
   }
 
   function goToLeadsFiltered(type, value) {
