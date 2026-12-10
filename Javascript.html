@@ -4438,7 +4438,7 @@
         return;
       }
       GLOBAL_FB_PAGES_ = res.pages || [];
-      renderGlobalFbPagesDirectory_();
+      renderGlobalFbPagesDirectory_(res.reconcileStatus || null);
       if (typeof onLoaded === 'function') onLoaded(res);
     }).withFailureHandler(function (err) {
       if (typeof onLoaded === 'function') onLoaded({ ok: false, error: err && err.message });
@@ -4458,7 +4458,7 @@
       (map[tone] || map.gray) + '">' + escapeHtml(label) + '</span>';
   }
 
-  function renderGlobalFbPagesDirectory_() {
+  function renderGlobalFbPagesDirectory_(reconcileStatus) {
     var body = document.getElementById('gfb-dir-body');
     var sum = document.getElementById('gfb-dir-summary');
     if (!body) return;
@@ -4521,6 +4521,25 @@
         '<span>' + GLOBAL_FB_PAGES_.length + ' Pages</span>' +
         '<span style="color:#166534;">Ready: ' + readyCnt + '</span>' +
         '<span style="color:' + (needsFixCnt > 0 ? '#991b1b' : '#475569') + ';">Needs Fix: ' + needsFixCnt + '</span>';
+    }
+    var recBar = document.getElementById('gfb-reconcile-bar');
+    var recSum = document.getElementById('gfb-reconcile-summary');
+    if (recBar && reconcileStatus) {
+      recBar.hidden = false;
+      var la = reconcileStatus.lastAutoRun || null;
+      var lastTxt = la && (la.finishedAt || la.startedAt) ? formatItDateTime_(la.finishedAt || la.startedAt) : 'Not yet run';
+      var nextTxt = reconcileStatus.nextExpectedRun ? formatItDateTime_(reconcileStatus.nextExpectedRun) : '—';
+      var resTxt = la
+        ? (' · Last result: ' + Number(la.pagesChecked || 0) + ' Pages, ' + Number(la.conversationsChecked || 0) + ' convs, ' + (Number(la.leadsCreated || 0) + Number(la.leadsUpdated || 0)) + ' leads updated, ' + Number(la.errors || 0) + ' errors')
+        : '';
+      if (recSum) {
+        recSum.innerHTML =
+          '<strong>Automatic Reconciliation:</strong> <span class="lp-badge lp-badge-active" style="font-size:11px;padding:1px 6px;">ON</span>' +
+          ' · Schedule: <strong>' + escapeHtml(reconcileStatus.scheduleLabel || 'Every 60 minutes') + '</strong>' +
+          ' · Last automatic run: <strong>' + escapeHtml(lastTxt) + '</strong>' +
+          ' · Next expected run: <strong>' + escapeHtml(nextTxt) + '</strong>' +
+          escapeHtml(resTxt);
+      }
     }
     var fixAllBtn = document.getElementById('gfb-fix-all-btn');
     if (fixAllBtn) {
@@ -5151,13 +5170,16 @@
     }
   }
 
-  function stepItMessengerBackfill_(restart) {
+  function stepItMessengerBackfill_(restart, mode) {
     if (GFB_BACKFILL_ACTIVE_) return;
+    var syncMode = mode === 'deep' ? 'deep' : 'incremental';
     GFB_BACKFILL_ACTIVE_ = true;
     GFB_BACKFILL_RETRIES_ = 0;
     startGfbHeartbeatTimer_();
     var btn = document.getElementById('gfb-backfill-btn');
-    if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
+    var deepBtn = document.getElementById('gfb-deep-backfill-btn');
+    if (btn) { btn.disabled = true; btn.textContent = syncMode === 'deep' ? 'Deep Syncing…' : 'Syncing…'; }
+    if (deepBtn) deepBtn.disabled = true;
     if (restart) {
       renderGfbBackfillProgress_({ done: false, eligiblePages: 1, pagesProcessed: 0 }, { preChecking: true });
     }
@@ -5166,6 +5188,7 @@
       GFB_BACKFILL_ACTIVE_ = false;
       stopGfbHeartbeatTimer_();
       if (btn) { btn.disabled = false; btn.textContent = btnLabel || 'Sync Messenger Contacts'; }
+      if (deepBtn) deepBtn.disabled = false;
     }
 
     function recoverFromCheckpoint(err) {
@@ -5220,14 +5243,20 @@
         showToast('Sync complete: ' + Number(res.state.leadsCreated || 0) + ' new CRM leads, ' + Number(res.state.leadsUpdated || 0) + ' existing leads updated.');
       }).withFailureHandler(function (err) {
         recoverFromCheckpoint(err);
-      }).runMessengerBackfillStep(CURRENT_USER && CURRENT_USER.calendarToken, { restart: !!isFirst });
+      }).runMessengerBackfillStep(CURRENT_USER && CURRENT_USER.calendarToken, { restart: !!isFirst, mode: syncMode });
     }
     nextStep(!!restart);
   }
 
   function runItMessengerBackfill() {
     if (!isItRole()) return;
-    stepItMessengerBackfill_(true);
+    stepItMessengerBackfill_(true, 'incremental');
+  }
+
+  function runItDeepMessengerBackfill() {
+    if (!isItRole()) return;
+    if (!confirm('This will scan all historical Messenger conversations and may take a long time and use significant Meta API quota.')) return;
+    stepItMessengerBackfill_(true, 'deep');
   }
 
   function disconnectGlobalFbPage(pageId, pageName) {

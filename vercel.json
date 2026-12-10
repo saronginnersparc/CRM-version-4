@@ -12,6 +12,9 @@
                       "api/cron-landing-pages.js":  {
                                                         "maxDuration":  60
                                                     },
+                      "api/cron-messenger-reconcile.js":  {
+                                                              "maxDuration":  60
+                                                          },
                       "api/messenger-webhook.js":  {
                                                        "maxDuration":  30
                                                    }

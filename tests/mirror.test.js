@@ -4865,6 +4865,11 @@ test('Messenger Inbox reply post-send auto-claim, failure safety, Agent protecti
         if (cr) return jsonRes(leadsDb.filter(l => l.createRequestId === decodeURIComponent(cr[1])));
         const idM = u.match(/id=eq\.([^&]+)/);
         if (idM) return jsonRes(leadsDb.filter(l => l.id === decodeURIComponent(idM[1])));
+        const cM = u.match(/contact=eq\.([^&]+)/);
+        if (cM) return jsonRes(leadsDb.filter(l => String(l.contact || '') === decodeURIComponent(cM[1])));
+        const eM = u.match(/email=ilike\.([^&]+)/);
+        if (eM) return jsonRes(leadsDb.filter(l => String(l.email || '').toLowerCase() === decodeURIComponent(eM[1]).toLowerCase()));
+        if (u.includes('notes=ilike.') || u.includes('or=(')) return jsonRes([]);
         return jsonRes(leadsDb);
       }
       if (u.includes('graph.facebook.com')) {
@@ -4941,5 +4946,303 @@ test('Messenger Inbox reply post-send auto-claim, failure safety, Agent protecti
     global.fetch = prevFetch;
     for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});
+
+
+test('Messenger incremental checkpoint, 24h overlap, early pagination stop, code 4/17/32 backoff, 190 no-retry, revision polling, and cron-messenger-reconcile', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const jsHtml = fs.readFileSync(path.join(__dirname, '..', 'Javascript.html'), 'utf8');
+  const idxHtml = fs.readFileSync(path.join(__dirname, '..', 'Index.html'), 'utf8');
+  const inboxHtml = fs.readFileSync(path.join(__dirname, '..', 'modules', 'messenger-post', 'Inbox.html'), 'utf8');
+  assert.match(jsHtml, /stepItMessengerBackfill_\(true, 'incremental'\)/);
+  assert.match(jsHtml, /stepItMessengerBackfill_\(true, 'deep'\)/);
+  assert.match(idxHtml, /Deep Historical Re-Sync/);
+  assert.match(idxHtml, /gfb-reconcile-bar/);
+  assert.match(inboxHtml, /getMessengerRevision/);
+
+  const env = {
+    SUPABASE_URL: 'https://source.invalid',
+    SUPABASE_SERVICE_ROLE_KEY: 'fixture-key',
+    SESSION_SECRET: 'messenger-incremental-secret',
+    CRON_SECRET: 'cron-rec-sec',
+    MESSENGER_RETRY_BASE_MS: '1'
+  };
+  const oldEnv = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
+  const rpcPath = require.resolve('../api/rpc');
+  const cronRecPath = require.resolve('../api/cron-messenger-reconcile');
+  const prevRpc = require.cache[rpcPath];
+  const prevCronRec = require.cache[cronRecPath];
+  const prevFetch = global.fetch;
+
+  const adminAccounts = [
+    { id: 'IT-1', name: 'IT User', email: 'it@test.com', pin: '3333', role: 'IT', status: 'active' }
+  ];
+  const agentAccounts = [
+    { id: 'U010', name: 'Cynthia Martin', email: 'cynthia@test.com', pin: '1111', role: 'Agent', status: 'active' }
+  ];
+  const agents = [
+    { name: 'Cynthia Martin', email: 'cynthia@test.com', team: 'Team A', role: 'Agent', status: 'Active' }
+  ];
+  const fbLog = [
+    {
+      _sheet_row: 101,
+      submission: JSON.stringify({
+        __type: 'facebook-page-config',
+        archivedAt: '__config__',
+        id: '111000111',
+        name: 'Page One',
+        accessToken: 'TOK_P1',
+        version: 'v26.0',
+        status: 'active',
+        agentEmails: ['cynthia@test.com']
+      })
+    },
+    {
+      _sheet_row: 102,
+      submission: JSON.stringify({
+        __type: 'facebook-page-config',
+        archivedAt: '__config__',
+        id: '222000222',
+        name: 'Page Two',
+        accessToken: 'TOK_P2',
+        version: 'v26.0',
+        status: 'active',
+        agentEmails: ['cynthia@test.com']
+      })
+    },
+    {
+      _sheet_row: 103,
+      submission: JSON.stringify({
+        __type: 'messenger-reconcile-state',
+        archivedAt: '__config__',
+        checkpoints: {
+          '111000111': {
+            pageId: '111000111',
+            lastMessengerSyncAt: '2026-12-10T08:00:00.000Z',
+            lastSuccessfulMessengerSyncAt: '2026-12-10T08:00:00.000Z'
+          },
+          '222000222': {
+            pageId: '222000222',
+            lastMessengerSyncAt: '2026-12-10T08:00:00.000Z',
+            lastSuccessfulMessengerSyncAt: '2026-12-10T08:00:00.000Z'
+          }
+        },
+        revisions: {}
+      })
+    }
+  ];
+  const leadsDb = [
+    {
+      id: 'PM-111000111-9001',
+      name: 'Oct 2025 Lead',
+      agent: 'Cynthia Martin',
+      contact: '',
+      email: '',
+      source: 'Facebook Messenger',
+      createRequestId: 'messenger-import:messenger-111000111-9001'
+    }
+  ];
+
+  let convPage2Fetched = false;
+  let throttleSequence = [];
+  let failP2With190 = false;
+  let p2Attempts = 0;
+
+  try {
+    Object.assign(process.env, env);
+    delete require.cache[rpcPath];
+    delete require.cache[cronRecPath];
+
+    global.fetch = async (url, opts = {}) => {
+      const u = String(url);
+      const method = (opts.method || 'GET').toUpperCase();
+      const jsonRes = (data, status = 200) => ({ ok: status < 400, status, headers: { get: () => null }, text: async () => JSON.stringify(data), json: async () => data });
+      if (u.includes('/rest/v1/Admin_Accounts')) return jsonRes(adminAccounts);
+      if (u.includes('/rest/v1/Agent_Accounts')) return jsonRes(agentAccounts);
+      if (u.includes('/rest/v1/Agents')) return jsonRes(agents);
+      if (u.includes('/rest/v1/FB_Page_Access')) return jsonRes([]);
+      if (u.includes('/rest/v1/Facebook_Post_Log')) {
+        if (method === 'POST') {
+          const rows = JSON.parse(opts.body);
+          (Array.isArray(rows) ? rows : [rows]).forEach(r => fbLog.unshift(r));
+          return jsonRes(rows);
+        }
+        if (method === 'PATCH') {
+          const m = u.match(/_sheet_row=eq\.(\d+)/);
+          const sr = m ? Number(m[1]) : 0;
+          const body = JSON.parse(opts.body);
+          const idx = fbLog.findIndex(r => r._sheet_row === sr);
+          if (idx >= 0) fbLog[idx] = { ...fbLog[idx], ...body };
+          return jsonRes([fbLog[idx]]);
+        }
+        return jsonRes(fbLog);
+      }
+      if (u.includes('/rest/v1/GMerged_Leads')) {
+        if (method === 'POST') {
+          const rows = JSON.parse(opts.body);
+          (Array.isArray(rows) ? rows : [rows]).forEach(r => leadsDb.push(r));
+          return jsonRes(rows);
+        }
+        if (method === 'PATCH') {
+          const m = u.match(/id=eq\.([^&]+)/);
+          const id = m ? decodeURIComponent(m[1]) : '';
+          const body = JSON.parse(opts.body);
+          const target = leadsDb.find(l => l.id === id);
+          if (target) Object.assign(target, body);
+          return jsonRes([target]);
+        }
+        const cr = u.match(/createRequestId=eq\.([^&]+)/);
+        if (cr) return jsonRes(leadsDb.filter(l => l.createRequestId === decodeURIComponent(cr[1])));
+        const idM = u.match(/id=eq\.([^&]+)/);
+        if (idM) return jsonRes(leadsDb.filter(l => l.id === decodeURIComponent(idM[1])));
+        const cM = u.match(/contact=eq\.([^&]+)/);
+        if (cM) return jsonRes(leadsDb.filter(l => String(l.contact || '') === decodeURIComponent(cM[1])));
+        const eM = u.match(/email=ilike\.([^&]+)/);
+        if (eM) return jsonRes(leadsDb.filter(l => String(l.email || '').toLowerCase() === decodeURIComponent(eM[1]).toLowerCase()));
+        if (u.includes('notes=ilike.') || u.includes('or=(')) return jsonRes([]);
+        return jsonRes(leadsDb);
+      }
+      if (u.includes('graph.facebook.com')) {
+        if (u.includes('111000111/conversations')) {
+          if (throttleSequence.length) {
+            const code = throttleSequence.shift();
+            return jsonRes({ error: { code, message: `Throttle ${code}` } }, 400);
+          }
+          if (u.includes('after=CURSOR_OLD')) {
+            convPage2Fetched = true;
+            return jsonRes({
+              data: [
+                {
+                  id: 'conv_old_page2',
+                  updated_time: '2025-10-01T00:00:00.000Z',
+                  participants: { data: [{ id: '111000111' }, { id: '9003', name: 'Very Old Lead' }] },
+                  messages: { data: [{ id: 'm_old', from: { id: '9003', name: 'Very Old Lead' }, created_time: '2025-10-01T00:00:00.000Z', message: 'Call me 09171234568' }] }
+                }
+              ]
+            });
+          }
+          return jsonRes({
+            data: [
+              {
+                // Old conversation created Oct 2025, updated within 24h overlap (Dec 9 10:00Z >= Dec 9 08:00Z cutoff)
+                id: 'conv_oct_reactivated',
+                updated_time: '2026-12-09T10:00:00.000Z',
+                participants: { data: [{ id: '111000111' }, { id: '9001', name: 'Oct 2025 Lead' }] },
+                messages: { data: [{ id: 'm_react', from: { id: '9001', name: 'Oct 2025 Lead' }, created_time: '2026-12-09T10:00:00.000Z', message: 'Call me 09171234567' }] }
+              },
+              {
+                // Below cutoff (Dec 8 < Dec 9 08:00Z) -> triggers early pagination stop!
+                id: 'conv_below_cutoff',
+                updated_time: '2026-12-08T00:00:00.000Z',
+                participants: { data: [{ id: '111000111' }, { id: '9002', name: 'Below Cutoff' }] },
+                messages: { data: [{ id: 'm_below', from: { id: '9002', name: 'Below Cutoff' }, created_time: '2026-12-08T00:00:00.000Z', message: '09170009002' }] }
+              }
+            ],
+            paging: { cursors: { after: 'CURSOR_OLD' }, next: 'https://graph.facebook.com/next' }
+          });
+        }
+        if (u.includes('222000222/conversations')) {
+          if (u.includes('limit=1')) return jsonRes({ data: [] });
+          p2Attempts++;
+          if (failP2With190) {
+            return jsonRes({ error: { code: 190, message: 'Token expired' } }, 400);
+          }
+          return jsonRes({ data: [] });
+        }
+        if (u.includes('111000111?fields=id,name')) return jsonRes({ id: '111000111', name: 'Page One' });
+        if (u.includes('222000222?fields=id,name')) return jsonRes({ id: '222000222', name: 'Page Two' });
+        if (u.includes('/subscribed_apps')) return jsonRes({ data: [{ subscribed_fields: ['messages'] }] });
+        if (u.includes('/111000111/messages') && method === 'POST') return jsonRes({ message_id: 'mid.reply.ok' });
+        if (u.includes('/conv_oct_reactivated')) {
+          if (u.includes('/messages')) return jsonRes({ data: [{ id: 'm_c', from: { id: '9001', name: 'Oct 2025 Lead' }, created_time: new Date(Date.now() - 60000).toISOString() }] });
+          return jsonRes({ id: 'conv_oct_reactivated', participants: { data: [{ id: '111000111' }, { id: '9001', name: 'Oct 2025 Lead' }] } });
+        }
+        if (u.includes('9001?fields=')) return jsonRes({ name: 'Oct 2025 Lead' });
+        return jsonRes({ data: [] });
+      }
+      return jsonRes({});
+    };
+
+    const handler = require('../api/rpc');
+    const cronRecHandler = require('../api/cron-messenger-reconcile');
+    const callRpc = (method, args = []) => new Promise(resolve => {
+      handler({ method: 'POST', body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+
+    const itTok = (await callRpc('loginWithPin', ['it@test.com', '3333'])).calendarToken;
+    const cynthiaTok = (await callRpc('loginWithPin', ['cynthia@test.com', '1111'])).calendarToken;
+
+    // 1–4 & 9–12: Incremental mode with code 4, 17, 32 transient retries on Page 1, early stop at cutoff, and 190 no-retry on Page 2
+    throttleSequence = [4, 17, 32];
+    failP2With190 = true;
+    p2Attempts = 0;
+    const incRes = await callRpc('runMessengerBackfillStep', [itTok, { restart: true, mode: 'incremental' }]);
+    assert.equal(incRes.ok, true);
+    assert.equal(convPage2Fetched, false, 'Incremental mode must stop pagination at cutoff and NOT fetch page 2');
+    assert.equal(leadsDb.find(l => l.id === 'PM-111000111-9001').contact, '09171234567', 'Oct 2025 conv with recent updated_time must be enriched');
+    assert.equal(leadsDb.some(l => l.id === 'PM-111000111-9002'), false, 'Conv below 24h cutoff must be skipped');
+    assert.equal(p2Attempts, 1, 'Code 190 expired token must NOT be retried as throttle');
+
+    const recRow = fbLog.find(r => r._sheet_row === 103);
+    const recState = JSON.parse(recRow.submission);
+    assert.notEqual(recState.checkpoints['111000111'].lastMessengerSyncAt, '2026-12-10T08:00:00.000Z', 'Successful Page checkpoint must advance');
+    assert.equal(recState.checkpoints['222000222'].lastMessengerSyncAt, '2026-12-10T08:00:00.000Z', 'Failed Page checkpoint must NOT advance');
+    assert.equal(recState.checkpoints['222000222'].lastIncrementalStatus, 'TOKEN_EXPIRED');
+
+    // 5. Deep Historical Re-Sync still scans full history (fetches page 2)
+    failP2With190 = false;
+    convPage2Fetched = false;
+    let deepRes = await callRpc('runMessengerBackfillStep', [itTok, { restart: true, mode: 'deep' }]);
+    while (deepRes.ok && deepRes.state && !deepRes.state.done) {
+      deepRes = await callRpc('runMessengerBackfillStep', [itTok, { restart: false, mode: 'deep' }]);
+    }
+    assert.equal(convPage2Fetched, true, 'Deep Historical Re-Sync must scan older conversation pages');
+    assert.equal(leadsDb.some(l => l.id === 'PM-111000111-9003'), true);
+
+    // 13–17. Webhook updates revision + enriches email + stamps db_updated_at; CRM reply updates revision
+    const revBefore = (await callRpc('getMessengerRevision', [cynthiaTok, '111000111'])).revision;
+    await handler.handleMessengerWebhookPayload_({
+      object: 'page',
+      entry: [{
+        id: '111000111',
+        messaging: [{
+          sender: { id: '9001' },
+          timestamp: Date.now(),
+          message: { mid: 'mid.wh.1', text: 'Email me at oct2025@test.com' }
+        }]
+      }]
+    });
+    const revAfterWebhook = (await callRpc('getMessengerRevision', [cynthiaTok, '111000111'])).revision;
+    assert.notEqual(revAfterWebhook, revBefore, 'Webhook must bump Page revision');
+    const enrichedLead = leadsDb.find(l => l.id === 'PM-111000111-9001');
+    assert.equal(enrichedLead.email, 'oct2025@test.com');
+    assert.ok(enrichedLead.db_updated_at);
+
+    await new Promise(r => setTimeout(r, 5));
+    const replyRes = await callRpc('sendMessengerReply', [cynthiaTok, '111000111', 'conv_oct_reactivated', 'Thanks!', 'req-rev-1234567890']);
+    assert.equal(replyRes.ok, true);
+    const revAfterReply = (await callRpc('getMessengerRevision', [cynthiaTok, '111000111'])).revision;
+    assert.notEqual(revAfterReply, revAfterWebhook, 'Successful CRM reply must bump Page revision');
+
+    // Scheduled hourly reconciliation endpoint auth & execution
+    const unauthCron = await new Promise(resolve => {
+      let code = 200;
+      cronRecHandler({ method: 'GET', headers: {}, query: {} }, { status(c) { code = c; return this; }, json: b => resolve({ code, b }) });
+    });
+    assert.equal(unauthCron.code, 401);
+    const authCron = await new Promise(resolve => {
+      let code = 200;
+      cronRecHandler({ method: 'POST', headers: { authorization: 'Bearer cron-rec-sec' }, query: {} }, { status(c) { code = c; return this; }, json: b => resolve({ code, b }) });
+    });
+    assert.equal(authCron.code, 200);
+    assert.equal(authCron.b.ok, true);
+    assert.equal(authCron.b.triggerType, 'AUTO_CRON');
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+    if (prevCronRec) require.cache[cronRecPath] = prevCronRec; else delete require.cache[cronRecPath];
   }
 });

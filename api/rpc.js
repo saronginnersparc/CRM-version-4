@@ -5362,9 +5362,10 @@ async function getFacebookPagesDirectory(token, verifyLive) {
   try {
     const user = verifyItRoleForFbPages_(token);
     if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
-    const [pages, backfillLoaded] = await Promise.all([
+    const [pages, backfillLoaded, reconcileLoaded] = await Promise.all([
       loadAllFacebookPages(),
-      loadMessengerBackfillState_().catch(() => ({ state: null }))
+      loadMessengerBackfillState_().catch(() => ({ state: null })),
+      loadMessengerReconcileState_().catch(() => ({ state: null }))
     ]);
     const perPageStats = (backfillLoaded && backfillLoaded.state && backfillLoaded.state.perPageStats) || {};
     const out = [];
@@ -5469,7 +5470,20 @@ async function getFacebookPagesDirectory(token, verifyLive) {
         connectedAt: p.connectedAt || ''
       });
     }
-    return { ok: true, summary, pages: out };
+    const lastAutoReconcile = (reconcileLoaded && reconcileLoaded.state && reconcileLoaded.state.lastAutoRun) || null;
+    const baseRecMs = lastAutoReconcile && (lastAutoReconcile.finishedAt || lastAutoReconcile.startedAt)
+      ? Date.parse(lastAutoReconcile.finishedAt || lastAutoReconcile.startedAt)
+      : Date.now();
+    const reconcileStatus = {
+      enabled: true,
+      scheduler: 'Supabase Cron',
+      schedule: '0 * * * *',
+      scheduleLabel: 'Every 60 minutes',
+      endpoint: '/api/cron-messenger-reconcile',
+      lastAutoRun: lastAutoReconcile,
+      nextExpectedRun: new Date((Number.isFinite(baseRecMs) ? baseRecMs : Date.now()) + MESSENGER_RECONCILE_INTERVAL_MS).toISOString()
+    };
+    return { ok: true, summary, pages: out, reconcileStatus };
   } catch (e) {
     return { ok: false, error: String((e && e.message) || e) };
   }
@@ -6855,32 +6869,84 @@ async function inboxGetPageForUser(token, pageId) {
   return { user, page };
 }
 
-async function inboxGraph(page, path, payload) {
-  const options = {
-    method: payload ? 'POST' : 'GET',
-    headers: { Authorization: `Bearer ${page.accessToken}` }
-  };
-  if (payload) {
-    options.headers['Content-Type'] = 'application/json';
-    options.body = JSON.stringify(payload);
-  }
-  const res = await fetch(`https://graph.facebook.com/${page.version}/${path}`, options);
-  const text = await res.text();
-  let body;
+const MESSENGER_THROTTLE_CODES = new Set([4, 17, 32, 613, 80001, 80002, 80003, 80004, 80006]);
+const MESSENGER_OVERLAP_MS = 24 * 3600 * 1000;
+const MESSENGER_FALLBACK_WINDOW_MS = 30 * 86400 * 1000;
+const MESSENGER_RECONCILE_INTERVAL_MS = 60 * 60 * 1000;
+const MESSENGER_PAGE_REVISIONS = new Map();
+
+function sleepMs_(ms) {
+  return new Promise(resolve => setTimeout(resolve, Math.max(0, Number(ms) || 0)));
+}
+
+function parseMetaRateLimitHeader_(res) {
   try {
-    body = JSON.parse(text);
-  } catch (e) {
-    throw new Error('Unreadable Messenger response. Refresh before retrying.');
+    const raw = (res && res.headers && (res.headers.get('x-business-use-case-usage') || res.headers.get('x-app-usage'))) || '';
+    if (!raw) return { nearLimit: false, maxPct: 0 };
+    const parsed = JSON.parse(raw);
+    let maxPct = 0;
+    const scanObj = (o) => {
+      if (!o || typeof o !== 'object') return;
+      if (Array.isArray(o)) { o.forEach(scanObj); return; }
+      for (const [k, v] of Object.entries(o)) {
+        if (typeof v === 'number' && /call_count|total_cputime|total_time/i.test(k)) {
+          if (v > maxPct) maxPct = v;
+        } else if (v && typeof v === 'object') {
+          scanObj(v);
+        }
+      }
+    };
+    scanObj(parsed);
+    return { nearLimit: maxPct >= 85, maxPct };
+  } catch {
+    return { nearLimit: false, maxPct: 0 };
   }
-  if (!res.ok || body.error) {
-    const code = body && body.error ? Number(body.error.code) : 0;
-    const err = new Error(`Messenger rejected this request${code ? ` (code ${code})` : ''}. Check token, messaging permissions and App Review access.`);
-    err.code = code;
-    err.messengerRejected = true;
-    err.graphDetail = inboxSafeGraphDetail(body && body.error && body.error.message, page.accessToken);
-    throw err;
+}
+
+async function inboxGraph(page, path, payload, opts = {}) {
+  const defaultDelays = process.env.MESSENGER_RETRY_BASE_MS != null
+    ? [Number(process.env.MESSENGER_RETRY_BASE_MS), Number(process.env.MESSENGER_RETRY_BASE_MS) * 2, Number(process.env.MESSENGER_RETRY_BASE_MS) * 4]
+    : [1000, 2000, 4000];
+  const retryDelays = Array.isArray(opts.retryDelaysMs) ? opts.retryDelaysMs : defaultDelays;
+
+  for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+    const options = {
+      method: payload ? 'POST' : 'GET',
+      headers: { Authorization: `Bearer ${page.accessToken}` }
+    };
+    if (payload) {
+      options.headers['Content-Type'] = 'application/json';
+      options.body = JSON.stringify(payload);
+    }
+    const res = await fetch(`https://graph.facebook.com/${page.version}/${path}`, options);
+    const text = await res.text();
+    let body;
+    try {
+      body = JSON.parse(text);
+    } catch (e) {
+      throw new Error('Unreadable Messenger response. Refresh before retrying.');
+    }
+    const rateInfo = parseMetaRateLimitHeader_(res);
+    if (!res.ok || body.error) {
+      const code = body && body.error ? Number(body.error.code) : 0;
+      const isThrottle = MESSENGER_THROTTLE_CODES.has(code) || res.status === 429 || res.status === 503;
+      if (isThrottle && attempt < retryDelays.length) {
+        await sleepMs_(retryDelays[attempt]);
+        continue;
+      }
+      const err = new Error(`Messenger rejected this request${code ? ` (code ${code})` : ''}. Check token, messaging permissions and App Review access.`);
+      err.code = code;
+      err.isThrottle = isThrottle;
+      err.messengerRejected = true;
+      err.graphDetail = inboxSafeGraphDetail(body && body.error && body.error.message, page.accessToken);
+      throw err;
+    }
+    if (rateInfo.nearLimit && body && typeof body === 'object') {
+      body._rateLimitNear = true;
+      body._rateLimitPct = rateInfo.maxPct;
+    }
+    return body;
   }
-  return body;
 }
 
 async function inboxCustomer(page, conversationId) {
@@ -7356,10 +7422,70 @@ async function getMessengerWorkspace(token) {
   }
 }
 
+async function loadMessengerReconcileState_() {
+  const rows = await sbSelectAll(
+    'Facebook_Post_Log',
+    `select=submission,_sheet_row&submission=like.*${encodeURIComponent('"__type":"messenger-reconcile-state"')}*&order=_sheet_row.desc&limit=5`
+  ).catch(() => []);
+  for (const r of rows) {
+    try {
+      const p = JSON.parse(r.submission || '{}');
+      if (p && p.__type === 'messenger-reconcile-state') {
+        if (!p.checkpoints) p.checkpoints = {};
+        if (!p.revisions) p.revisions = {};
+        return { row: r._sheet_row, state: p };
+      }
+    } catch {}
+  }
+  return { row: null, state: { __type: 'messenger-reconcile-state', archivedAt: '__config__', checkpoints: {}, revisions: {}, lastAutoRun: null } };
+}
+
+async function saveMessengerReconcileState_(rowId, stateObj) {
+  const payload = Object.assign({ __type: 'messenger-reconcile-state', archivedAt: '__config__' }, stateObj);
+  const nowIso = new Date().toISOString();
+  if (rowId) {
+    await sbFetch(`Facebook_Post_Log?_sheet_row=eq.${encodeURIComponent(String(rowId))}`, {
+      method: 'PATCH',
+      body: { submission: JSON.stringify(payload), db_updated_at: nowIso }
+    });
+    invalidateMemo('fbReconcile:');
+    return rowId;
+  }
+  const newId = Date.now();
+  await sbFetch('Facebook_Post_Log', {
+    method: 'POST',
+    body: [{ _sheet_row: newId, submission: JSON.stringify(payload) }]
+  });
+  invalidateMemo('fbReconcile:');
+  return newId;
+}
+
+async function bumpMessengerPageRevision_(pageId) {
+  const pid = String(pageId || '').trim();
+  if (!pid) return '';
+  const nowIso = new Date().toISOString();
+  MESSENGER_PAGE_REVISIONS.set(pid, nowIso);
+  try {
+    const loaded = await loadMessengerReconcileState_();
+    const st = loaded.state || { checkpoints: {}, revisions: {} };
+    if (!st.revisions) st.revisions = {};
+    st.revisions[pid] = nowIso;
+    await saveMessengerReconcileState_(loaded.row, st);
+  } catch {}
+  return nowIso;
+}
+
 async function getMessengerRevision(token, id) {
   try {
-    await inboxGetPageForUser(token, id);
-    return { ok: true, revision: '' };
+    const { page } = await inboxGetPageForUser(token, id);
+    const pid = String((page && page.id) || id || '').trim();
+    let rev = MESSENGER_PAGE_REVISIONS.get(pid) || '';
+    if (!rev) {
+      const loaded = await memoRead('fbReconcile:rev', 10000, () => loadMessengerReconcileState_()).catch(() => null);
+      rev = (loaded && loaded.state && loaded.state.revisions && loaded.state.revisions[pid]) || '0';
+      if (rev && rev !== '0') MESSENGER_PAGE_REVISIONS.set(pid, rev);
+    }
+    return { ok: true, pageId: pid, revision: String(rev), updatedAt: rev === '0' ? '' : String(rev) };
   } catch (e) {
     return { ok: false, error: e.message };
   }
@@ -7388,6 +7514,10 @@ async function autoCapturePageConversations_(page, preloadedConversations, exist
     let nextConvCursor = '';
     const maxConvPages = Number(opts.maxConvPages) > 0 ? Number(opts.maxConvPages) : 10;
     const deadlineMs = Number(opts.deadlineMs) > 0 ? Number(opts.deadlineMs) : 0;
+    const isIncremental = opts.incremental === true;
+    const cutoffMs = Number(opts.cutoffMs) > 0 ? Number(opts.cutoffMs) : 0;
+    let maxUpdatedMs = 0;
+    let rateLimitNear = false;
     try {
       let conversations = Array.isArray(preloadedConversations) ? preloadedConversations : null;
       if (!conversations) {
@@ -7397,8 +7527,23 @@ async function autoCapturePageConversations_(page, preloadedConversations, exist
         for (let pageHop = 0; pageHop < maxConvPages; pageHop++) {
           const cursorParam = afterCursor ? `&after=${encodeURIComponent(afterCursor)}` : '';
           const body = await inboxGraph(page, `${pid}/conversations?platform=messenger&limit=25&fields=${encodeURIComponent(fields)}${cursorParam}`);
+          if (body && body._rateLimitNear) rateLimitNear = true;
           const chunk = (body && body.data) || [];
-          if (chunk.length) conversations.push(...chunk);
+          let reachedCutoff = false;
+          for (const c of chunk) {
+            const utMs = c && c.updated_time ? Date.parse(c.updated_time) : NaN;
+            if (Number.isFinite(utMs) && utMs > maxUpdatedMs) maxUpdatedMs = utMs;
+            if (isIncremental && cutoffMs > 0 && Number.isFinite(utMs) && utMs < cutoffMs) {
+              reachedCutoff = true;
+              continue;
+            }
+            conversations.push(c);
+          }
+          if (reachedCutoff || rateLimitNear) {
+            hasMoreForPage = false;
+            nextConvCursor = '';
+            break;
+          }
           const nextCursor = body && body.paging && body.paging.cursors && body.paging.cursors.after;
           if (!nextCursor || !body.paging.next || chunk.length === 0) break;
           if (pageHop + 1 >= maxConvPages || (deadlineMs && Date.now() >= deadlineMs)) {
@@ -7521,11 +7666,18 @@ async function autoCapturePageConversations_(page, preloadedConversations, exist
         convErrors,
         errorBreakdown,
         capturedRecords,
+        maxUpdatedAt: maxUpdatedMs > 0 ? new Date(maxUpdatedMs).toISOString() : '',
+        rateLimitNear,
         hasMoreForPage,
         nextCursor: nextConvCursor
       };
     } catch (err) {
       const cat = classifyMessengerError_(err);
+      const errCode = Number((err && err.code) || 0);
+      const statusType = (err && err.isThrottle) || MESSENGER_THROTTLE_CODES.has(errCode)
+        ? 'THROTTLED'
+        : (errCode === 190 ? 'TOKEN_EXPIRED'
+        : ((errCode === 10 || errCode === 200 || errCode === 230) ? 'PERMISSION_ERROR' : 'OTHER_ERROR'));
       return {
         pageId: pid,
         checked,
@@ -7543,7 +7695,8 @@ async function autoCapturePageConversations_(page, preloadedConversations, exist
         hasMoreForPage: false,
         nextCursor: '',
         error: sanitizeMessengerErrorMsg_(err),
-        errorCategory: cat
+        errorCategory: cat,
+        statusType
       };
     }
   })();
@@ -7645,15 +7798,20 @@ async function getMessengerBackfillStatus(token) {
 }
 
 async function runMessengerBackfillStep(token, opts = {}) {
-  const user = verifyItRoleForFbPages_(token);
+  const isCron = opts.internalCron === true;
+  const user = isCron ? { email: 'supabase-cron', role: 'it' } : verifyItRoleForFbPages_(token);
   if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
   const stepStartedAt = Date.now();
   const STEP_BUDGET_MS = Number(opts.stepBudgetMs) > 0 ? Number(opts.stepBudgetMs) : 22000;
   const MAX_CHUNKS = Number(opts.maxChunks) > 0 ? Number(opts.maxChunks) : 50;
   const allPages = await loadAllFacebookPages();
   const byId = new Map(allPages.map(p => [p.id, p]));
-  let loaded = await loadMessengerBackfillState_();
+  const [loaded, reconcileLoaded] = await Promise.all([
+    loadMessengerBackfillState_(),
+    loadMessengerReconcileState_()
+  ]);
   let st = loaded.state;
+  const requestedMode = String(opts.mode || '').toLowerCase() === 'deep' ? 'deep' : 'incremental';
 
   if (!st || st.done || opts.restart === true) {
     const results = [];
@@ -7682,6 +7840,8 @@ async function runMessengerBackfillStep(token, opts = {}) {
     }
     st = {
       runId: crypto.randomUUID(),
+      mode: requestedMode,
+      triggerType: String(opts.triggerType || 'MANUAL'),
       done: validPageIds.length === 0,
       status: validPageIds.length === 0 ? 'SUCCESS' : 'STARTED',
       startedAt: new Date().toISOString(),
@@ -7732,12 +7892,25 @@ async function runMessengerBackfillStep(token, opts = {}) {
     }
 
     const isFirstChunkOfPage = !st.currentPageCursor;
+    const runMode = st.mode === 'deep' ? 'deep' : 'incremental';
+    const cpMap = (reconcileLoaded.state && reconcileLoaded.state.checkpoints) || {};
+    const prevCp = cpMap[pid] || null;
+    const prevCaptureAt = (prevCp && (prevCp.lastMessengerSyncAt || prevCp.lastSuccessfulMessengerSyncAt)) ||
+      (st.perPageStats && st.perPageStats[pid] && st.perPageStats[pid].lastCaptureAt) || '';
+    const baseMs = prevCaptureAt ? Date.parse(prevCaptureAt) : NaN;
+    const cutoffMs = runMode === 'incremental'
+      ? (Number.isFinite(baseMs) ? (baseMs - MESSENGER_OVERLAP_MS) : (Date.now() - MESSENGER_FALLBACK_WINDOW_MS))
+      : 0;
+    const checkpointFallback = runMode === 'incremental' && !Number.isFinite(baseMs) ? '30d' : '';
+
     st.currentPageId = pid;
     st.currentPageName = pg.name || pid;
     const r = await autoCapturePageConversations_(pg, null, null, true, {
       afterCursor: st.currentPageCursor || '',
       maxConvPages: 1,
-      deadlineMs: stepStartedAt + STEP_BUDGET_MS
+      deadlineMs: stepStartedAt + STEP_BUDGET_MS,
+      incremental: runMode === 'incremental',
+      cutoffMs
     });
 
     const addChecked = Number(r.checked) || 0;
@@ -7803,7 +7976,34 @@ async function runMessengerBackfillStep(token, opts = {}) {
       resEntry.status = 'In Progress';
     } else {
       st.currentPageCursor = '';
-      resEntry.status = r.error ? 'Failed' : 'Completed';
+      resEntry.status = r.error ? (r.statusType || 'Failed') : 'Completed';
+      if (addCreated > 0 || addUpdated > 0) {
+        await bumpMessengerPageRevision_(pid);
+      }
+      if (!reconcileLoaded.state.checkpoints) reconcileLoaded.state.checkpoints = {};
+      const existingCp = reconcileLoaded.state.checkpoints[pid] || { pageId: pid };
+      if (!r.error) {
+        reconcileLoaded.state.checkpoints[pid] = {
+          pageId: pid,
+          lastMessengerSyncAt: nowIso,
+          lastSuccessfulMessengerSyncAt: nowIso,
+          lastMessengerConversationUpdatedAt: r.maxUpdatedAt || existingCp.lastMessengerConversationUpdatedAt || '',
+          lastIncrementalRunAt: nowIso,
+          lastIncrementalStatus: 'SUCCESS',
+          lastFailureReason: '',
+          checkpointFallback: checkpointFallback || existingCp.checkpointFallback || ''
+        };
+      } else {
+        // Checkpoint safety: NEVER advance lastMessengerSyncAt / lastSuccessfulMessengerSyncAt on failure
+        reconcileLoaded.state.checkpoints[pid] = Object.assign({}, existingCp, {
+          pageId: pid,
+          lastIncrementalRunAt: nowIso,
+          lastIncrementalStatus: r.statusType || 'OTHER_ERROR',
+          lastFailureReason: String(r.error || '').slice(0, 200)
+        });
+      }
+      reconcileLoaded.row = await saveMessengerReconcileState_(reconcileLoaded.row, reconcileLoaded.state);
+
       st.pagesProcessed++;
       st.currentIndex++;
       if (st.currentIndex >= st.validPageIds.length) {
@@ -7822,10 +8022,57 @@ async function runMessengerBackfillStep(token, opts = {}) {
 
     // Checkpoint immediately after every bounded chunk
     loaded.row = await saveMessengerBackfillState_(loaded.row, st);
+    if (r.rateLimitNear || r.statusType === 'THROTTLED') {
+      st.rateLimitedStop = true;
+      break;
+    }
   }
 
   invalidateMemo('leads:');
   return { ok: true, hasMore: !st.done, state: st };
+}
+
+async function runScheduledMessengerReconcile(opts = {}) {
+  const startedAt = new Date().toISOString();
+  let stepRes = await runMessengerBackfillStep(null, {
+    internalCron: true,
+    mode: 'incremental',
+    triggerType: 'AUTO_CRON',
+    restart: true,
+    stepBudgetMs: opts.stepBudgetMs || 22000,
+    maxChunks: opts.maxChunks || 50
+  });
+  while (stepRes.ok && stepRes.state && !stepRes.state.done && !stepRes.state.rateLimitedStop) {
+    stepRes = await runMessengerBackfillStep(null, {
+      internalCron: true,
+      mode: 'incremental',
+      triggerType: 'AUTO_CRON',
+      restart: false,
+      stepBudgetMs: opts.stepBudgetMs || 22000,
+      maxChunks: opts.maxChunks || 50
+    });
+  }
+  const s = (stepRes && stepRes.state) || {};
+  const finishedAt = new Date().toISOString();
+  const summaryRun = {
+    runId: s.runId || `RECON-${Date.now()}`,
+    triggerType: 'AUTO_CRON',
+    startedAt,
+    finishedAt,
+    pagesChecked: Number(s.pagesProcessed || 0),
+    conversationsChecked: Number(s.conversationsScanned || 0),
+    messagesChecked: Number(s.messagesScanned || 0),
+    leadsCreated: Number(s.leadsCreated || 0),
+    leadsUpdated: Number(s.leadsUpdated || 0),
+    errors: Number(s.errors || 0),
+    rateLimitedStop: Boolean(s.rateLimitedStop)
+  };
+  try {
+    const recLoaded = await loadMessengerReconcileState_();
+    recLoaded.state.lastAutoRun = summaryRun;
+    await saveMessengerReconcileState_(recLoaded.row, recLoaded.state);
+  } catch {}
+  return { ok: Boolean(stepRes && stepRes.ok), ...summaryRun };
 }
 
 async function runMessengerBackfill(token) {
@@ -7893,6 +8140,8 @@ async function handleMessengerWebhookPayload_(body) {
   let leadsAffected = 0;
   let errors = 0;
 
+  const bumpedPageIds = new Set();
+
   for (const entry of body.entry) {
     const pageId = String((entry && entry.id) || '').trim();
     const page = byId.get(pageId);
@@ -7944,6 +8193,7 @@ async function handleMessengerWebhookPayload_(body) {
           dedupeDirty = true;
         }
         processedEvents++;
+        bumpedPageIds.add(pageId);
         if (savedLead && savedLead._captureMeta && (savedLead._captureMeta.action === 'created' || savedLead._captureMeta.action === 'updated')) leadsAffected++;
       } catch (evErr) {
         errors++;
@@ -7957,7 +8207,12 @@ async function handleMessengerWebhookPayload_(body) {
   if (dedupeDirty) {
     await saveWebhookSeenMids_(dedupeStore.row, dedupeStore.mids);
   }
-  if (processedEvents > 0) invalidateMemo('leads:');
+  if (processedEvents > 0) {
+    invalidateMemo('leads:');
+    for (const bPid of bumpedPageIds) {
+      await bumpMessengerPageRevision_(bPid);
+    }
+  }
   return { ok: true, processedEvents, leadsAffected, errors };
 }
 
@@ -8448,6 +8703,7 @@ async function sendMessengerReply(token, id, conversation, text, requestId, atta
     if (humanAgent) payload.tag = 'HUMAN_AGENT';
 
     await inboxGraph(page, `${page.id}/messages`, payload);
+    await bumpMessengerPageRevision_(page.id);
 
     if (shouldAutoClaim && claimDisplayName) {
       await sbFetch(`GMerged_Leads?id=eq.${encodeURIComponent(record.lead.id)}`, {
@@ -11576,5 +11832,6 @@ module.exports = async function handler(req, res) {
 };
 module.exports.runIncrementalCopySync = runIncrementalCopySync;
 module.exports.runScheduledLandingPageSync = runScheduledLandingPageSync;
+module.exports.runScheduledMessengerReconcile = runScheduledMessengerReconcile;
 module.exports.autoCaptureMessengerContactsBatch = autoCaptureMessengerContactsBatch;
 module.exports.handleMessengerWebhookPayload_ = handleMessengerWebhookPayload_;
