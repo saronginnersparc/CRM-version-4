@@ -5368,6 +5368,7 @@ async function getFacebookPagesDirectory(token, verifyLive) {
       loadMessengerReconcileState_().catch(() => ({ state: null }))
     ]);
     const perPageStats = (backfillLoaded && backfillLoaded.state && backfillLoaded.state.perPageStats) || {};
+    const cpStats = (reconcileLoaded && reconcileLoaded.state && reconcileLoaded.state.checkpoints) || {};
     const out = [];
     const summary = {
       total: pages.length,
@@ -5437,6 +5438,7 @@ async function getFacebookPagesDirectory(token, verifyLive) {
       if (readiness.readyForAutoCapture) summary.readyForAutoCapture++;
 
       const pStats = perPageStats[p.id] || {};
+      const pCp = cpStats[p.id] || {};
       out.push({
         id: p.id,
         name: p.name,
@@ -5463,26 +5465,30 @@ async function getFacebookPagesDirectory(token, verifyLive) {
         assignedAgentsCount: Array.isArray(p.agentEmails) ? p.agentEmails.length : 0,
         assignedAgents: Array.isArray(p.agentEmails) ? p.agentEmails.slice() : [],
         lastCaptureAt: pStats.lastCaptureAt || '',
+        lastIncrementalSyncAt: pCp.lastIncrementalSyncAt || pCp.lastMessengerSyncAt || pStats.lastCaptureAt || '',
+        lastAutoReconcileAt: pCp.lastAutoReconcileAt || '',
+        lastRunConversationsChecked: Number(pCp.lastRunConversationsChecked != null ? pCp.lastRunConversationsChecked : (pStats.conversationsScanned || 0)),
+        lastRunNewLeads: Number(pCp.lastRunNewLeads != null ? pCp.lastRunNewLeads : (pStats.leadsCreated || 0)),
+        lastRunUpdatedLeads: Number(pCp.lastRunUpdatedLeads != null ? pCp.lastRunUpdatedLeads : (pStats.contactsEnriched || 0)),
+        lastRunPhonesFound: Number(pCp.lastRunPhonesFound != null ? pCp.lastRunPhonesFound : (pStats.phonesCaptured || 0)),
+        lastRunEmailsFound: Number(pCp.lastRunEmailsFound != null ? pCp.lastRunEmailsFound : (pStats.emailsCaptured || 0)),
+        lastRunErrors: Number(pCp.lastRunErrors != null ? pCp.lastRunErrors : (pStats.errors || 0)),
+        checkpointStatus: pCp.checkpointStatus || (pCp.lastIncrementalStatus && pCp.lastIncrementalStatus !== 'SUCCESS' ? 'Needs retry' : 'Up to date'),
+        rawCheckpointAt: pCp.lastMessengerSyncAt || pCp.lastSuccessfulMessengerSyncAt || '',
         conversationsScanned: Number(pStats.conversationsScanned || 0),
         leadsCreated: Number(pStats.leadsCreated || 0),
         contactsEnriched: Number(pStats.contactsEnriched || 0),
+        phonesCaptured: Number(pStats.phonesCaptured || 0),
+        emailsCaptured: Number(pStats.emailsCaptured || 0),
+        errors: Number(pStats.errors || 0),
         verifiedAt: p.verifiedAt || '',
         connectedAt: p.connectedAt || ''
       });
     }
-    const lastAutoReconcile = (reconcileLoaded && reconcileLoaded.state && reconcileLoaded.state.lastAutoRun) || null;
-    const baseRecMs = lastAutoReconcile && (lastAutoReconcile.finishedAt || lastAutoReconcile.startedAt)
-      ? Date.parse(lastAutoReconcile.finishedAt || lastAutoReconcile.startedAt)
-      : Date.now();
-    const reconcileStatus = {
-      enabled: true,
-      scheduler: 'Supabase Cron',
-      schedule: '0 * * * *',
-      scheduleLabel: 'Every 60 minutes',
-      endpoint: '/api/cron-messenger-reconcile',
-      lastAutoRun: lastAutoReconcile,
-      nextExpectedRun: new Date((Number.isFinite(baseRecMs) ? baseRecMs : Date.now()) + MESSENGER_RECONCILE_INTERVAL_MS).toISOString()
-    };
+    const reconcileStatus = buildMessengerReconcileStatus_(
+      reconcileLoaded && reconcileLoaded.state,
+      backfillLoaded && backfillLoaded.state
+    );
     return { ok: true, summary, pages: out, reconcileStatus };
   } catch (e) {
     return { ok: false, error: String((e && e.message) || e) };
@@ -7433,11 +7439,188 @@ async function loadMessengerReconcileState_() {
       if (p && p.__type === 'messenger-reconcile-state') {
         if (!p.checkpoints) p.checkpoints = {};
         if (!p.revisions) p.revisions = {};
+        if (!Array.isArray(p.recentRuns)) p.recentRuns = [];
         return { row: r._sheet_row, state: p };
       }
     } catch {}
   }
-  return { row: null, state: { __type: 'messenger-reconcile-state', archivedAt: '__config__', checkpoints: {}, revisions: {}, lastAutoRun: null } };
+  return {
+    row: null,
+    state: {
+      __type: 'messenger-reconcile-state',
+      archivedAt: '__config__',
+      checkpoints: {},
+      revisions: {},
+      activeRun: null,
+      lastAutoRun: null,
+      lastManualRun: null,
+      lastDeepRun: null,
+      recentRuns: []
+    }
+  };
+}
+
+function classifyMessengerErrorCategory_(errMsg, errCode) {
+  const msg = String(errMsg || '').toLowerCase();
+  const code = Number(errCode || 0);
+  if ([4, 17, 32, 613, 80001, 80002, 80003, 80004, 80005, 80006, 429].includes(code) || /rate limit|throttl/i.test(msg)) {
+    return 'Rate limited';
+  }
+  if (code === 190 || /expired|revoked|session/i.test(msg)) {
+    return 'Access expired';
+  }
+  if ([10, 200, 230].includes(code) || /permission|missing/i.test(msg)) {
+    return 'Permission issue';
+  }
+  return 'Temporary Meta error';
+}
+
+function normalizeMessengerTriggerType_(rawTrigger, mode) {
+  const t = String(rawTrigger || '').toUpperCase();
+  if (t === 'AUTO_CRON') return 'AUTO_CRON';
+  if (t === 'MANUAL_DEEP' || String(mode || '').toLowerCase() === 'deep') return 'MANUAL_DEEP';
+  return 'MANUAL_INCREMENTAL';
+}
+
+function buildMessengerRunSummary_(st, finishedAtIso) {
+  const s = st || {};
+  const finishedAt = finishedAtIso || s.completedAt || new Date().toISOString();
+  const startMs = s.startedAt ? Date.parse(s.startedAt) : NaN;
+  const endMs = Date.parse(finishedAt);
+  const durationMs = (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) ? (endMs - startMs) : 0;
+  const mode = String(s.mode || '').toLowerCase() === 'deep' ? 'deep' : 'incremental';
+  const triggerType = normalizeMessengerTriggerType_(s.triggerType, mode);
+  const errors = Number(s.errors || 0);
+  const pagesChecked = Number(s.pagesProcessed || 0);
+  const status = s.status === 'ERROR' || (errors > 0 && pagesChecked === 0)
+    ? 'ERROR'
+    : (errors > 0 ? 'PARTIAL' : 'SUCCESS');
+  return {
+    runId: String(s.runId || `RECON-${Date.now()}`),
+    triggerType,
+    mode,
+    startedAt: s.startedAt || finishedAt,
+    finishedAt,
+    durationMs,
+    status,
+    checkpointOverlapHours: 24,
+    pagesChecked,
+    pagesSkipped: Number(s.skippedPages || 0),
+    conversationsChecked: Number(s.conversationsScanned || 0),
+    messagesChecked: Number(s.messagesScanned || 0),
+    newLeads: Number(s.leadsCreated || 0),
+    existingLeadsUpdated: Number(s.leadsUpdated || 0),
+    leadsCreated: Number(s.leadsCreated || 0),
+    leadsUpdated: Number(s.leadsUpdated || 0),
+    phonesFound: Number(s.phonesCaptured || 0),
+    emailsFound: Number(s.emailsCaptured || 0),
+    duplicatesAvoided: Number(s.duplicatesPrevented || 0),
+    errors,
+    failedPages: Array.isArray(s.failedPages) ? s.failedPages.slice(0, 50) : [],
+    rateLimitedStop: Boolean(s.rateLimitedStop)
+  };
+}
+
+function recordCompletedMessengerRun_(reconcileState, runSummary) {
+  if (!reconcileState || !runSummary) return;
+  reconcileState.activeRun = null;
+  if (runSummary.triggerType === 'AUTO_CRON') {
+    reconcileState.lastAutoRun = runSummary;
+  } else if (runSummary.triggerType === 'MANUAL_DEEP') {
+    reconcileState.lastDeepRun = runSummary;
+  } else {
+    reconcileState.lastManualRun = runSummary;
+  }
+  const existing = Array.isArray(reconcileState.recentRuns) ? reconcileState.recentRuns : [];
+  reconcileState.recentRuns = [runSummary].concat(existing.filter(r => r && r.runId !== runSummary.runId)).slice(0, 10);
+}
+
+function buildMessengerReconcileStatus_(reconcileState, backfillState) {
+  const rs = reconcileState || {};
+  const bf = backfillState || null;
+  const nowMs = Date.now();
+  const STALE_RUNNING_MS = 15 * 60 * 1000;
+  const DELAYED_THRESHOLD_MS = 90 * 60 * 1000;
+
+  let activeRun = rs.activeRun && !rs.activeRun.done ? rs.activeRun : null;
+  if (!activeRun && bf && !bf.done && String(bf.triggerType || '').toUpperCase() === 'AUTO_CRON') {
+    activeRun = {
+      runId: bf.runId || '',
+      triggerType: 'AUTO_CRON',
+      mode: bf.mode || 'incremental',
+      startedAt: bf.startedAt || '',
+      lastProgressAt: bf.lastProgressAt || bf.startedAt || '',
+      currentIndex: Number(bf.currentIndex || 0),
+      eligiblePages: Number(bf.eligiblePages || 0),
+      pagesProcessed: Number(bf.pagesProcessed || 0),
+      currentPageId: bf.currentPageId || '',
+      currentPageName: bf.currentPageName || '',
+      done: false
+    };
+  }
+  if (activeRun) {
+    const lpMs = Date.parse(activeRun.lastProgressAt || activeRun.startedAt || '');
+    if (!Number.isFinite(lpMs) || (nowMs - lpMs) > STALE_RUNNING_MS) {
+      activeRun = null;
+    }
+  }
+
+  const lastAutoRun = rs.lastAutoRun || null;
+  const lastAutoRefIso = lastAutoRun ? (lastAutoRun.finishedAt || lastAutoRun.startedAt || '') : '';
+  const lastAutoRefMs = lastAutoRefIso ? Date.parse(lastAutoRefIso) : NaN;
+
+  let health = 'Not Configured';
+  if (activeRun && activeRun.triggerType === 'AUTO_CRON') {
+    health = 'Running';
+  } else if (!lastAutoRun) {
+    health = 'Not Configured';
+  } else if (String(lastAutoRun.status || '').toUpperCase() === 'ERROR') {
+    health = 'Error';
+  } else if (!Number.isFinite(lastAutoRefMs) || (nowMs - lastAutoRefMs) > DELAYED_THRESHOLD_MS) {
+    health = 'Delayed';
+  } else {
+    health = 'Active';
+  }
+
+  const nextBaseMs = Number.isFinite(lastAutoRefMs) ? lastAutoRefMs : nowMs;
+  const nextExpectedMs = Math.floor(nextBaseMs / 3600000) * 3600000 + 3600000;
+
+  return {
+    enabled: true,
+    health,
+    scheduler: 'Supabase Cron',
+    schedule: '0 * * * *',
+    scheduleLabel: 'Every 60 minutes',
+    modeLabel: 'Incremental',
+    checkpointOverlapHours: 24,
+    endpoint: '/api/cron-messenger-reconcile',
+    activeRun,
+    lastAutoRun,
+    lastManualRun: rs.lastManualRun || null,
+    lastDeepRun: rs.lastDeepRun || null,
+    recentRuns: Array.isArray(rs.recentRuns) ? rs.recentRuns.slice(0, 10) : [],
+    nextExpectedRun: new Date(nextExpectedMs).toISOString()
+  };
+}
+
+async function getMessengerReconcileStatus(token) {
+  try {
+    const user = verifyItRoleForFbPages_(token);
+    if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
+    const [reconcileLoaded, backfillLoaded] = await Promise.all([
+      loadMessengerReconcileState_().catch(() => ({ state: null })),
+      loadMessengerBackfillState_().catch(() => ({ state: null }))
+    ]);
+    return {
+      ok: true,
+      reconcileStatus: buildMessengerReconcileStatus_(
+        reconcileLoaded && reconcileLoaded.state,
+        backfillLoaded && backfillLoaded.state
+      )
+    };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
 }
 
 async function saveMessengerReconcileState_(rowId, stateObj) {
@@ -7451,7 +7634,7 @@ async function saveMessengerReconcileState_(rowId, stateObj) {
     invalidateMemo('fbReconcile:');
     return rowId;
   }
-  const newId = Date.now();
+  const newId = Date.now() * 100 + Math.floor(Math.random() * 100);
   await sbFetch('Facebook_Post_Log', {
     method: 'POST',
     body: [{ _sheet_row: newId, submission: JSON.stringify(payload) }]
@@ -7782,7 +7965,7 @@ async function saveMessengerBackfillState_(rowId, stateObj) {
     });
     return rowId;
   }
-  const newId = Date.now();
+  const newId = Date.now() * 100 + Math.floor(Math.random() * 100);
   await sbFetch('Facebook_Post_Log', {
     method: 'POST',
     body: [{ _sheet_row: newId, submission: JSON.stringify(payload) }]
@@ -7838,10 +8021,11 @@ async function runMessengerBackfillStep(token, opts = {}) {
         }
       }
     }
+    const triggerType = normalizeMessengerTriggerType_(opts.triggerType, requestedMode);
     st = {
       runId: crypto.randomUUID(),
       mode: requestedMode,
-      triggerType: String(opts.triggerType || 'MANUAL'),
+      triggerType,
       done: validPageIds.length === 0,
       status: validPageIds.length === 0 ? 'SUCCESS' : 'STARTED',
       startedAt: new Date().toISOString(),
@@ -7864,11 +8048,30 @@ async function runMessengerBackfillStep(token, opts = {}) {
       phonesCaptured: 0,
       duplicatesPrevented: 0,
       errors: 0,
+      failedPages: [],
       perPageStats: (st && st.perPageStats) || {},
       results
     };
     loaded.row = await saveMessengerBackfillState_(loaded.row, st);
-    if (st.done) return { ok: true, hasMore: false, state: st };
+    if (st.done) {
+      recordCompletedMessengerRun_(reconcileLoaded.state, buildMessengerRunSummary_(st, st.lastProgressAt));
+      reconcileLoaded.row = await saveMessengerReconcileState_(reconcileLoaded.row, reconcileLoaded.state).catch(() => reconcileLoaded.row);
+      return { ok: true, hasMore: false, state: st };
+    }
+    reconcileLoaded.state.activeRun = {
+      runId: st.runId,
+      triggerType: st.triggerType,
+      mode: st.mode,
+      startedAt: st.startedAt,
+      lastProgressAt: st.lastProgressAt,
+      currentIndex: 0,
+      eligiblePages: st.eligiblePages,
+      pagesProcessed: 0,
+      currentPageId: st.currentPageId,
+      currentPageName: st.currentPageName,
+      done: false
+    };
+    reconcileLoaded.row = await saveMessengerReconcileState_(reconcileLoaded.row, reconcileLoaded.state).catch(() => reconcileLoaded.row);
   }
 
   // Bounded chunked execution: checkpoint after every chunk and stop before Vercel timeout
@@ -7918,16 +8121,29 @@ async function runMessengerBackfillStep(token, opts = {}) {
     const addCaptured = Number(r.captured) || 0;
     const addCreated = Number(r.leadsCreated) || 0;
     const addUpdated = Number(r.leadsUpdated) || 0;
+    const addPhones = Number(r.phonesCaptured) || 0;
+    const addEmails = Number(r.emailsCaptured) || 0;
+    const addErrors = (r.error ? 1 : 0) + (Number(r.convErrors) || 0);
 
     st.conversationsScanned += addChecked;
     st.messagesScanned += addMsgs;
     st.leadsCreated += addCreated;
     st.leadsUpdated += addUpdated;
     st.namesCaptured += Number(r.namesCaptured) || 0;
-    st.emailsCaptured += Number(r.emailsCaptured) || 0;
-    st.phonesCaptured += Number(r.phonesCaptured) || 0;
+    st.emailsCaptured += addEmails;
+    st.phonesCaptured += addPhones;
     st.duplicatesPrevented += Number(r.duplicatesPrevented) || 0;
-    st.errors += (r.error ? 1 : 0) + (Number(r.convErrors) || 0);
+    st.errors += addErrors;
+    if (!Array.isArray(st.failedPages)) st.failedPages = [];
+    if (r.error) {
+      const errNowIso = new Date().toISOString();
+      st.failedPages.push({
+        pageId: pid,
+        pageName: pg.name || pid,
+        category: classifyMessengerErrorCategory_(r.error, r.errorCode),
+        timestamp: errNowIso
+      });
+    }
     st.errorBreakdown = st.errorBreakdown || {};
     if (r.errorBreakdown && typeof r.errorBreakdown === 'object') {
       Object.keys(r.errorBreakdown).forEach(k => {
@@ -7946,7 +8162,10 @@ async function runMessengerBackfillStep(token, opts = {}) {
       lastCaptureAt: nowIso,
       conversationsScanned: (prevPageStat ? Number(prevPageStat.conversationsScanned || 0) : 0) + addChecked,
       leadsCreated: (prevPageStat ? Number(prevPageStat.leadsCreated || 0) : 0) + addCreated,
-      contactsEnriched: (prevPageStat ? Number(prevPageStat.contactsEnriched || 0) : 0) + addUpdated
+      contactsEnriched: (prevPageStat ? Number(prevPageStat.contactsEnriched || 0) : 0) + addUpdated,
+      phonesCaptured: (prevPageStat ? Number(prevPageStat.phonesCaptured || 0) : 0) + addPhones,
+      emailsCaptured: (prevPageStat ? Number(prevPageStat.emailsCaptured || 0) : 0) + addEmails,
+      errors: (prevPageStat ? Number(prevPageStat.errors || 0) : 0) + addErrors
     };
 
     let resEntry = st.results.find(x => x && String(x.id) === String(pid));
@@ -7960,6 +8179,9 @@ async function runMessengerBackfillStep(token, opts = {}) {
         captured: 0,
         leadsCreated: 0,
         leadsUpdated: 0,
+        phonesCaptured: 0,
+        emailsCaptured: 0,
+        errors: 0,
         reason: ''
       };
       st.results.push(resEntry);
@@ -7969,6 +8191,9 @@ async function runMessengerBackfillStep(token, opts = {}) {
     resEntry.captured += addCaptured;
     resEntry.leadsCreated += addCreated;
     resEntry.leadsUpdated += addUpdated;
+    resEntry.phonesCaptured = (Number(resEntry.phonesCaptured) || 0) + addPhones;
+    resEntry.emailsCaptured = (Number(resEntry.emailsCaptured) || 0) + addEmails;
+    resEntry.errors = (Number(resEntry.errors) || 0) + addErrors;
     if (r.error) resEntry.reason = r.error;
 
     if (r.hasMoreForPage && r.nextCursor && !r.error) {
@@ -7982,11 +8207,21 @@ async function runMessengerBackfillStep(token, opts = {}) {
       }
       if (!reconcileLoaded.state.checkpoints) reconcileLoaded.state.checkpoints = {};
       const existingCp = reconcileLoaded.state.checkpoints[pid] || { pageId: pid };
+      const isAutoTrigger = String(st.triggerType || '').toUpperCase() === 'AUTO_CRON';
       if (!r.error) {
         reconcileLoaded.state.checkpoints[pid] = {
           pageId: pid,
           lastMessengerSyncAt: nowIso,
           lastSuccessfulMessengerSyncAt: nowIso,
+          lastIncrementalSyncAt: runMode === 'incremental' ? nowIso : (existingCp.lastIncrementalSyncAt || ''),
+          lastAutoReconcileAt: isAutoTrigger ? nowIso : (existingCp.lastAutoReconcileAt || ''),
+          lastRunConversationsChecked: resEntry.checked,
+          lastRunNewLeads: resEntry.leadsCreated,
+          lastRunUpdatedLeads: resEntry.leadsUpdated,
+          lastRunPhonesFound: resEntry.phonesCaptured,
+          lastRunEmailsFound: resEntry.emailsCaptured,
+          lastRunErrors: resEntry.errors,
+          checkpointStatus: 'Up to date',
           lastMessengerConversationUpdatedAt: r.maxUpdatedAt || existingCp.lastMessengerConversationUpdatedAt || '',
           lastIncrementalRunAt: nowIso,
           lastIncrementalStatus: 'SUCCESS',
@@ -7998,11 +8233,17 @@ async function runMessengerBackfillStep(token, opts = {}) {
         reconcileLoaded.state.checkpoints[pid] = Object.assign({}, existingCp, {
           pageId: pid,
           lastIncrementalRunAt: nowIso,
+          lastRunConversationsChecked: resEntry.checked,
+          lastRunNewLeads: resEntry.leadsCreated,
+          lastRunUpdatedLeads: resEntry.leadsUpdated,
+          lastRunPhonesFound: resEntry.phonesCaptured,
+          lastRunEmailsFound: resEntry.emailsCaptured,
+          lastRunErrors: resEntry.errors,
+          checkpointStatus: 'Needs retry',
           lastIncrementalStatus: r.statusType || 'OTHER_ERROR',
           lastFailureReason: String(r.error || '').slice(0, 200)
         });
       }
-      reconcileLoaded.row = await saveMessengerReconcileState_(reconcileLoaded.row, reconcileLoaded.state);
 
       st.pagesProcessed++;
       st.currentIndex++;
@@ -8012,12 +8253,27 @@ async function runMessengerBackfillStep(token, opts = {}) {
         st.completedAt = nowIso;
         st.currentPageName = '';
         st.currentPageId = '';
+        recordCompletedMessengerRun_(reconcileLoaded.state, buildMessengerRunSummary_(st, nowIso));
       } else {
         const nextPid = st.validPageIds[st.currentIndex];
         const nextPg = byId.get(nextPid);
         st.currentPageId = nextPid;
         st.currentPageName = (nextPg && nextPg.name) || nextPid || '';
+        reconcileLoaded.state.activeRun = {
+          runId: st.runId,
+          triggerType: normalizeMessengerTriggerType_(st.triggerType, st.mode),
+          mode: st.mode,
+          startedAt: st.startedAt,
+          lastProgressAt: nowIso,
+          currentIndex: st.currentIndex,
+          eligiblePages: st.eligiblePages,
+          pagesProcessed: st.pagesProcessed,
+          currentPageId: st.currentPageId,
+          currentPageName: st.currentPageName,
+          done: false
+        };
       }
+      reconcileLoaded.row = await saveMessengerReconcileState_(reconcileLoaded.row, reconcileLoaded.state);
     }
 
     // Checkpoint immediately after every bounded chunk
@@ -8054,22 +8310,14 @@ async function runScheduledMessengerReconcile(opts = {}) {
   }
   const s = (stepRes && stepRes.state) || {};
   const finishedAt = new Date().toISOString();
-  const summaryRun = {
-    runId: s.runId || `RECON-${Date.now()}`,
+  const summaryRun = buildMessengerRunSummary_(Object.assign({}, s, {
+    startedAt: s.startedAt || startedAt,
     triggerType: 'AUTO_CRON',
-    startedAt,
-    finishedAt,
-    pagesChecked: Number(s.pagesProcessed || 0),
-    conversationsChecked: Number(s.conversationsScanned || 0),
-    messagesChecked: Number(s.messagesScanned || 0),
-    leadsCreated: Number(s.leadsCreated || 0),
-    leadsUpdated: Number(s.leadsUpdated || 0),
-    errors: Number(s.errors || 0),
-    rateLimitedStop: Boolean(s.rateLimitedStop)
-  };
+    mode: 'incremental'
+  }), finishedAt);
   try {
     const recLoaded = await loadMessengerReconcileState_();
-    recLoaded.state.lastAutoRun = summaryRun;
+    recordCompletedMessengerRun_(recLoaded.state, summaryRun);
     await saveMessengerReconcileState_(recLoaded.row, recLoaded.state);
   } catch {}
   return { ok: Boolean(stepRes && stepRes.ok), ...summaryRun };
@@ -8119,7 +8367,7 @@ async function saveWebhookSeenMids_(rowId, mids) {
     }).catch(() => {});
     return rowId;
   }
-  const newId = Date.now();
+  const newId = Date.now() * 100 + Math.floor(Math.random() * 100);
   await sbFetch('Facebook_Post_Log', {
     method: 'POST',
     body: [{ _sheet_row: newId, submission: JSON.stringify(payload) }]
@@ -11532,6 +11780,7 @@ const HANDLERS = {
   runMessengerBackfill,
   runMessengerBackfillStep,
   getMessengerBackfillStatus,
+  getMessengerReconcileStatus,
   publishFacebookPost,
   deleteFacebookPost,
   archiveFacebookPostHistory,

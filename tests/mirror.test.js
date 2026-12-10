@@ -4959,7 +4959,7 @@ test('Messenger incremental checkpoint, 24h overlap, early pagination stop, code
   assert.match(jsHtml, /stepItMessengerBackfill_\(true, 'incremental'\)/);
   assert.match(jsHtml, /stepItMessengerBackfill_\(true, 'deep'\)/);
   assert.match(idxHtml, /Deep Historical Re-Sync/);
-  assert.match(idxHtml, /gfb-reconcile-bar/);
+  assert.match(idxHtml, /gfb-auto-sync-card/);
   assert.match(inboxHtml, /getMessengerRevision/);
 
   const env = {
@@ -5244,5 +5244,210 @@ test('Messenger incremental checkpoint, 24h overlap, early pagination stop, code
     for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
     if (prevCronRec) require.cache[cronRecPath] = prevCronRec; else delete require.cache[cronRecPath];
+  }
+});
+
+test('Messenger Auto Sync tracker: health states, AUTO_CRON vs MANUAL_INCREMENTAL vs MANUAL_DEEP separation, 10-run history, per-page details, and UI', async () => {
+  const prevFetch = global.fetch;
+  const oldEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    SESSION_SECRET: process.env.SESSION_SECRET,
+    CRON_SECRET: process.env.CRON_SECRET
+  };
+  process.env.SUPABASE_URL = 'https://mock.supabase.co';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'mock-service-key';
+  process.env.SESSION_SECRET = 'mock-auth-secret-123456';
+  process.env.CRON_SECRET = 'cron-tracker-sec';
+
+  const rpcPath = require.resolve('../api/rpc');
+  const prevRpc = require.cache[rpcPath];
+  delete require.cache[rpcPath];
+
+  const adminAccounts = [{ id: 'IT1', name: 'IT User', email: 'it@test.com', role: 'IT', status: 'active', pin: '3333' }];
+  const agentAccounts = [{ id: 'AG1', name: 'Agent User', email: 'agent@test.com', role: 'Agent', status: 'active', pin: '1111' }];
+  const agents = [{ id: 'A1', name: 'Agent User', email: 'agent@test.com', role: 'Sales Agent', status: 'Active' }];
+  const fbLog = [
+    {
+      _sheet_row: 1,
+      submission: JSON.stringify({
+        __type: 'facebook-page-config',
+        archivedAt: '__config__',
+        id: '222000222',
+        name: 'Tracker Test Page',
+        accessToken: 'TOK_TRACKER_SECRET',
+        version: 'v26.0',
+        status: 'active',
+        readyForAutoCapture: true,
+        webhookStatus: 'Subscribed',
+        permissionsOk: true,
+        tokenStatus: 'Valid'
+      })
+    }
+  ];
+  const leadsDb = [];
+  const jsonRes = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+
+  try {
+    global.fetch = async (url, opts = {}) => {
+      const u = String(url);
+      const method = (opts.method || 'GET').toUpperCase();
+      if (u.includes('/rest/v1/Admin_Accounts')) return jsonRes(adminAccounts);
+      if (u.includes('/rest/v1/Agent_Accounts')) return jsonRes(agentAccounts);
+      if (u.includes('/rest/v1/Agents')) return jsonRes(agents);
+      if (u.includes('/rest/v1/FB_Page_Access')) return jsonRes([]);
+      if (u.includes('/rest/v1/Facebook_Post_Log')) {
+        if (method === 'POST') {
+          const rows = JSON.parse(opts.body);
+          (Array.isArray(rows) ? rows : [rows]).forEach(r => fbLog.push(r));
+          return jsonRes(rows);
+        }
+        if (method === 'PATCH') {
+          const m = u.match(/_sheet_row=eq\.([^&]+)/);
+          const sr = m ? Number(m[1]) : 0;
+          const body = JSON.parse(opts.body);
+          const idx = fbLog.findIndex(r => r._sheet_row === sr);
+          if (idx >= 0) fbLog[idx] = { ...fbLog[idx], ...body };
+          return jsonRes([fbLog[idx]]);
+        }
+        return jsonRes(fbLog);
+      }
+      if (u.includes('/rest/v1/GMerged_Leads')) return jsonRes(leadsDb);
+      if (u.includes('graph.facebook.com')) {
+        if (u.includes('/222000222?')) return jsonRes({ id: '222000222', name: 'Tracker Test Page' });
+        if (u.includes('/222000222/subscribed_apps')) return jsonRes({ data: [{ subscribed_fields: ['messages'] }] });
+        if (u.includes('/222000222/permissions')) return jsonRes({ data: [{ permission: 'pages_messaging', status: 'granted' }] });
+        if (u.includes('/222000222/conversations')) return jsonRes({ data: [] });
+        return jsonRes({ data: [] });
+      }
+      return jsonRes([]);
+    };
+
+    const rpcHandler = require('../api/rpc');
+    const callRpc = (method, args = []) => new Promise(resolve => {
+      const req = { method: 'POST', headers: { 'content-type': 'application/json' }, body: { method, args } };
+      const res = { status() { return this; }, json: r => resolve(r.result) };
+      rpcHandler(req, res);
+    });
+    const itTok = (await callRpc('loginWithPin', ['it@test.com', '3333'])).calendarToken;
+    const agentTok = (await callRpc('loginWithPin', ['agent@test.com', '1111'])).calendarToken;
+
+    // IT-only guard
+    const denied = await callRpc('getMessengerReconcileStatus', [agentTok]);
+    assert.equal(denied.ok, false);
+
+    // Initial Not Configured state
+    const initRes = await callRpc('getMessengerReconcileStatus', [itTok]);
+    assert.equal(initRes.ok, true);
+    assert.equal(initRes.reconcileStatus.health, 'Not Configured');
+    assert.equal(initRes.reconcileStatus.scheduleLabel, 'Every 60 minutes');
+
+    // Run automatic reconciliation (AUTO_CRON)
+    const autoRun = await rpcHandler.runScheduledMessengerReconcile({ stepBudgetMs: 10000, maxChunks: 5 });
+    assert.equal(autoRun.ok, true);
+    assert.equal(autoRun.triggerType, 'AUTO_CRON');
+
+    const afterAuto = await callRpc('getMessengerReconcileStatus', [itTok]);
+    assert.equal(afterAuto.reconcileStatus.health, 'Active');
+    assert.ok(afterAuto.reconcileStatus.lastAutoRun);
+    assert.equal(afterAuto.reconcileStatus.lastAutoRun.runId, autoRun.runId);
+    assert.equal(afterAuto.reconcileStatus.lastManualRun, null);
+    assert.equal(afterAuto.reconcileStatus.lastDeepRun, null);
+
+    // Run Manual Incremental Sync -> updates lastManualRun, NOT lastAutoRun
+    const manRes = await callRpc('runMessengerBackfillStep', [itTok, { restart: true, mode: 'incremental' }]);
+    assert.equal(manRes.ok, true);
+    const afterMan = await callRpc('getMessengerReconcileStatus', [itTok]);
+    assert.equal(afterMan.reconcileStatus.lastAutoRun.runId, autoRun.runId);
+    assert.ok(afterMan.reconcileStatus.lastManualRun);
+    assert.equal(afterMan.reconcileStatus.lastManualRun.triggerType, 'MANUAL_INCREMENTAL');
+
+    // Run Deep Historical Re-Sync -> updates lastDeepRun, NOT lastAutoRun or lastManualRun
+    const deepRes = await callRpc('runMessengerBackfillStep', [itTok, { restart: true, mode: 'deep' }]);
+    assert.equal(deepRes.ok, true);
+    const afterDeep = await callRpc('getMessengerReconcileStatus', [itTok]);
+    assert.equal(afterDeep.reconcileStatus.lastAutoRun.runId, autoRun.runId);
+    assert.equal(afterDeep.reconcileStatus.lastManualRun.runId, manRes.state.runId);
+    assert.ok(afterDeep.reconcileStatus.lastDeepRun);
+    assert.equal(afterDeep.reconcileStatus.lastDeepRun.triggerType, 'MANUAL_DEEP');
+    assert.equal(afterDeep.reconcileStatus.recentRuns.length, 3);
+
+    // Per-page details in getFacebookPagesDirectory
+    const dirRes = await callRpc('getFacebookPagesDirectory', [itTok, false]);
+    assert.equal(dirRes.ok, true);
+    const pg = dirRes.pages.find(p => p.id === '222000222');
+    assert.ok(pg);
+    assert.ok(pg.lastIncrementalSyncAt);
+    assert.ok(pg.lastAutoReconcileAt);
+    assert.equal(pg.checkpointStatus, 'Up to date');
+
+    // Running, Delayed, Error, and 10-run history cap checks via reconcile state row
+    const recRow = fbLog.find(r => String(r.submission || '').includes('messenger-reconcile-state'));
+    const recState = JSON.parse(recRow.submission);
+    recState.recentRuns = Array.from({ length: 12 }, (_, i) => ({
+      runId: 'R-' + i,
+      triggerType: 'AUTO_CRON',
+      mode: 'incremental',
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      durationMs: 1200,
+      status: 'SUCCESS',
+      pagesChecked: 1
+    }));
+    recState.activeRun = {
+      runId: 'RUN-ACTIVE',
+      triggerType: 'AUTO_CRON',
+      mode: 'incremental',
+      startedAt: new Date().toISOString(),
+      lastProgressAt: new Date().toISOString(),
+      currentIndex: 13,
+      eligiblePages: 37,
+      pagesProcessed: 13,
+      currentPageId: '222000222',
+      currentPageName: 'Tracker Test Page',
+      done: false
+    };
+    recRow.submission = JSON.stringify(recState);
+    const runningRes = await callRpc('getMessengerReconcileStatus', [itTok]);
+    assert.equal(runningRes.reconcileStatus.health, 'Running');
+    assert.equal(runningRes.reconcileStatus.recentRuns.length, 10);
+
+    // Delayed (>90m ago)
+    recState.activeRun = null;
+    recState.lastAutoRun = Object.assign({}, recState.lastAutoRun, {
+      status: 'SUCCESS',
+      finishedAt: new Date(Date.now() - 100 * 60 * 1000).toISOString()
+    });
+    recRow.submission = JSON.stringify(recState);
+    const delayedRes = await callRpc('getMessengerReconcileStatus', [itTok]);
+    assert.equal(delayedRes.reconcileStatus.health, 'Delayed');
+
+    // Error state + safe failedPages (no secrets)
+    recState.lastAutoRun = Object.assign({}, recState.lastAutoRun, {
+      status: 'ERROR',
+      finishedAt: new Date().toISOString(),
+      errors: 1,
+      failedPages: [{ pageId: '222000222', pageName: 'Tracker Test Page', category: 'Rate limited', timestamp: new Date().toISOString() }]
+    });
+    recRow.submission = JSON.stringify(recState);
+    const errRes = await callRpc('getMessengerReconcileStatus', [itTok]);
+    assert.equal(errRes.reconcileStatus.health, 'Error');
+    const serialized = JSON.stringify(errRes);
+    assert.ok(!serialized.includes('TOK_TRACKER_SECRET'));
+    assert.ok(!serialized.includes('cron-tracker-sec'));
+
+    // UI structural checks
+    const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'Index.html'), 'utf8');
+    const jsHtml = fs.readFileSync(path.join(__dirname, '..', 'Javascript.html'), 'utf8');
+    assert.ok(indexHtml.includes('id="gfb-auto-sync-card"'));
+    assert.ok(indexHtml.includes('View Sync Details'));
+    assert.ok(indexHtml.includes('Recent Sync History'));
+    assert.ok(indexHtml.includes('View Errors'));
+    assert.ok(jsHtml.includes('getMessengerReconcileStatus'));
+    assert.ok(jsHtml.includes('45000'));
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
   }
 });

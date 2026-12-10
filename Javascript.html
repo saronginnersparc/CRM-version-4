@@ -4273,19 +4273,29 @@
   var GLOBAL_FB_PAGES_ = [];
   var GFB_FIX_ALL_ACTIVE_ = false;
   var GFB_AUTO_REFRESH_TIMER_ = null;
+  var GFB_RECONCILE_STATUS_ = null;
 
   function isGfbModuleVisible_() {
     var pg = document.getElementById('page-it-fb-pages');
     return !!(pg && pg.classList.contains('active') && document.visibilityState !== 'hidden');
   }
 
+  function refreshGfbReconcileStatus_() {
+    if (!isItRole() || !isGfbModuleVisible_()) return;
+    google.script.run.withSuccessHandler(function (res) {
+      if (res && res.ok && res.reconcileStatus) {
+        GFB_RECONCILE_STATUS_ = res.reconcileStatus;
+        renderGfbAutoSyncCard_(res.reconcileStatus);
+      }
+    }).getMessengerReconcileStatus(CURRENT_USER && CURRENT_USER.calendarToken);
+  }
+
   function startGfbAutoRefreshPolling_() {
     if (GFB_AUTO_REFRESH_TIMER_) return;
     GFB_AUTO_REFRESH_TIMER_ = setInterval(function () {
       if (!isItRole() || !isGfbModuleVisible_()) return;
-      if (GFB_BACKFILL_ACTIVE_ || GFB_FIX_ALL_ACTIVE_) return;
-      loadGlobalFbPages_(true);
-    }, 90000);
+      refreshGfbReconcileStatus_();
+    }, 45000);
   }
 
   function openItFbPagesPage() {
@@ -4458,6 +4468,207 @@
       (map[tone] || map.gray) + '">' + escapeHtml(label) + '</span>';
   }
 
+  function formatGfbDuration_(ms) {
+    var totalSec = Math.max(0, Math.round(Number(ms || 0) / 1000));
+    if (!totalSec) return '—';
+    var h = Math.floor(totalSec / 3600);
+    var m = Math.floor((totalSec % 3600) / 60);
+    var s = totalSec % 60;
+    if (h > 0) return h + 'h ' + m + 'm ' + s + 's';
+    if (m > 0) return m + 'm ' + s + 's';
+    return s + 's';
+  }
+
+  function gfbTriggerLabel_(triggerType) {
+    var t = String(triggerType || '').toUpperCase();
+    if (t === 'AUTO_CRON') return 'Automatic';
+    if (t === 'MANUAL_DEEP') return 'Deep Re-Sync';
+    return 'Manual';
+  }
+
+  function gfbModeLabel_(mode) {
+    return String(mode || '').toLowerCase() === 'deep' ? 'Deep' : 'Incremental';
+  }
+
+  function toggleGfbAutoSyncErrors_() {
+    var el = document.getElementById('gfb-auto-sync-errors-list');
+    if (el) el.hidden = !el.hidden;
+  }
+
+  function renderGfbAutoSyncCard_(reconcileStatus) {
+    if (!reconcileStatus) return;
+    GFB_RECONCILE_STATUS_ = reconcileStatus;
+    var titleEl = document.getElementById('gfb-auto-sync-title');
+    var badgeEl = document.getElementById('gfb-auto-sync-badge');
+    var runInfoEl = document.getElementById('gfb-auto-sync-running-info');
+    var metaEl = document.getElementById('gfb-auto-sync-meta');
+    var countersEl = document.getElementById('gfb-auto-sync-counters');
+    var tracksEl = document.getElementById('gfb-auto-sync-tracks');
+    var errWrap = document.getElementById('gfb-auto-sync-errors-wrap');
+    var errList = document.getElementById('gfb-auto-sync-errors-list');
+    var detailsBody = document.getElementById('gfb-sync-details-body');
+    var historyBody = document.getElementById('gfb-sync-history-body');
+
+    var health = String(reconcileStatus.health || 'Not Configured');
+    var active = reconcileStatus.activeRun || null;
+    var la = reconcileStatus.lastAutoRun || null;
+    var lm = reconcileStatus.lastManualRun || null;
+    var ld = reconcileStatus.lastDeepRun || null;
+
+    if (titleEl) {
+      titleEl.textContent = health === 'Running' ? 'Messenger Auto Sync — Running' : 'Messenger Auto Sync';
+    }
+    if (badgeEl) {
+      var toneStyle = health === 'Active' ? 'background:#dcfce7;color:#166534;'
+        : (health === 'Running' ? 'background:#dbeafe;color:#1d4ed8;'
+        : (health === 'Delayed' ? 'background:#fef9c3;color:#854d0e;'
+        : (health === 'Error' ? 'background:#fee2e2;color:#991b1b;'
+        : 'background:#f1f5f9;color:#475569;')));
+      badgeEl.setAttribute('style', 'font-size:11.5px;padding:2px 9px;border-radius:999px;font-weight:700;' + toneStyle);
+      badgeEl.textContent = health;
+    }
+    if (runInfoEl) {
+      if (health === 'Running' && active) {
+        var totalElig = Math.max(1, Number(active.eligiblePages || 1));
+        var curPage = Math.min(totalElig, Number(active.pagesProcessed || 0) + 1);
+        var pct = Math.min(99, Math.round((Number(active.pagesProcessed || 0) / totalElig) * 100));
+        runInfoEl.hidden = false;
+        runInfoEl.textContent = 'Checking Page ' + curPage + ' of ' + totalElig + ' (' + pct + '%)';
+      } else {
+        runInfoEl.hidden = true;
+        runInfoEl.textContent = '';
+      }
+    }
+
+    var lastSuccessTxt = la && (la.finishedAt || la.startedAt) ? formatItDateTime_(la.finishedAt || la.startedAt) : 'Not yet run';
+    var nextTxt = reconcileStatus.nextExpectedRun ? formatItDateTime_(reconcileStatus.nextExpectedRun) : '—';
+    var durTxt = la && la.durationMs ? formatGfbDuration_(la.durationMs) : '—';
+
+    if (metaEl) {
+      metaEl.innerHTML =
+        '<div>Schedule: <strong style="color:var(--text);">' + escapeHtml(reconcileStatus.scheduleLabel || 'Every 60 minutes') + '</strong></div>' +
+        '<div>Sync Mode: <strong style="color:var(--text);">' + escapeHtml(reconcileStatus.modeLabel || 'Incremental') + '</strong></div>' +
+        '<div>Last Successful Sync: <strong style="color:var(--text);">' + escapeHtml(lastSuccessTxt) + '</strong></div>' +
+        '<div>Next Expected Sync: <strong style="color:var(--text);">' + escapeHtml(nextTxt) + '</strong></div>' +
+        '<div>Last Run Duration: <strong style="color:var(--text);">' + escapeHtml(durTxt) + '</strong></div>';
+    }
+
+    if (countersEl) {
+      var stats = la || {};
+      var statItems = [
+        ['Pages Checked', Number(stats.pagesChecked || 0)],
+        ['Conversations Checked', Number(stats.conversationsChecked || 0)],
+        ['Messages Checked', Number(stats.messagesChecked || 0)],
+        ['New Leads', Number(stats.newLeads != null ? stats.newLeads : (stats.leadsCreated || 0))],
+        ['Existing Leads Updated', Number(stats.existingLeadsUpdated != null ? stats.existingLeadsUpdated : (stats.leadsUpdated || 0))],
+        ['Phones Found', Number(stats.phonesFound || 0)],
+        ['Emails Found', Number(stats.emailsFound || 0)],
+        ['Duplicates Avoided', Number(stats.duplicatesAvoided || 0)],
+        ['Errors', Number(stats.errors || 0)]
+      ];
+      countersEl.innerHTML = statItems.map(function (item) {
+        return '<div style="font-size:12px;"><div style="color:var(--text-soft);">' + escapeHtml(item[0]) +
+          '</div><div style="font-size:15px;font-weight:700;color:var(--text);">' + Number(item[1]).toLocaleString() + '</div></div>';
+      }).join('');
+    }
+
+    if (tracksEl) {
+      var autoT = la && (la.finishedAt || la.startedAt) ? formatItDateTime_(la.finishedAt || la.startedAt) : 'Not yet run';
+      var manT = lm && (lm.finishedAt || lm.startedAt) ? formatItDateTime_(lm.finishedAt || lm.startedAt) : 'Not yet run';
+      var deepT = ld && (ld.finishedAt || ld.startedAt) ? formatItDateTime_(ld.finishedAt || ld.startedAt) : 'Not yet run';
+      tracksEl.innerHTML =
+        '<span>Last Auto Sync: <strong>' + escapeHtml(autoT) + '</strong></span>' +
+        '<span>Last Manual Sync: <strong>' + escapeHtml(manT) + '</strong></span>' +
+        '<span>Last Deep Sync: <strong>' + escapeHtml(deepT) + '</strong></span>';
+    }
+
+    var failedPages = (la && Array.isArray(la.failedPages)) ? la.failedPages : [];
+    var errCount = Number((la && la.errors) || 0);
+    if (errWrap && errList) {
+      if (errCount > 0) {
+        errWrap.hidden = false;
+        errList.innerHTML = failedPages.length
+          ? failedPages.map(function (fp) {
+              return '<div style="padding:3px 0;border-bottom:1px solid #fecaca;">' +
+                '<strong>' + escapeHtml(fp.pageName || fp.pageId || 'Page') + '</strong> (' + escapeHtml(fp.pageId || '') + ')' +
+                ' — <strong>' + escapeHtml(fp.category || 'Temporary Meta error') + '</strong>' +
+                (fp.timestamp ? ' · ' + escapeHtml(formatItDateTime_(fp.timestamp)) : '') +
+                '</div>';
+            }).join('')
+          : '<div>' + errCount + ' conversation/message error(s) occurred during the latest automatic run.</div>';
+      } else {
+        errWrap.hidden = true;
+        errList.hidden = true;
+        errList.innerHTML = '';
+      }
+    }
+
+    if (detailsBody) {
+      if (!la) {
+        detailsBody.innerHTML = 'No automatic reconciliation run recorded yet.';
+      } else {
+        detailsBody.innerHTML =
+          '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:6px 12px;">' +
+          '<div>Run ID: <strong>' + escapeHtml(la.runId || '—') + '</strong></div>' +
+          '<div>Trigger: <strong>' + escapeHtml(gfbTriggerLabel_(la.triggerType)) + '</strong></div>' +
+          '<div>Mode: <strong>' + escapeHtml(gfbModeLabel_(la.mode)) + '</strong></div>' +
+          '<div>Started: <strong>' + escapeHtml(la.startedAt ? formatItDateTime_(la.startedAt) : '—') + '</strong></div>' +
+          '<div>Finished: <strong>' + escapeHtml(la.finishedAt ? formatItDateTime_(la.finishedAt) : '—') + '</strong></div>' +
+          '<div>Duration: <strong>' + escapeHtml(formatGfbDuration_(la.durationMs)) + '</strong></div>' +
+          '<div>Checkpoint overlap: <strong>' + Number(la.checkpointOverlapHours || 24) + ' hours</strong></div>' +
+          '<div>Pages Checked: <strong>' + Number(la.pagesChecked || 0) + '</strong></div>' +
+          '<div>Pages Skipped: <strong>' + Number(la.pagesSkipped || 0) + '</strong></div>' +
+          '<div>Conversations Checked: <strong>' + Number(la.conversationsChecked || 0) + '</strong></div>' +
+          '<div>Messages Checked: <strong>' + Number(la.messagesChecked || 0) + '</strong></div>' +
+          '<div>New Leads: <strong>' + Number(la.newLeads != null ? la.newLeads : (la.leadsCreated || 0)) + '</strong></div>' +
+          '<div>Existing Leads Updated: <strong>' + Number(la.existingLeadsUpdated != null ? la.existingLeadsUpdated : (la.leadsUpdated || 0)) + '</strong></div>' +
+          '<div>Phones Found: <strong>' + Number(la.phonesFound || 0) + '</strong></div>' +
+          '<div>Emails Found: <strong>' + Number(la.emailsFound || 0) + '</strong></div>' +
+          '<div>Duplicates Avoided: <strong>' + Number(la.duplicatesAvoided || 0) + '</strong></div>' +
+          '<div>Errors: <strong>' + Number(la.errors || 0) + '</strong></div>' +
+          '<div>Failed Pages: <strong>' + failedPages.length + '</strong></div>' +
+          '</div>';
+      }
+    }
+
+    if (historyBody) {
+      var runs = Array.isArray(reconcileStatus.recentRuns) ? reconcileStatus.recentRuns.slice(0, 10) : [];
+      if (!runs.length) {
+        historyBody.innerHTML = '<div style="font-size:12px;color:var(--text-soft);padding:6px 0;">No sync runs recorded yet.</div>';
+      } else {
+        historyBody.innerHTML =
+          '<table style="width:100%;font-size:12px;border-collapse:collapse;">' +
+          '<thead><tr>' +
+          '<th style="text-align:left;padding:6px 8px;">Date &amp; Time</th>' +
+          '<th style="text-align:left;padding:6px 8px;">Trigger</th>' +
+          '<th style="text-align:left;padding:6px 8px;">Mode</th>' +
+          '<th style="text-align:right;padding:6px 8px;">Pages</th>' +
+          '<th style="text-align:right;padding:6px 8px;">Conversations</th>' +
+          '<th style="text-align:right;padding:6px 8px;">Messages</th>' +
+          '<th style="text-align:right;padding:6px 8px;">New Leads</th>' +
+          '<th style="text-align:right;padding:6px 8px;">Updated</th>' +
+          '<th style="text-align:right;padding:6px 8px;">Errors</th>' +
+          '<th style="text-align:left;padding:6px 8px;">Status</th>' +
+          '</tr></thead><tbody>' +
+          runs.map(function (r) {
+            return '<tr>' +
+              '<td style="padding:6px 8px;white-space:nowrap;">' + escapeHtml(formatItDateTime_(r.finishedAt || r.startedAt)) + '</td>' +
+              '<td style="padding:6px 8px;">' + escapeHtml(gfbTriggerLabel_(r.triggerType)) + '</td>' +
+              '<td style="padding:6px 8px;">' + escapeHtml(gfbModeLabel_(r.mode)) + '</td>' +
+              '<td style="padding:6px 8px;text-align:right;">' + Number(r.pagesChecked || 0).toLocaleString() + '</td>' +
+              '<td style="padding:6px 8px;text-align:right;">' + Number(r.conversationsChecked || 0).toLocaleString() + '</td>' +
+              '<td style="padding:6px 8px;text-align:right;">' + Number(r.messagesChecked || 0).toLocaleString() + '</td>' +
+              '<td style="padding:6px 8px;text-align:right;">' + Number(r.newLeads != null ? r.newLeads : (r.leadsCreated || 0)).toLocaleString() + '</td>' +
+              '<td style="padding:6px 8px;text-align:right;">' + Number(r.existingLeadsUpdated != null ? r.existingLeadsUpdated : (r.leadsUpdated || 0)).toLocaleString() + '</td>' +
+              '<td style="padding:6px 8px;text-align:right;">' + Number(r.errors || 0).toLocaleString() + '</td>' +
+              '<td style="padding:6px 8px;">' + escapeHtml(r.status || 'SUCCESS') + '</td>' +
+              '</tr>';
+          }).join('') +
+          '</tbody></table>';
+      }
+    }
+  }
+
   function renderGlobalFbPagesDirectory_(reconcileStatus) {
     var body = document.getElementById('gfb-dir-body');
     var sum = document.getElementById('gfb-dir-summary');
@@ -4522,24 +4733,8 @@
         '<span style="color:#166534;">Ready: ' + readyCnt + '</span>' +
         '<span style="color:' + (needsFixCnt > 0 ? '#991b1b' : '#475569') + ';">Needs Fix: ' + needsFixCnt + '</span>';
     }
-    var recBar = document.getElementById('gfb-reconcile-bar');
-    var recSum = document.getElementById('gfb-reconcile-summary');
-    if (recBar && reconcileStatus) {
-      recBar.hidden = false;
-      var la = reconcileStatus.lastAutoRun || null;
-      var lastTxt = la && (la.finishedAt || la.startedAt) ? formatItDateTime_(la.finishedAt || la.startedAt) : 'Not yet run';
-      var nextTxt = reconcileStatus.nextExpectedRun ? formatItDateTime_(reconcileStatus.nextExpectedRun) : '—';
-      var resTxt = la
-        ? (' · Last result: ' + Number(la.pagesChecked || 0) + ' Pages, ' + Number(la.conversationsChecked || 0) + ' convs, ' + (Number(la.leadsCreated || 0) + Number(la.leadsUpdated || 0)) + ' leads updated, ' + Number(la.errors || 0) + ' errors')
-        : '';
-      if (recSum) {
-        recSum.innerHTML =
-          '<strong>Automatic Reconciliation:</strong> <span class="lp-badge lp-badge-active" style="font-size:11px;padding:1px 6px;">ON</span>' +
-          ' · Schedule: <strong>' + escapeHtml(reconcileStatus.scheduleLabel || 'Every 60 minutes') + '</strong>' +
-          ' · Last automatic run: <strong>' + escapeHtml(lastTxt) + '</strong>' +
-          ' · Next expected run: <strong>' + escapeHtml(nextTxt) + '</strong>' +
-          escapeHtml(resTxt);
-      }
+    if (reconcileStatus || GFB_RECONCILE_STATUS_) {
+      renderGfbAutoSyncCard_(reconcileStatus || GFB_RECONCILE_STATUS_);
     }
     var fixAllBtn = document.getElementById('gfb-fix-all-btn');
     if (fixAllBtn) {
@@ -4559,13 +4754,15 @@
       var detailId = 'gfb-row-detail-' + idx;
 
       var captureItems = [
-        '<span>Last sync: <strong>' + escapeHtml(p.lastCaptureAt ? formatItDateTime_(p.lastCaptureAt) : '—') + '</strong></span>',
-        '<span>Conversations checked: <strong>' + Number(p.conversationsScanned || 0) + '</strong></span>',
-        '<span>New leads: <strong>' + Number(p.leadsCreated || 0) + '</strong></span>',
-        '<span>Existing leads updated: <strong>' + Number(p.contactsEnriched || 0) + '</strong></span>',
-        '<span>Phones found: <strong>' + Number(p.phonesCaptured || 0) + '</strong></span>',
-        '<span>Emails found: <strong>' + Number(p.emailsCaptured || 0) + '</strong></span>',
-        '<span>Errors: <strong>' + Number(p.errors || 0) + '</strong></span>'
+        '<span>Last incremental sync: <strong>' + escapeHtml((p.lastIncrementalSyncAt || p.lastCaptureAt) ? formatItDateTime_(p.lastIncrementalSyncAt || p.lastCaptureAt) : '—') + '</strong></span>',
+        '<span>Last successful auto reconciliation: <strong>' + escapeHtml(p.lastAutoReconcileAt ? formatItDateTime_(p.lastAutoReconcileAt) : '—') + '</strong></span>',
+        '<span>Conversations checked in latest run: <strong>' + Number(p.lastRunConversationsChecked != null ? p.lastRunConversationsChecked : (p.conversationsScanned || 0)) + '</strong></span>',
+        '<span>New leads: <strong>' + Number(p.lastRunNewLeads != null ? p.lastRunNewLeads : (p.leadsCreated || 0)) + '</strong></span>',
+        '<span>Existing leads updated: <strong>' + Number(p.lastRunUpdatedLeads != null ? p.lastRunUpdatedLeads : (p.contactsEnriched || 0)) + '</strong></span>',
+        '<span>Phones found: <strong>' + Number(p.lastRunPhonesFound != null ? p.lastRunPhonesFound : (p.phonesCaptured || 0)) + '</strong></span>',
+        '<span>Emails found: <strong>' + Number(p.lastRunEmailsFound != null ? p.lastRunEmailsFound : (p.emailsCaptured || 0)) + '</strong></span>',
+        '<span>Errors: <strong>' + Number(p.lastRunErrors != null ? p.lastRunErrors : (p.errors || 0)) + '</strong></span>',
+        '<span>Checkpoint: <strong>' + escapeHtml(p.checkpointStatus || 'Up to date') + '</strong></span>'
       ];
       var expDisplay = (function () {
         var es = String(p.expiryStatus || '').trim();
@@ -4595,6 +4792,7 @@
       techItems.push('<span>Token expires: <strong>' + escapeHtml(expDisplay) + '</strong></span>');
       if (p.dataAccessExpiresAt) techItems.push('<span>Data access expires: <strong>' + escapeHtml(formatItDateTime_(p.dataAccessExpiresAt)) + '</strong></span>');
       if (p.errorCode) techItems.push('<span>Graph error code: <strong>' + escapeHtml(p.errorCode + (p.errorSubcode ? '/' + p.errorSubcode : '')) + '</strong></span>');
+      if (p.rawCheckpointAt) techItems.push('<span>Raw checkpoint: <strong>' + escapeHtml(p.rawCheckpointAt) + '</strong></span>');
 
       var detailStateClass = info.statusLabel === 'Ready' ? 'is-ready'
         : (info.statusLabel === 'Needs Fix' ? 'is-needs-fix'

@@ -1839,14 +1839,42 @@
           <span>Loading Facebook Pages…</span>
         </div>
 
-        <div id="gfb-reconcile-bar" hidden style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:14px;padding:10px 14px;background:#f8fafc;border:1px solid var(--border);border-radius:10px;font-size:12px;color:var(--text-soft);">
-          <div id="gfb-reconcile-summary">Automatic Reconciliation: ON · Every 60 minutes</div>
-          <details style="margin:0;">
-            <summary style="cursor:pointer;font-weight:600;color:var(--text);">Advanced</summary>
-            <div style="margin-top:8px;">
-              <button type="button" class="btn btn-outline btn-sm" id="gfb-deep-backfill-btn" onclick="runItDeepMessengerBackfill()">Deep Historical Re-Sync</button>
+        <div id="gfb-auto-sync-card" class="card" style="margin-bottom:14px;padding:14px 16px;">
+          <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:10px;">
+            <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+              <strong id="gfb-auto-sync-title" style="font-size:15px;color:var(--text);">Messenger Auto Sync</strong>
+              <span id="gfb-auto-sync-badge" class="lp-badge" style="font-size:11.5px;padding:2px 9px;">Checking…</span>
+              <span id="gfb-auto-sync-running-info" hidden style="font-size:12px;font-weight:600;color:#1d4ed8;"></span>
             </div>
-          </details>
+            <details style="margin:0;">
+              <summary style="cursor:pointer;font-size:12px;font-weight:600;color:var(--text-soft);">Advanced</summary>
+              <div style="margin-top:8px;">
+                <button type="button" class="btn btn-outline btn-sm" id="gfb-deep-backfill-btn" onclick="runItDeepMessengerBackfill()">Deep Historical Re-Sync</button>
+              </div>
+            </details>
+          </div>
+          <div id="gfb-auto-sync-meta" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px 14px;font-size:12.5px;color:var(--text-soft);margin-bottom:10px;">
+            <div>Loading automatic reconciliation status…</div>
+          </div>
+          <div id="gfb-auto-sync-counters" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;padding:10px 12px;background:#f8fafc;border:1px solid var(--border);border-radius:8px;margin-bottom:10px;"></div>
+          <div id="gfb-auto-sync-tracks" style="display:flex;flex-wrap:wrap;gap:14px;font-size:12px;color:var(--text-soft);margin-bottom:8px;"></div>
+          <div id="gfb-auto-sync-errors-wrap" hidden style="margin-bottom:8px;">
+            <button type="button" class="btn btn-outline btn-sm" id="gfb-auto-sync-errors-btn" style="color:#991b1b;border-color:#fca5a5;" onclick="toggleGfbAutoSyncErrors_()">View Errors</button>
+            <div id="gfb-auto-sync-errors-list" hidden style="margin-top:8px;padding:10px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;font-size:12px;color:#7f1d1d;"></div>
+          </div>
+          <div style="font-size:12px;color:var(--text-soft);line-height:1.45;margin-bottom:10px;">
+            Live Messenger messages are captured immediately through the webhook. Automatic reconciliation runs hourly to recover missed activity and contact information.
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start;">
+            <details id="gfb-sync-details-wrap" style="flex:1 1 260px;">
+              <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:var(--text);">View Sync Details</summary>
+              <div id="gfb-sync-details-body" style="margin-top:8px;padding:10px 12px;background:#f8fafc;border:1px solid var(--border);border-radius:8px;font-size:12px;color:var(--text-soft);">No automatic run details yet.</div>
+            </details>
+            <details id="gfb-sync-history-wrap" style="flex:2 1 420px;">
+              <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:var(--text);">Recent Sync History</summary>
+              <div id="gfb-sync-history-body" style="margin-top:8px;overflow-x:auto;"></div>
+            </details>
+          </div>
         </div>
 
         <div id="gfb-fix-all-progress-card" class="card it-sync-progress-card" hidden>
