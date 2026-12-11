@@ -1093,9 +1093,9 @@
   var AGENT_LEADS_TIMER_ = null;
 
   function shouldUseAgentRemoteLeads_() {
-    if (typeof isAdmin === 'function' && isAdmin()) return false;
     if (SHOW_UNASSIGNED_ONLY) return false;
     if (typeof LEADS_VIEW !== 'undefined' && LEADS_VIEW === 'board') return false;
+    if (typeof isAdmin === 'function' && isAdmin() && typeof ADMIN_LEADS_VIEW_MODE_ !== 'undefined' && ADMIN_LEADS_VIEW_MODE_ !== 'table') return false;
     var fuEl = document.getElementById('leads-filter-followup');
     if (fuEl && fuEl.value) return false;
     if (typeof LEADS_SORT !== 'undefined' && LEADS_SORT !== 'recent' && LEADS_SORT !== 'az' && LEADS_SORT !== 'za') return false;
@@ -1109,6 +1109,7 @@
     AGENT_LEADS_TIMER_ = setTimeout(function () {
       if (isStale(ticket) || !CURRENT_USER || !CURRENT_USER.calendarToken) return;
       function val(id) { var e = document.getElementById(id); return e ? e.value : ''; }
+      var admin = typeof isAdmin === 'function' && isAdmin();
       var opts = {
         page: LEADS_PAGE,
         pageSize: LEADS_PAGE_SIZE,
@@ -1117,10 +1118,11 @@
         source: val('leads-filter-source'),
         temperature: val('leads-filter-temp'),
         sourcePage: val('leads-filter-sourcepage'),
+        agent: admin ? ((typeof ADMIN_SELECTED_AGENT_ !== 'undefined' && ADMIN_SELECTED_AGENT_) || val('leads-filter-agent')) : '',
         sort: LEADS_SORT || 'recent',
         includeLookups: !AGENTS || !AGENTS.length
       };
-      google.script.run.withSuccessHandler(function (res) {
+      var onSuccess = function (res) {
         if (isStale(ticket)) return;
         if (!res || !res.ok) {
           LEADS_REFRESHING = false; setLeadsRefreshUi_(false);
@@ -1146,12 +1148,19 @@
         renderLeadsPage_();
         crmNotificationsChanged_();
         if (done) done();
-      }).withFailureHandler(function (err) {
+      };
+      var onFailure = function (err) {
         if (isStale(ticket) || isAbortLikeError_(err)) return;
         LEADS_REFRESHING = false; setLeadsRefreshUi_(false);
         onError(err);
         showLeadsLoadError_(err);
-      }).getAgentLeadsPageForSession(CURRENT_USER.calendarToken, opts);
+      };
+      var runner = google.script.run.withSuccessHandler(onSuccess).withFailureHandler(onFailure);
+      if (admin) {
+        runner.getAdminLeadsPageForSession(CURRENT_USER.calendarToken, opts);
+      } else {
+        runner.getAgentLeadsPageForSession(CURRENT_USER.calendarToken, opts);
+      }
     }, immediate ? 0 : 280);
   }
 

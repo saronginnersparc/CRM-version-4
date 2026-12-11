@@ -827,6 +827,78 @@ function isInactiveLead(row) {
 
 const LEAD_LIST_SELECT = 'select=id,name,contact,email,temperature,source,stage,budget,employment,financing,salaryRange,civilStatus,location,property,agent,lastContact,notes,dpPaid,dpProgress,createdAt,created_time,inbox_url,lead_status,followUpDate,createRequestId,stageEnteredAt,originalAgent,db_created_at,%22Lead%20Source%20Page%22,%22Source%20Sheet%22';
 const LEAD_LIST_SELECT_LEAN = 'select=id,name,contact,email,temperature,source,stage,budget,employment,financing,salaryRange,civilStatus,location,property,agent,lastContact,dpPaid,dpProgress,createdAt,created_time,inbox_url,lead_status,followUpDate,createRequestId,stageEnteredAt,originalAgent,db_created_at,%22Lead%20Source%20Page%22,%22Source%20Sheet%22';
+const LEAD_DEDUPE_SELECT = 'select=id,name,contact,email,agent,notes,createRequestId,lead_status,stage,temperature,source,db_created_at,%22Lead%20Source%20Page%22';
+const HOT_DATA_RETENTION_DAYS = Math.max(1, Number(process.env.HOT_DATA_RETENTION_DAYS || 90) || 90);
+
+function getHotRetentionCutoffIso_(days = HOT_DATA_RETENTION_DAYS, nowMs = Date.now()) {
+  const d = Math.max(1, Number(days) || HOT_DATA_RETENTION_DAYS);
+  return new Date(nowMs - d * 86400000).toISOString();
+}
+
+function dedupeHybridLeads_(sbRows = [], sheetRows = []) {
+  const out = [];
+  const seenIds = new Set();
+  const seenReqIds = new Set();
+  const seenPhones = new Set();
+  const seenEmails = new Set();
+  const normPhone = v => String(v || '').replace(/\D/g, '').slice(-10);
+
+  const register = (row, dataSource) => {
+    if (!row || typeof row !== 'object') return;
+    const id = String(row.id || '').trim();
+    const reqId = String(row.createRequestId || '').trim();
+    const ph = normPhone(row.contact);
+    const em = String(row.email || '').trim().toLowerCase();
+
+    if (id && seenIds.has(id)) return;
+    if (reqId && seenReqIds.has(reqId)) return;
+    if (!id && !reqId) {
+      if (ph && ph.length >= 9 && seenPhones.has(ph)) return;
+      if (em && seenEmails.has(em)) return;
+    }
+
+    if (id) seenIds.add(id);
+    if (reqId) seenReqIds.add(reqId);
+    if (ph && ph.length >= 9) seenPhones.add(ph);
+    if (em) seenEmails.add(em);
+
+    out.push(Object.assign({}, row, {
+      dataSource,
+      _dataSource: dataSource,
+      _archived: dataSource === 'google_sheets_archive'
+    }));
+  };
+
+  (sbRows || []).forEach(r => register(r, 'supabase'));
+  (sheetRows || []).forEach(r => register(r, 'google_sheets_archive'));
+  return out;
+}
+
+function verifyLeadEligibleForArchive_(leadRow, sheetMap, cutoffIso) {
+  if (!leadRow || !leadRow.id) return { eligible: false, reason: 'Missing lead ID' };
+  const id = String(leadRow.id).trim();
+  const sheetRow = sheetMap && typeof sheetMap.get === 'function' ? sheetMap.get(id) : null;
+  if (!sheetRow) return { eligible: false, reason: 'Record not found in Google Sheets backup' };
+  if (String(sheetRow.id || '').trim() !== id) return { eligible: false, reason: 'Unique ID mismatch in backup' };
+  if (String(leadRow.name || '').trim() !== String(sheetRow.name || '').trim()) {
+    return { eligible: false, reason: 'Required field name mismatch' };
+  }
+  if (String(leadRow.agent || '').trim() !== String(sheetRow.agent || '').trim()) {
+    return { eligible: false, reason: 'Required field agent mismatch' };
+  }
+  const ts = Date.parse(leadRow.db_created_at || leadRow.createdAt || '');
+  const cutMs = Date.parse(cutoffIso || getHotRetentionCutoffIso_());
+  if (!Number.isFinite(ts) || (Number.isFinite(cutMs) && ts >= cutMs)) {
+    return { eligible: false, reason: 'Record is within active retention window' };
+  }
+  const funnel = typeof getSalesFunnelStage === 'function' ? getSalesFunnelStage(leadRow.stage) : String(leadRow.stage || '');
+  const st = String(leadRow.lead_status || '').trim().toLowerCase();
+  const closedOrInactive = funnel === 'Closed Sales' || funnel === 'Lost Sales' || st === 'inactive' || st === 'archived' || st === 'deleted';
+  if (!closedOrInactive) {
+    return { eligible: false, reason: 'Active open-pipeline lead is protected from archival' };
+  }
+  return { eligible: true, reason: '' };
+}
 
 const ADMIN_STAGE_ORDER = ['Closed Sales', 'Site Tour', 'Presentation Stage', 'Qualifying Stage', 'Inquiry Stage'];
 const ADMIN_SUMMARY_SELECT = 'select=id,agent,stage,source,createdAt,db_created_at';
@@ -1203,7 +1275,7 @@ async function getUnassignedPageForSession(token, options) {
       const q = search.trim().toLowerCase();
       const stageSet = stages ? new Set(stages.map(s => String(s).trim().toLowerCase())) : null;
       const followupSet = followupIds ? new Set(followupIds) : null;
-      const all = (await sbSelectAll('GMerged_Leads', 'select=*&order=db_created_at.desc,id.desc'))
+      const all = (await sbSelectAll('GMerged_Leads', `${LEAD_LIST_SELECT_LEAN}&or=(agent.is.null,agent.eq.,agent.ilike.*unassigned*)&order=db_created_at.desc,id.desc`))
         .map(normalizeLeadFromDb)
         .filter(l => !isInactiveLead(l) && isUnassignedLeadOwner(l.agent) && visible(l))
         .filter(l => {
@@ -1250,18 +1322,66 @@ async function getFastDashboardForSession(token) {
   const isAdmin = session.role === 'admin';
   const selectCols = 'select=id,name,contact,email,stage,temperature,budget,agent,property,source,lead_status,createdAt,created_time,db_created_at';
 
+  if (isAdmin) {
+    const adminDash = await memoRead('dash:admin:v2', 45000, async () => {
+      try {
+        const rpcRes = await sbFetch('rpc/crm_admin_dashboard_summary', { method: 'POST', body: {} });
+        if (rpcRes && typeof rpcRes.total === 'number') {
+          return { ok: true, aggregated: true, data: rpcRes };
+        }
+      } catch (rpcErr) {
+        const msg = String((rpcErr && rpcErr.message) || rpcErr || '');
+        if (!/PGRST202|404|Could not find the function/i.test(msg)) {
+          // Non-404 error falls through to lean PostgREST aggregation
+        }
+      }
+      const activeClause = 'and=(or(lead_status.is.null,lead_status.not.in.(inactive,archived,deleted,Inactive,Archived,Deleted)))';
+      const [unassignedMeta, recentRows, aggRows] = await Promise.all([
+        sbFetch(`GMerged_Leads?select=id&${activeClause}&or=(agent.is.null,agent.eq.,agent.ilike.*unassigned*)&limit=1`, {
+          headers: { Prefer: 'count=exact' },
+          withMeta: true
+        }),
+        sbFetch(`GMerged_Leads?${selectCols}&${activeClause}&order=db_created_at.desc,id.desc&limit=8`),
+        sbSelectAll('GMerged_Leads', `select=stage,temperature,budget,createdAt,created_time,db_created_at&${activeClause}`)
+      ]);
+      const uMatch = String((unassignedMeta && unassignedMeta.contentRange) || '').match(/\/(\d+)$/);
+      const unassignedCount = uMatch ? Number(uMatch[1]) : 0;
+      const stageMap = {};
+      const tempMap = { Hot: 0, Warm: 0, Cold: 0 };
+      const timelineMap = {};
+      let totalBudget = 0;
+      (aggRows || []).forEach(l => {
+        const st = String(l.stage || '').trim();
+        stageMap[st] = (stageMap[st] || 0) + 1;
+        const t = String(l.temperature || '').trim();
+        if (t === 'Hot' || t === 'Warm' || t === 'Cold') tempMap[t]++;
+        const b = parseFloat(String(l.budget || '').replace(/[^0-9.]/g, ''));
+        if (isFinite(b)) totalBudget += b;
+        const rawDate = String(l.createdAt || l.created_time || l.db_created_at || '').slice(0, 10);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+          timelineMap[rawDate] = (timelineMap[rawDate] || 0) + 1;
+        }
+      });
+      return {
+        ok: true,
+        aggregated: true,
+        data: {
+          total: (aggRows || []).length,
+          budget: totalBudget,
+          unassignedCount,
+          stages: Object.keys(stageMap).map(stage => ({ stage, count: stageMap[stage] })),
+          temperatures: Object.keys(tempMap).map(temperature => ({ temperature, count: tempMap[temperature] })),
+          recent: Array.isArray(recentRows) ? recentRows : [],
+          timeline: Object.keys(timelineMap).sort().map(date => ({ date, count: timelineMap[date] }))
+        }
+      };
+    });
+    return adminDash;
+  }
+
   let leads = [];
   let unassignedCount = 0;
-
-  if (isAdmin) {
-    const all = (await sbSelectAll('GMerged_Leads', `${selectCols}&order=db_created_at.asc,id.asc`))
-      .filter(r => !isInactiveLead(r));
-    leads = all;
-    unassignedCount = all.filter(r => {
-      const a = String(r.agent || '').trim().toLowerCase();
-      return a === '' || a === 'unassigned';
-    }).length;
-  } else {
+  {
     const identity = await resolveCanonicalAgentIdentityForSession(session);
     if (!identity.ok) {
       return {
@@ -1577,21 +1697,233 @@ async function getAgentLeadsPageForSession(token, opts = {}) {
   return out;
 }
 
+function buildLeadFilterParts_(opts = {}, extraParts = []) {
+  const parts = [
+    LEAD_LIST_SELECT_LEAN,
+    'and=(or(lead_status.is.null,lead_status.not.in.(inactive,archived,deleted,Inactive,Archived,Deleted)))',
+    ...(Array.isArray(extraParts) ? extraParts : [])
+  ];
+
+  const temp = String(opts.temperature || '').trim();
+  if (temp) parts.push(`temperature=eq.${encodeURIComponent(temp)}`);
+
+  const source = String(opts.source || '').trim();
+  if (source) parts.push(`source=eq.${encodeURIComponent(source)}`);
+
+  const sourcePage = String(opts.sourcePage || '').trim();
+  if (sourcePage === '__missing__') {
+    parts.push('and=(or(%22Lead%20Source%20Page%22.is.null,%22Lead%20Source%20Page%22.eq.))');
+  } else if (sourcePage) {
+    parts.push(`%22Lead%20Source%20Page%22=eq.${encodeURIComponent(sourcePage)}`);
+  }
+
+  const stageFilter = String(opts.stage || '').trim();
+  if (stageFilter) {
+    const rawStages = Object.keys(SALES_FUNNEL_STAGE_MAP)
+      .filter(k => SALES_FUNNEL_STAGE_MAP[k] === stageFilter);
+    const allStageVariants = Array.from(new Set([
+      stageFilter,
+      ...rawStages,
+      ...rawStages.map(s => s.replace(/\b\w/g, c => c.toUpperCase()))
+    ]));
+    const inList = allStageVariants.map(s => `"${String(s).replace(/"/g, '\\"')}"`).join(',');
+    parts.push(`stage=in.(${encodeURIComponent(inList)})`);
+  }
+
+  const dateFrom = String(opts.dateFrom || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(dateFrom)) {
+    parts.push(`db_created_at=gte.${encodeURIComponent(dateFrom.slice(0, 10) + 'T00:00:00.000Z')}`);
+  }
+  const dateTo = String(opts.dateTo || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(dateTo)) {
+    parts.push(`db_created_at=lte.${encodeURIComponent(dateTo.slice(0, 10) + 'T23:59:59.999Z')}`);
+  }
+
+  const rawSearch = String(opts.search || '').trim().replace(/[*(),]/g, ' ').trim();
+  if (rawSearch) {
+    const pat = encodeURIComponent(`*${rawSearch}*`);
+    parts.push(`or=(name.ilike.${pat},contact.ilike.${pat},email.ilike.${pat},id.ilike.${pat},createRequestId.ilike.${pat},property.ilike.${pat})`);
+  }
+
+  const sort = String(opts.sort || 'recent').trim();
+  const orderClause = sort === 'az'
+    ? 'order=name.asc,id.asc'
+    : (sort === 'za' ? 'order=name.desc,id.desc' : 'order=db_created_at.desc,id.desc');
+  parts.push(orderClause);
+  return parts;
+}
+
+async function searchGoogleSheetsArchiveLeads_(query, opts = {}) {
+  const q = String(query || '').trim().toLowerCase();
+  const limit = Math.min(100, Math.max(1, Number(opts.limit) || 30));
+  const rawRows = await readBackupTabCached(mirrorDestination(), 'GMerged_Leads').catch(() => []);
+  const out = [];
+  for (const raw of rawRows) {
+    const r = normalizeLeadFromDb(raw);
+    if (opts.identity && !isLeadOwnedByIdentity(r.agent, opts.identity)) continue;
+    if (opts.agent) {
+      const ag = String(r.agent || '').trim().toLowerCase();
+      if (opts.agent === '__unassigned__' || opts.agent.toLowerCase() === 'unassigned') {
+        if (ag !== '' && ag !== 'unassigned') continue;
+      } else if (ag !== opts.agent.trim().toLowerCase()) {
+        continue;
+      }
+    }
+    if (q) {
+      const idMatch = String(r.id || '').trim().toLowerCase() === q;
+      const reqMatch = String(r.createRequestId || '').trim().toLowerCase() === q;
+      const hay = [r.id, r.createRequestId, r.name, r.contact, r.email, r.property, r.notes]
+        .map(v => String(v || '').toLowerCase()).join(' ');
+      if (!idMatch && !reqMatch && !hay.includes(q)) continue;
+    }
+    out.push(Object.assign({}, r, {
+      dataSource: 'google_sheets_archive',
+      _dataSource: 'google_sheets_archive',
+      _archived: true,
+      _readOnly: true
+    }));
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+async function getAdminLeadsPageForSession(token, opts = {}) {
+  const session = verifySession(token);
+  if (session.role !== 'admin') {
+    return { ok: false, error: 'Restricted to Admin accounts.' };
+  }
+  const page = Math.max(1, Number(opts.page) || 1);
+  const pageSize = Math.min(100, Math.max(1, Number(opts.pageSize) || 30));
+  const offset = (page - 1) * pageSize;
+  const sort = String(opts.sort || 'recent').trim();
+
+  const extra = [];
+  const agentFilter = String(opts.agent || '').trim();
+  if (agentFilter === '__unassigned__' || agentFilter.toLowerCase() === 'unassigned') {
+    extra.push('or=(agent.is.null,agent.eq.,agent.ilike.*unassigned*)');
+  } else if (agentFilter) {
+    extra.push(`agent=eq.${encodeURIComponent(agentFilter)}`);
+  }
+
+  const parts = buildLeadFilterParts_(opts, extra);
+  parts.push(`limit=${pageSize}`, `offset=${offset}`);
+  const queryUrl = `GMerged_Leads?${parts.join('&')}`;
+
+  const [resMeta, lookupsRes] = await Promise.all([
+    sbFetch(queryUrl, { headers: { Prefer: 'count=exact' }, withMeta: true }),
+    opts.includeLookups ? getLookups() : Promise.resolve(null)
+  ]);
+
+  let rows = (Array.isArray(resMeta && resMeta.data) ? resMeta.data : [])
+    .map(normalizeLeadFromDb)
+    .filter(r => !isInactiveLead(r))
+    .map(r => Object.assign({}, r, { dataSource: 'supabase', _dataSource: 'supabase' }));
+
+  const cr = String((resMeta && resMeta.contentRange) || '');
+  const m = cr.match(/\/(\d+)$/);
+  let total = m ? Number(m[1]) : rows.length;
+  let dataSource = 'supabase';
+
+  // Hybrid fallback: if Admin searches and Supabase has 0 matches, check Google Sheets historical archive
+  const searchTxt = String(opts.search || '').trim();
+  if (searchTxt && total === 0 && opts.archiveFallback !== false) {
+    const archivedMatches = await searchGoogleSheetsArchiveLeads_(searchTxt, {
+      limit: pageSize,
+      agent: agentFilter
+    });
+    if (archivedMatches.length) {
+      rows = archivedMatches;
+      total = archivedMatches.length;
+      dataSource = 'google_sheets_archive';
+    }
+  }
+
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const out = {
+    ok: true,
+    data: rows,
+    total,
+    page,
+    pageSize,
+    totalPages,
+    sortApplied: sort === 'az' || sort === 'za' ? sort : 'recent',
+    dataSource,
+    source: dataSource
+  };
+  if (lookupsRes && lookupsRes.data) {
+    out.agents = lookupsRes.data.agents || [];
+    out.projectModels = lookupsRes.data.projectModels || [];
+    out.projectTcp = lookupsRes.data.projectTcp || [];
+    out.projectTcpOk = lookupsRes.data.projectTcpOk !== false;
+  }
+  return out;
+}
+
+async function searchLeadsHybridForSession(token, query, opts = {}) {
+  const session = verifySession(token);
+  const q = String(query || '').trim();
+  if (!q) return { ok: true, data: [], source: 'supabase', readOnlyArchive: false };
+  const isAdmin = session.role === 'admin';
+  const identity = isAdmin ? null : await resolveCanonicalAgentIdentityForSession(session);
+  if (!isAdmin && (!identity || !identity.ok)) {
+    return { ok: false, error: (identity && identity.reason) || 'Unauthorized.' };
+  }
+  const limit = Math.min(50, Math.max(1, Number(opts.limit) || 20));
+  const extra = isAdmin ? [] : [buildAgentOwnershipFilterClause(identity, 'agent')];
+  const parts = buildLeadFilterParts_({ search: q, sort: 'recent' }, extra);
+  parts.push(`limit=${limit}`);
+  const sbRaw = await sbFetch(`GMerged_Leads?${parts.join('&')}`).catch(() => []);
+  const sbRows = (Array.isArray(sbRaw) ? sbRaw : [])
+    .map(normalizeLeadFromDb)
+    .filter(r => !isInactiveLead(r) && (isAdmin || isLeadOwnedByIdentity(r.agent, identity)));
+
+  if (sbRows.length && opts.includeArchive !== true) {
+    return {
+      ok: true,
+      data: dedupeHybridLeads_(sbRows, []),
+      source: 'supabase',
+      readOnlyArchive: false
+    };
+  }
+  const sheetRows = await searchGoogleSheetsArchiveLeads_(q, {
+    limit,
+    identity: isAdmin ? null : identity
+  });
+  const merged = dedupeHybridLeads_(sbRows, sheetRows);
+  const src = sbRows.length && sheetRows.length ? 'hybrid'
+    : (sheetRows.length ? 'google_sheets_archive' : 'supabase');
+  return {
+    ok: true,
+    data: merged,
+    source: src,
+    readOnlyArchive: src !== 'supabase'
+  };
+}
+
 async function getLeadDetailsForSession(token, leadId) {
   const session = verifySession(token);
   const id = String(leadId || '').trim();
   if (!id) return { ok: false, error: 'Lead ID is required.' };
   const rows = await sbFetch(`GMerged_Leads?select=*&id=eq.${encodeURIComponent(id)}&limit=1`).catch(() => []);
   const raw = Array.isArray(rows) && rows[0] ? rows[0] : null;
-  if (!raw) return { ok: false, error: 'Lead not found.' };
-  const lead = normalizeLeadFromDb(raw);
-  if (session.role !== 'admin') {
-    const identity = await resolveCanonicalAgentIdentityForSession(session);
-    if (!identity.ok || !isLeadOwnedByIdentity(lead.agent, identity)) {
-      return { ok: false, error: 'Not authorized to view this lead.' };
+  if (raw) {
+    const lead = normalizeLeadFromDb(raw);
+    if (session.role !== 'admin') {
+      const identity = await resolveCanonicalAgentIdentityForSession(session);
+      if (!identity.ok || !isLeadOwnedByIdentity(lead.agent, identity)) {
+        return { ok: false, error: 'Not authorized to view this lead.' };
+      }
     }
+    return { ok: true, lead, source: 'supabase', readOnly: false };
   }
-  return { ok: true, lead };
+  const identity = session.role === 'admin' ? null : await resolveCanonicalAgentIdentityForSession(session);
+  if (session.role !== 'admin' && (!identity || !identity.ok)) {
+    return { ok: false, error: 'Not authorized to view this lead.' };
+  }
+  const archived = await searchGoogleSheetsArchiveLeads_(id, { limit: 5, identity });
+  const exactArchived = archived.find(r => String(r.id || '').trim() === id) || null;
+  if (!exactArchived) return { ok: false, error: 'Lead not found.' };
+  return { ok: true, lead: exactArchived, source: 'google_sheets_archive', readOnly: true };
 }
 
 async function getLeadActivities(userEmail, leadId) {
@@ -3640,21 +3972,55 @@ async function replaceBuyerPortalFileForCRM(userEmail, userRole, clientRef, oldF
   return normalizeBuyerPortalResponse(res, 'Unable to replace file.');
 }
 
-async function getLeadReportData(token) {
+async function getLeadReportData(token, opts = {}) {
   const session = verifySession(token);
   const admin = session.role === 'admin';
-  const selectCols = 'select=id,name,agent,temperature,stage,source,location,createdAt,lastContact,db_created_at';
-  const [allLeads, agentAccounts] = await Promise.all([
-    sbSelectAll('GMerged_Leads', `${selectCols}&order=db_created_at.asc,id.asc`),
+  const identity = admin ? null : await resolveCanonicalAgentIdentityForSession(session);
+  if (!admin && (!identity || !identity.ok)) {
+    return { ok: false, error: (identity && identity.reason) || 'Unable to resolve your Agent account.', data: [] };
+  }
+
+  const selectCols = 'select=id,name,agent,temperature,stage,source,location,createdAt,lastContact,createRequestId,contact,email,lead_status,db_created_at';
+  const activeClause = 'and=(or(lead_status.is.null,lead_status.not.in.(inactive,archived,deleted,Inactive,Archived,Deleted)))';
+  const parts = [selectCols, activeClause, 'order=db_created_at.asc,id.asc'];
+  if (!admin) parts.push(buildAgentOwnershipFilterClause(identity, 'agent'));
+  const dateFrom = String((opts && opts.dateFrom) || '').trim();
+  const dateTo = String((opts && opts.dateTo) || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(dateFrom)) {
+    parts.push(`db_created_at=gte.${encodeURIComponent(dateFrom.slice(0, 10) + 'T00:00:00.000Z')}`);
+  }
+  if (/^\d{4}-\d{2}-\d{2}/.test(dateTo)) {
+    parts.push(`db_created_at=lte.${encodeURIComponent(dateTo.slice(0, 10) + 'T23:59:59.999Z')}`);
+  }
+
+  const [sbRaw, agentAccounts] = await Promise.all([
+    sbSelectAll('GMerged_Leads', parts.join('&')),
     admin ? sbSelectAll('Agent_Accounts', 'select=name') : Promise.resolve([])
   ]);
 
-  let filtered = allLeads;
-  if (!admin) {
-    const agentName = await getAgentNameByEmail(session.email);
-    filtered = agentName
-      ? allLeads.filter(l => String(l.agent || '').trim().toLowerCase() === agentName)
-      : [];
+  let sbRows = (sbRaw || [])
+    .map(normalizeLeadFromDb)
+    .filter(r => !isInactiveLead(r) && (admin || isLeadOwnedByIdentity(r.agent, identity)));
+
+  const cutoffIso = getHotRetentionCutoffIso_();
+  const needsArchive = Boolean(opts && opts.includeArchive) ||
+    (/^\d{4}-\d{2}-\d{2}/.test(dateFrom) && dateFrom.slice(0, 10) < cutoffIso.slice(0, 10));
+
+  let filtered = sbRows.map(r => Object.assign({}, r, { dataSource: 'supabase' }));
+  let reportSource = 'supabase';
+  if (needsArchive) {
+    const rawSheet = await readBackupTabCached(mirrorDestination(), 'GMerged_Leads').catch(() => []);
+    const sheetRows = (Array.isArray(rawSheet) ? rawSheet : [])
+      .map(normalizeLeadFromDb)
+      .filter(r => {
+        if (!admin && !isLeadOwnedByIdentity(r.agent, identity)) return false;
+        const d = String(r.db_created_at || r.createdAt || '').slice(0, 10);
+        if (/^\d{4}-\d{2}-\d{2}/.test(dateFrom) && d && d < dateFrom.slice(0, 10)) return false;
+        if (/^\d{4}-\d{2}-\d{2}/.test(dateTo) && d && d > dateTo.slice(0, 10)) return false;
+        return true;
+      });
+    filtered = dedupeHybridLeads_(sbRows, sheetRows);
+    reportSource = sheetRows.length ? 'hybrid' : 'supabase';
   }
 
   const agents = admin
@@ -3664,6 +4030,7 @@ async function getLeadReportData(token) {
   return {
     ok: true,
     admin,
+    source: reportSource,
     agents,
     data: filtered.map(l => ({
       id: l.id,
@@ -3674,7 +4041,8 @@ async function getLeadReportData(token) {
       source: l.source,
       location: l.location,
       createdAt: l.createdAt,
-      lastContact: l.lastContact
+      lastContact: l.lastContact,
+      dataSource: l.dataSource || 'supabase'
     }))
   };
 }
@@ -6003,44 +6371,60 @@ async function sbBuildLiveSnapshot(user, message) {
 
   const tasks = [];
   if (needLeads) {
-    tasks.push(sbSelectAll('GMerged_Leads', 'select=id,name,agent,temperature,stage,budget').then(rows => {
-      const nameLower = user.displayName.toLowerCase();
-      let sysTotal = 0, sysHot = 0, sysWarm = 0, sysCold = 0, sysBudget = 0, unassigned = 0;
-      let pTotal = 0, pHot = 0, pWarm = 0, pCold = 0, pBudget = 0;
-      const pStages = {}, sysStages = {}, sample = [];
-
-      rows.forEach(r => {
-        if (!r.id) return;
-        sysTotal++;
-        const ag = String(r.agent || '').trim().toLowerCase();
-        const t = String(r.temperature || 'Cold').trim().toLowerCase();
-        const st = String(r.stage || 'Inquiry').trim() || 'Inquiry';
-        const b = parseFloat(String(r.budget || '').replace(/[^0-9.]/g, '')) || 0;
-
-        if (!ag || ag === 'unassigned') unassigned++;
-        if (t === 'hot') sysHot++; else if (t === 'warm') sysWarm++; else sysCold++;
-        sysStages[st] = (sysStages[st] || 0) + 1;
-        sysBudget += b;
-
-        const isMine = nameLower && (ag === nameLower || ag.includes(nameLower) || nameLower.includes(ag));
-        if (isMine && ag && ag !== 'unassigned') {
+    const activeClause = 'and=(or(lead_status.is.null,lead_status.not.in.(inactive,archived,deleted,Inactive,Archived,Deleted)))';
+    if (user.isAdmin) {
+      tasks.push(Promise.all([
+        sbFetch(`GMerged_Leads?select=id&${activeClause}&limit=1`, { headers: { Prefer: 'count=exact' }, withMeta: true }),
+        sbFetch(`GMerged_Leads?select=id&${activeClause}&or=(agent.is.null,agent.eq.,agent.ilike.*unassigned*)&limit=1`, { headers: { Prefer: 'count=exact' }, withMeta: true }),
+        sbFetch(`GMerged_Leads?select=id,name,agent,temperature,stage,budget&${activeClause}&order=db_created_at.desc,id.desc&limit=250`)
+      ]).then(([totMeta, unMeta, sampleRows]) => {
+        const tm = String((totMeta && totMeta.contentRange) || '').match(/\/(\d+)$/);
+        const um = String((unMeta && unMeta.contentRange) || '').match(/\/(\d+)$/);
+        const sysTotal = tm ? Number(tm[1]) : 0;
+        const unassigned = um ? Number(um[1]) : 0;
+        let sysHot = 0, sysWarm = 0, sysCold = 0, sysBudget = 0;
+        const sysStages = {};
+        (Array.isArray(sampleRows) ? sampleRows : []).forEach(r => {
+          const t = String(r.temperature || 'Cold').trim().toLowerCase();
+          const st = String(r.stage || 'Inquiry').trim() || 'Inquiry';
+          const b = parseFloat(String(r.budget || '').replace(/[^0-9.]/g, '')) || 0;
+          if (t === 'hot') sysHot++; else if (t === 'warm') sysWarm++; else sysCold++;
+          sysStages[st] = (sysStages[st] || 0) + 1;
+          sysBudget += b;
+        });
+        lines.push(`Unassigned Leads (claimable): ${unassigned}`);
+        lines.push(`Company-Wide Leads (Admin only): total=${sysTotal} (recent 250 sample: Hot=${sysHot}, Warm=${sysWarm}, Cold=${sysCold}, budget_sum=₱${Math.round(sysBudget).toLocaleString()})`);
+        lines.push(`Recent Sample Stages: ${JSON.stringify(sysStages)}`);
+      }));
+    } else {
+      const identity = await resolveCanonicalAgentIdentityForSession(user.email).catch(() => null);
+      const agentFilter = (identity && identity.ok)
+        ? buildAgentOwnershipFilterClause(identity, 'agent')
+        : `agent=ilike.${encodeURIComponent(`*${user.displayName}*`)}`;
+      tasks.push(Promise.all([
+        sbFetch(`GMerged_Leads?select=id&${activeClause}&or=(agent.is.null,agent.eq.,agent.ilike.*unassigned*)&limit=1`, { headers: { Prefer: 'count=exact' }, withMeta: true }),
+        sbFetch(`GMerged_Leads?select=id,name,agent,temperature,stage,budget&${activeClause}&${agentFilter}&order=db_created_at.desc,id.desc&limit=300`)
+      ]).then(([unMeta, ownRows]) => {
+        const um = String((unMeta && unMeta.contentRange) || '').match(/\/(\d+)$/);
+        const unassigned = um ? Number(um[1]) : 0;
+        let pTotal = 0, pHot = 0, pWarm = 0, pCold = 0, pBudget = 0;
+        const pStages = {}, sample = [];
+        (Array.isArray(ownRows) ? ownRows : []).forEach(r => {
           pTotal++;
+          const t = String(r.temperature || 'Cold').trim().toLowerCase();
+          const st = String(r.stage || 'Inquiry').trim() || 'Inquiry';
+          const b = parseFloat(String(r.budget || '').replace(/[^0-9.]/g, '')) || 0;
           if (t === 'hot') pHot++; else if (t === 'warm') pWarm++; else pCold++;
           pStages[st] = (pStages[st] || 0) + 1;
           pBudget += b;
           if (sample.length < 5) sample.push(`${r.name || r.id} (${r.temperature || 'Cold'}, ${st})`);
-        }
-      });
-
-      lines.push(`Personal Assigned Leads: total=${pTotal}, Hot=${pHot}, Warm=${pWarm}, Cold=${pCold}, budget_sum=₱${Math.round(pBudget).toLocaleString()}, est_commission_3pct=₱${Math.round(pBudget * 0.03).toLocaleString()}`);
-      lines.push(`Personal Stages: ${JSON.stringify(pStages)}`);
-      if (sample.length) lines.push(`Personal Sample Leads: ${sample.join('; ')}`);
-      lines.push(`Unassigned Leads (claimable): ${unassigned}`);
-      if (user.isAdmin) {
-        lines.push(`Company-Wide Leads (Admin only): total=${sysTotal}, Hot=${sysHot}, Warm=${sysWarm}, Cold=${sysCold}, budget_sum=₱${Math.round(sysBudget).toLocaleString()}`);
-        lines.push(`Company Stages: ${JSON.stringify(sysStages)}`);
-      }
-    }));
+        });
+        lines.push(`Personal Assigned Leads: total=${pTotal}, Hot=${pHot}, Warm=${pWarm}, Cold=${pCold}, budget_sum=₱${Math.round(pBudget).toLocaleString()}, est_commission_3pct=₱${Math.round(pBudget * 0.03).toLocaleString()}`);
+        lines.push(`Personal Stages: ${JSON.stringify(pStages)}`);
+        if (sample.length) lines.push(`Personal Sample Leads: ${sample.join('; ')}`);
+        lines.push(`Unassigned Leads (claimable): ${unassigned}`);
+      }));
+    }
   }
 
   if (needAftersales) {
@@ -7229,16 +7613,16 @@ async function inboxFindOrEnsureLead(page, customer, conversationId, extractedCo
   const extra = extractedContact && typeof extractedContact === 'object' ? extractedContact : {};
 
   // 1. Existing Messenger participant / PSID mapping
-  let rows = await sbSelectAll('GMerged_Leads', `select=*&createRequestId=eq.${encodeURIComponent(reqId)}`);
+  let rows = await sbSelectAll('GMerged_Leads', `${LEAD_DEDUPE_SELECT}&createRequestId=eq.${encodeURIComponent(reqId)}`);
   if (!rows.length) {
-    rows = await sbSelectAll('GMerged_Leads', `select=*&id=eq.${encodeURIComponent(leadId)}`);
+    rows = await sbSelectAll('GMerged_Leads', `${LEAD_DEDUPE_SELECT}&id=eq.${encodeURIComponent(leadId)}`);
   }
   let duplicatePrevented = false;
   // 2. Normalized exact phone
   if (!rows.length && extra.contact) {
     const phoneVariants = buildNormalizedPhoneVariants_(extra.contact);
     for (const pv of phoneVariants) {
-      rows = await sbSelectAll('GMerged_Leads', `select=*&contact=eq.${encodeURIComponent(pv)}&limit=1`).catch(() => []);
+      rows = await sbSelectAll('GMerged_Leads', `${LEAD_DEDUPE_SELECT}&contact=eq.${encodeURIComponent(pv)}&limit=1`).catch(() => []);
       if (rows.length) {
         duplicatePrevented = true;
         break;
@@ -7247,12 +7631,12 @@ async function inboxFindOrEnsureLead(page, customer, conversationId, extractedCo
   }
   // 3. Normalized exact email
   if (!rows.length && extra.email) {
-    rows = await sbSelectAll('GMerged_Leads', `select=*&email=ilike.${encodeURIComponent(String(extra.email).trim().toLowerCase())}&limit=1`).catch(() => []);
+    rows = await sbSelectAll('GMerged_Leads', `${LEAD_DEDUPE_SELECT}&email=ilike.${encodeURIComponent(String(extra.email).trim().toLowerCase())}&limit=1`).catch(() => []);
     if (rows.length) duplicatePrevented = true;
   }
   // 4. Existing source/conversation identity
   if (!rows.length && conversationId) {
-    rows = await sbSelectAll('GMerged_Leads', `select=*&notes=ilike.${encodeURIComponent(`%Conversation: ${String(conversationId)}%`)}&limit=1`).catch(() => []);
+    rows = await sbSelectAll('GMerged_Leads', `${LEAD_DEDUPE_SELECT}&notes=ilike.${encodeURIComponent(`%Conversation: ${String(conversationId)}%`)}&limit=1`).catch(() => []);
     if (rows.length) duplicatePrevented = true;
   }
 
@@ -11731,6 +12115,8 @@ async function updateFacebookPageAccessRequestStatus(token, requestId, nextStatu
 
 const HANDLERS = {
   getAgentLeadsPageForSession,
+  getAdminLeadsPageForSession,
+  searchLeadsHybridForSession,
   submitFacebookPageAccessRequest,
   getFacebookPageAccessRequests,
   updateFacebookPageAccessRequestStatus,

@@ -5685,3 +5685,190 @@ test('Merged Database & Storage: sidebar cleanup, 3 tabs (Overview | Sync Monito
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
   }
 });
+
+test('Hybrid Data Architecture: Admin server-side pagination, Dashboard aggregation, SQL-filtered Reports, U006, and Google Sheets archive fallback', async () => {
+  const prevFetch = global.fetch;
+  const oldEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    SESSION_SECRET: process.env.SESSION_SECRET,
+    HOT_DATA_RETENTION_DAYS: process.env.HOT_DATA_RETENTION_DAYS
+  };
+  process.env.SUPABASE_URL = 'https://mock.supabase.co';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'mock-service-key';
+  process.env.SESSION_SECRET = 'mock-auth-secret-123456';
+  process.env.HOT_DATA_RETENTION_DAYS = '90';
+
+  const rpcPath = require.resolve('../api/rpc');
+  const prevRpc = require.cache[rpcPath];
+  delete require.cache[rpcPath];
+
+  const adminAccounts = [{ id: 'ADM1', name: 'Admin User', email: 'admin@test.com', role: 'Admin', status: 'active', pin: '2222' }];
+  const agentAccounts = [
+    { id: 'U010', name: 'Cynthia Martin', email: 'cynthia@test.com', role: 'Agent', status: 'active', pin: '1111' },
+    { id: 'U006', name: 'Manny / Annalyn Violenta', email: 'anniemazing2@gmail.com', username: 'annalyn&manny', role: 'Agent', status: 'active', pin: '6666' }
+  ];
+  const agents = [
+    { name: 'Cynthia Martin', email: 'cynthia@test.com', role: 'Sales Agent', status: 'Active' },
+    { name: 'Manny Alberto Violenta', email: 'violentamanny@gmail.com', role: 'Sales Agent', status: 'Active' },
+    { name: 'Annalyn Salting Violenta', email: 'anniemazing2@gmail.com', role: 'Sales Agent', status: 'Active' }
+  ];
+
+  const sbLeads = [
+    { id: 'L-SB-1', name: 'Live Cynthia', contact: '09171111111', email: 'c1@test.com', agent: 'Cynthia Martin', stage: 'Inquiry Stage', temperature: 'Hot', budget: '3000000', source: 'Landing Page', createRequestId: 'req-1', lead_status: 'active', db_created_at: '2026-12-10T00:00:00.000Z' },
+    { id: 'L-SB-2', name: 'Live Manny', contact: '09172222222', email: 'm1@test.com', agent: 'Manny Alberto Violenta', stage: 'Closed Sales', temperature: 'Warm', budget: '5000000', source: 'Facebook Messenger', createRequestId: 'req-2', lead_status: 'active', db_created_at: '2026-12-09T00:00:00.000Z' },
+    { id: 'L-SB-3', name: 'Live Annalyn', contact: '09173333333', email: 'a1@test.com', agent: 'Annalyn Salting Violenta', stage: 'Site Tour', temperature: 'Cold', budget: '2000000', source: 'Referral', createRequestId: 'req-3', lead_status: 'active', db_created_at: '2026-12-08T00:00:00.000Z' }
+  ];
+  const gvizSheetRows = [
+    // Duplicate of L-SB-1 (should dedupe against Supabase)
+    ['L-SB-1', 'Live Cynthia', '09171111111', 'c1@test.com', 'Cynthia Martin', 'Inquiry Stage', 'Hot', '3000000', 'Landing Page', 'req-1', '2026-12-10'],
+    // Historical Cynthia lead only in Google Sheets
+    ['L-ARC-CYN', 'Archived Cynthia', '09174444444', 'arc_cyn@test.com', 'Cynthia Martin', 'Closed Sales', 'Cold', '4000000', 'Landing Page', 'req-arc-1', '2025-05-01'],
+    // Historical Manny lead only in Google Sheets
+    ['L-ARC-MAN', 'Archived Manny', '09175555555', 'arc_man@test.com', 'Manny Alberto Violenta', 'Closed Sales', 'Warm', '6000000', 'Facebook Messenger', 'req-arc-2', '2025-04-01']
+  ];
+  const gvizCols = ['id', 'name', 'contact', 'email', 'agent', 'stage', 'temperature', 'budget', 'source', 'createRequestId', 'createdAt'];
+  const gvizPayload = 'google.visualization.Query.setResponse(' + JSON.stringify({
+    status: 'ok',
+    table: {
+      cols: gvizCols.map(l => ({ label: l })),
+      rows: gvizSheetRows.map(r => ({ c: r.map(v => ({ v })) }))
+    }
+  }) + ');';
+
+  const recordedUrls = [];
+  const jsonRes = (data, status = 200, extraHeaders = {}) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json', ...extraHeaders } });
+
+  try {
+    global.fetch = async (url, opts = {}) => {
+      const u = String(url);
+      recordedUrls.push(u);
+      if (u.includes('docs.google.com/spreadsheets')) {
+        return new Response(gvizPayload, { status: 200, headers: { 'content-type': 'text/plain' } });
+      }
+      if (u.includes('/rest/v1/Admin_Accounts')) return jsonRes(adminAccounts);
+      if (u.includes('/rest/v1/Agent_Accounts')) return jsonRes(agentAccounts);
+      if (u.includes('/rest/v1/Agents')) return jsonRes(agents);
+      if (u.includes('/rest/v1/Project%20Models') || u.includes('/rest/v1/Project_Models')) return jsonRes([]);
+      if (u.includes('/rest/v1/rpc/crm_admin_dashboard_summary')) {
+        return jsonRes({
+          total: 3,
+          budget: 10000000,
+          unassignedCount: 0,
+          stages: [{ stage: 'Inquiry Stage', count: 1 }, { stage: 'Closed Sales', count: 1 }, { stage: 'Site Tour', count: 1 }],
+          temperatures: [{ temperature: 'Hot', count: 1 }, { temperature: 'Warm', count: 1 }, { temperature: 'Cold', count: 1 }],
+          recent: sbLeads.slice(0, 2),
+          timeline: [{ date: '2026-12-10', count: 1 }]
+        });
+      }
+      if (u.includes('/rest/v1/GMerged_Leads')) {
+        let rows = sbLeads.slice();
+        const decoded = decodeURIComponent(u);
+        if (decoded.includes('Cynthia Martin') && !decoded.includes('Manny')) {
+          rows = rows.filter(r => r.agent === 'Cynthia Martin');
+        } else if (decoded.includes('Manny Alberto Violenta') && decoded.includes('Annalyn Salting Violenta')) {
+          rows = rows.filter(r => r.agent === 'Manny Alberto Violenta' || r.agent === 'Annalyn Salting Violenta');
+        }
+        const orSearch = decoded.match(/or=\(name\.ilike\.\*([^*]+)\*/);
+        if (orSearch) {
+          const q = orSearch[1].toLowerCase();
+          rows = rows.filter(r => (r.name + ' ' + r.id + ' ' + r.email).toLowerCase().includes(q));
+        }
+        const idEq = decoded.match(/id=eq\.([^&]+)/);
+        if (idEq) rows = rows.filter(r => r.id === idEq[1]);
+        const total = rows.length;
+        const limM = u.match(/limit=(\d+)/);
+        const offM = u.match(/offset=(\d+)/);
+        const off = offM ? Number(offM[1]) : 0;
+        const lim = limM ? Number(limM[1]) : rows.length;
+        const sliced = rows.slice(off, off + lim);
+        return jsonRes(sliced, 200, { 'content-range': `0-${Math.max(0, sliced.length - 1)}/${total}` });
+      }
+      return jsonRes([]);
+    };
+
+    const rpcHandler = require('../api/rpc');
+    const callRpc = (method, args = []) => new Promise(resolve => {
+      rpcHandler({ method: 'POST', headers: { 'content-type': 'application/json' }, body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+
+    const adminTok = (await callRpc('loginWithPin', ['admin@test.com', '2222'])).calendarToken;
+    const cynTok = (await callRpc('loginWithPin', ['cynthia@test.com', '1111'])).calendarToken;
+    const u006Tok = (await callRpc('loginWithPin', ['annalyn&manny', '6666'])).calendarToken;
+
+    // 1-4, 12. Admin server-side pagination, search, sort, and Agent denial
+    const deniedAdminPage = await callRpc('getAdminLeadsPageForSession', [cynTok, { page: 1, pageSize: 2 }]);
+    assert.equal(deniedAdminPage.ok, false);
+
+    const admPage1 = await callRpc('getAdminLeadsPageForSession', [adminTok, { page: 1, pageSize: 2, sort: 'az' }]);
+    assert.equal(admPage1.ok, true);
+    assert.equal(admPage1.data.length, 2);
+    assert.equal(admPage1.total, 3);
+    assert.equal(admPage1.totalPages, 2);
+    assert.equal(admPage1.dataSource, 'supabase');
+    assert.ok(recordedUrls.some(u => u.includes('limit=2') && u.includes('offset=0') && u.includes('order=name.asc')));
+
+    // 5. Admin Dashboard uses aggregate RPC (no full-table download)
+    const dash = await callRpc('getFastDashboardForSession', [adminTok]);
+    assert.equal(dash.ok, true);
+    assert.equal(dash.aggregated, true);
+    assert.equal(dash.data.total, 3);
+    assert.equal(dash.data.budget, 10000000);
+
+    // 6-7. Agent & U006 SQL-filtered reports + historical merge & dedupe
+    const cynCurrentRep = await callRpc('getLeadReportData', [cynTok, { dateFrom: '2026-12-01' }]);
+    assert.equal(cynCurrentRep.ok, true);
+    assert.equal(cynCurrentRep.source, 'supabase');
+    assert.deepEqual(cynCurrentRep.data.map(r => r.id), ['L-SB-1']);
+
+    const cynHistRep = await callRpc('getLeadReportData', [cynTok, { dateFrom: '2025-01-01' }]);
+    assert.equal(cynHistRep.ok, true);
+    assert.equal(cynHistRep.source, 'hybrid');
+    // L-SB-1 deduped (kept once from Supabase), L-ARC-CYN merged from Sheets, Manny/Annalyn excluded
+    assert.deepEqual(cynHistRep.data.map(r => r.id).sort(), ['L-ARC-CYN', 'L-SB-1']);
+
+    const u006Rep = await callRpc('getLeadReportData', [u006Tok, { dateFrom: '2025-01-01' }]);
+    assert.equal(u006Rep.ok, true);
+    assert.deepEqual(u006Rep.data.map(r => r.id).sort(), ['L-ARC-MAN', 'L-SB-2', 'L-SB-3']);
+
+    // 8-11, 13. Hybrid search: Supabase first, Google Sheets fallback with readOnly & source tag, Agent isolation
+    const sbSearch = await callRpc('searchLeadsHybridForSession', [cynTok, 'Live Cynthia']);
+    assert.equal(sbSearch.ok, true);
+    assert.equal(sbSearch.source, 'supabase');
+    assert.equal(sbSearch.readOnlyArchive, false);
+    assert.equal(sbSearch.data[0].id, 'L-SB-1');
+
+    const arcSearch = await callRpc('searchLeadsHybridForSession', [cynTok, 'L-ARC-CYN']);
+    assert.equal(arcSearch.ok, true);
+    assert.equal(arcSearch.source, 'google_sheets_archive');
+    assert.equal(arcSearch.readOnlyArchive, true);
+    assert.equal(arcSearch.data[0].dataSource, 'google_sheets_archive');
+    assert.equal(arcSearch.data[0]._archived, true);
+
+    const crossAgentSearch = await callRpc('searchLeadsHybridForSession', [cynTok, 'L-ARC-MAN']);
+    assert.equal(crossAgentSearch.ok, true);
+    assert.equal(crossAgentSearch.data.length, 0);
+
+    const arcDetails = await callRpc('getLeadDetailsForSession', [cynTok, 'L-ARC-CYN']);
+    assert.equal(arcDetails.ok, true);
+    assert.equal(arcDetails.source, 'google_sheets_archive');
+    assert.equal(arcDetails.readOnly, true);
+
+    const deniedDetails = await callRpc('getLeadDetailsForSession', [cynTok, 'L-ARC-MAN']);
+    assert.equal(deniedDetails.ok, false);
+
+    // 14-15. Structural checks: Leads.js.html Admin pagination, SQL file, and LEAD_DEDUPE_SELECT in rpc.js
+    const leadsJs = fs.readFileSync(path.join(__dirname, '..', 'modules', 'leads', 'Leads.js.html'), 'utf8');
+    const rpcSrc = fs.readFileSync(path.join(__dirname, '..', 'api', 'rpc.js'), 'utf8');
+    const sqlSrc = fs.readFileSync(path.join(__dirname, '..', 'sql', 'hybrid_egress_optimization.sql'), 'utf8');
+    assert.ok(leadsJs.includes('getAdminLeadsPageForSession'));
+    assert.ok(rpcSrc.includes('LEAD_DEDUPE_SELECT'));
+    assert.ok(rpcSrc.includes('HOT_DATA_RETENTION_DAYS'));
+    assert.ok(rpcSrc.includes('verifyLeadEligibleForArchive_'));
+    assert.ok(sqlSrc.includes('crm_admin_dashboard_summary'));
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+  }
+});
