@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const landingPages = require('../lib/landing-pages');
 const agentIdentity = require('../lib/agent-identity');
 const recruitment = require('../lib/recruitment');
+const googleSheets = require('../lib/google-sheets');
 
 const SUPABASE_URL = String(process.env.SUPABASE_URL || '').replace(/\/$/, '');
 const SUPABASE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY || '');
@@ -12113,6 +12114,24 @@ async function updateFacebookPageAccessRequestStatus(token, requestId, nextStatu
   return { ok: false, error: 'Page access request not found.' };
 }
 
+async function testDirectGoogleSheetsConnection(token, opts = {}) {
+  try {
+    const user = verifyItRoleForFbPages_(token);
+    if (!user) return { ok: false, error: 'Restricted to IT accounts.' };
+    return await googleSheets.testDirectSheetsConnection({
+      tabName: opts && opts.tabName ? String(opts.tabName) : 'GMerged_Leads',
+      range: opts && opts.range ? String(opts.range) : undefined
+    });
+  } catch (e) {
+    return {
+      ok: false,
+      connected: false,
+      errorCategory: 'API_ERROR',
+      error: googleSheets.sanitizeGoogleError(e)
+    };
+  }
+}
+
 const HANDLERS = {
   getAgentLeadsPageForSession,
   getAdminLeadsPageForSession,
@@ -12239,6 +12258,7 @@ const HANDLERS = {
   deleteFacebookPost,
   archiveFacebookPostHistory,
   askSupportBot,
+  testDirectGoogleSheetsConnection,
   getDatabaseStorageOverview,
   setAutoArchiveSettings,
   setBackupFallbackMode,

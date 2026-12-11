@@ -5872,3 +5872,119 @@ test('Hybrid Data Architecture: Admin server-side pagination, Dashboard aggregat
     if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
   }
 });
+
+test('Phase 1 Direct Google Sheets API foundation: config validation, key normalization, read-only scope, IT-only RPC, and no secret leakage', async () => {
+  const prevFetch = global.fetch;
+  const oldEnv = {
+    DIRECT_SHEETS_API_ENABLED: process.env.DIRECT_SHEETS_API_ENABLED,
+    GOOGLE_SHEETS_SERVICE_ACCOUNT_EMAIL: process.env.GOOGLE_SHEETS_SERVICE_ACCOUNT_EMAIL,
+    GOOGLE_SHEETS_PRIVATE_KEY: process.env.GOOGLE_SHEETS_PRIVATE_KEY,
+    GOOGLE_SHEETS_BACKUP_SPREADSHEET_ID: process.env.GOOGLE_SHEETS_BACKUP_SPREADSHEET_ID,
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    SESSION_SECRET: process.env.SESSION_SECRET
+  };
+
+  try {
+    const gs = require('../lib/google-sheets');
+
+    // 1-3. Missing config checks
+    assert.throws(() => gs.createSheetsAuthClient({ email: '', privateKey: 'k', spreadsheetId: 's' }), /GOOGLE_SHEETS_SERVICE_ACCOUNT_EMAIL/);
+    assert.throws(() => gs.createSheetsAuthClient({ email: 'sa@test.iam.gserviceaccount.com', privateKey: '', spreadsheetId: 's' }), /GOOGLE_SHEETS_PRIVATE_KEY/);
+    assert.throws(() => gs.createSheetsAuthClient({ email: 'sa@test.iam.gserviceaccount.com', privateKey: 'k', spreadsheetId: '' }), /GOOGLE_SHEETS_BACKUP_SPREADSHEET_ID/);
+
+    // 4. Escaped \n normalization
+    const norm = gs.normalizePrivateKey('"-----BEGIN PRIVATE KEY-----\\nABC\\n-----END PRIVATE KEY-----\\n"');
+    assert.equal(norm, '-----BEGIN PRIVATE KEY-----\nABC\n-----END PRIVATE KEY-----');
+
+    // 5. Read-only scope & client initialization
+    let capturedAuthOpts = null;
+    class MockAuth {
+      constructor(opts) { capturedAuthOpts = opts; }
+      async getRequestHeaders() { return { Authorization: 'Bearer ya29.SECRET_MOCK_TOKEN' }; }
+    }
+    const client = await gs.createDirectSheetsClient({
+      email: 'sa@test.iam.gserviceaccount.com',
+      privateKey: '-----BEGIN PRIVATE KEY-----\\nKEY\\n-----END PRIVATE KEY-----',
+      spreadsheetId: '1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc',
+      AuthCtor: MockAuth
+    });
+    assert.deepEqual(capturedAuthOpts.scopes, ['https://www.googleapis.com/auth/spreadsheets.readonly']);
+    assert.equal(client.scope, 'https://www.googleapis.com/auth/spreadsheets.readonly');
+
+    // 6. Disabled by default when DIRECT_SHEETS_API_ENABLED is unset/false
+    delete process.env.DIRECT_SHEETS_API_ENABLED;
+    const disabledRes = await gs.testDirectSheetsConnection({ AuthCtor: MockAuth });
+    assert.equal(disabledRes.ok, false);
+    assert.equal(disabledRes.errorCategory, 'DISABLED');
+
+    // Enabled + mocked Google Sheets v4 GET
+    process.env.DIRECT_SHEETS_API_ENABLED = 'true';
+    process.env.GOOGLE_SHEETS_SERVICE_ACCOUNT_EMAIL = 'sa@test.iam.gserviceaccount.com';
+    process.env.GOOGLE_SHEETS_PRIVATE_KEY = '-----BEGIN PRIVATE KEY-----\\nKEY\\n-----END PRIVATE KEY-----';
+    process.env.GOOGLE_SHEETS_BACKUP_SPREADSHEET_ID = '1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc';
+
+    global.fetch = async (url, opts = {}) => {
+      const u = String(url);
+      assert.equal((opts.method || 'GET').toUpperCase(), 'GET');
+      if (u.includes('/values/')) {
+        return new Response(JSON.stringify({ values: [['id', 'name', 'agent'], ['L1', 'Test', 'Cynthia']] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        properties: { title: 'Copy of Inner SPARC CRM Database for CRM4' },
+        sheets: [{ properties: { title: 'GMerged_Leads' } }]
+      }), { status: 200 });
+    };
+
+    const okRes = await gs.testDirectSheetsConnection({ AuthCtor: MockAuth });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.connected, true);
+    assert.equal(okRes.spreadsheetAccessible, true);
+    assert.equal(okRes.sheetExists, true);
+    assert.equal(okRes.headerColumnCount, 3);
+    assert.equal(okRes.rowSampleCount, 1);
+    const okJson = JSON.stringify(okRes);
+    assert.ok(!okJson.includes('ya29.SECRET_MOCK_TOKEN'));
+    assert.ok(!okJson.includes('BEGIN PRIVATE KEY'));
+
+    // 7-8. Sanitized error + no credential leakage
+    global.fetch = async () => new Response(JSON.stringify({
+      error: { message: 'Caller does not have permission with Bearer ya29.LEAK_ATTEMPT and -----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----' }
+    }), { status: 403 });
+    const errRes = await gs.testDirectSheetsConnection({ AuthCtor: MockAuth });
+    assert.equal(errRes.ok, false);
+    assert.equal(errRes.errorCategory, 'PERMISSION_DENIED');
+    assert.ok(!errRes.error.includes('ya29.LEAK_ATTEMPT'));
+    assert.ok(!errRes.error.includes('SECRET'));
+
+    // 9. IT-only RPC guard
+    process.env.SUPABASE_URL = 'https://mock.supabase.co';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'mock-service-key';
+    process.env.SESSION_SECRET = 'mock-auth-secret-123456';
+    const rpcPath = require.resolve('../api/rpc');
+    const prevRpc = require.cache[rpcPath];
+    delete require.cache[rpcPath];
+    global.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes('/rest/v1/Agent_Accounts')) return new Response(JSON.stringify([{ id: 'U010', name: 'Cynthia', email: 'cynthia@test.com', role: 'Agent', status: 'active', pin: '1111' }]), { status: 200 });
+      if (u.includes('/rest/v1/Agents')) return new Response(JSON.stringify([{ name: 'Cynthia Martin', email: 'cynthia@test.com', role: 'Sales Agent', status: 'Active' }]), { status: 200 });
+      return new Response(JSON.stringify([]), { status: 200 });
+    };
+    const rpcHandler = require('../api/rpc');
+    const callRpc = (method, args = []) => new Promise(resolve => {
+      rpcHandler({ method: 'POST', headers: { 'content-type': 'application/json' }, body: { method, args } }, { status() { return this; }, json: r => resolve(r.result) });
+    });
+    const cynTok = (await callRpc('loginWithPin', ['cynthia@test.com', '1111'])).calendarToken;
+    const denied = await callRpc('testDirectGoogleSheetsConnection', [cynTok]);
+    assert.equal(denied.ok, false);
+    if (prevRpc) require.cache[rpcPath] = prevRpc; else delete require.cache[rpcPath];
+
+    // Roadmap file check
+    const roadmap = fs.readFileSync(path.join(__dirname, '..', 'docs', 'CRM_DATA_ARCHITECTURE_ROADMAP.md'), 'utf8');
+    assert.ok(roadmap.includes('1eT-gxpbOPESLgJ2eWhOp_UWKu2ZsDYdDmyd1oWKndcc'));
+    assert.ok(!roadmap.includes('BEGIN PRIVATE KEY'));
+  } finally {
+    global.fetch = prevFetch;
+    for (const [k, v] of Object.entries(oldEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});

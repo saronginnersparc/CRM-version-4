@@ -1,0 +1,30 @@
+{
+  "name": "crm-version-4",
+  "version": "1.0.0",
+  "description": "Production web CRM hosted on Vercel (`crm-version4.vercel.app`), backed by **Supabase** (`vrghumdniniprisqrvan`) and a **writable Copy/Backup Google Spreadsheet** via the Copy CRM Apps Script bridge.",
+  "main": "index.js",
+  "directories": {
+    "doc": "docs",
+    "lib": "lib",
+    "test": "tests"
+  },
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/mirror.test.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/saronginnersparc/CRM-version-4.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/saronginnersparc/CRM-version-4/issues"
+  },
+  "homepage": "https://github.com/saronginnersparc/CRM-version-4#readme",
+  "dependencies": {
+    "google-auth-library": "^11.4.0"
+  }
+}
